@@ -4239,6 +4239,118 @@ function getSampleApproval(s) {
   return { approved, at };
 }
 
+/* ===================== 📊 샘플 상태 4축 분리 =====================
+   예전에는 "진행단계" 하나에 청구·승인·입금이 뒤섞여 있어서, 목록만 봐서는
+   "청구는 했는지" "입금은 됐는지"를 알 수 없었다. 네 가지를 각각 따로 본다.
+
+   ⚠️ 어느 것도 저장된 상태값을 그대로 믿지 않는다 — 데이터(발송본·승인기록·입금액)에서 파생한다.
+      옛 기록에는 상태 필드가 아예 없는 건이 많기 때문이다. */
+
+// ① 청구상태 — 발송본(doc_versions)과 발송 기록에서 파생
+function getSampleBillingState(s, versions) {
+  const vs = versionsOf(versions || [], s && s.id, null);
+  if (vs.length >= 2) return { key: "재발송", label: `재발송 (v${vs[0].version})`, cls: "bg-amber-100 text-amber-800" };
+  if (vs.length === 1) {
+    return vs[0].sentAt
+      ? { key: "청구발송", label: "청구발송 (v1)", cls: "bg-sky-100 text-sky-800" }
+      : { key: "확정", label: "확정발송본 존재", cls: "bg-indigo-100 text-indigo-700" };
+  }
+  if (s && (s.sentAt || s.sentBy)) return { key: "청구발송", label: "청구발송", cls: "bg-sky-100 text-sky-800" };
+  return { key: "미청구", label: "미청구", cls: "bg-slate-100 text-slate-500" };
+}
+
+// ② 고객승인상태 — 승인 후 새 발송본이 나왔으면 '재승인필요'
+function getSampleApprovalState(s, versions) {
+  const ap = getSampleApproval(s);
+  if (!ap.approved) return { key: "대기", label: "대기", cls: "text-slate-400" };
+  const vs = versionsOf(versions || [], s && s.id, null);
+  const newer = vs.find((v) => v.sentAt && ap.at && String(v.sentAt) > String(ap.at));
+  if (newer) return { key: "재승인필요", label: "재승인필요", cls: "bg-amber-100 text-amber-800", at: ap.at };
+  return { key: "승인완료", label: "승인완료", cls: "bg-emerald-100 text-emerald-800", at: ap.at };
+}
+
+/* ③ 입금상태 — 예전에는 체크표시 하나뿐이라 얼마를 언제 받았는지 알 수 없었다.
+   입금액·입금일·부분입금 이력을 쓰되, 금액 기록이 없는 옛 건은 체크표시를 그대로 인정한다. */
+function samplePaidTotal(s) {
+  const rows = (s && Array.isArray(s.payments)) ? s.payments : [];
+  if (rows.length) return rows.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  const direct = s && s.paidAmount;
+  return direct == null || direct === "" ? null : Number(direct) || 0;
+}
+function getSamplePaymentState(s) {
+  const billed = Number((s && s.invoiceAmount) || 0);
+  const paid = samplePaidTotal(s);
+  if (paid == null) {
+    // 금액 기록이 없는 옛 데이터 — 체크표시만 보고 판단한다(하위호환)
+    return s && s.paymentConfirmed
+      ? { key: "입금완료", label: "입금완료", cls: "bg-emerald-100 text-emerald-800", paid: null, billed: billed }
+      : { key: "미입금", label: "미입금", cls: "bg-slate-100 text-slate-500", paid: null, billed: billed };
+  }
+  if (paid <= 0) return { key: "미입금", label: "미입금", cls: "bg-slate-100 text-slate-500", paid: 0, billed: billed };
+  if (billed > 0 && paid < billed) {
+    return { key: "부분입금", label: "부분입금", cls: "bg-amber-100 text-amber-800", paid: paid, billed: billed };
+  }
+  return { key: "입금완료", label: "입금완료", cls: "bg-emerald-100 text-emerald-800", paid: paid, billed: billed };
+}
+// 마지막 입금일
+function sampleLastPaidDate(s) {
+  const rows = (s && Array.isArray(s.payments)) ? s.payments : [];
+  if (rows.length) return rows.map((p) => p.date || "").sort().slice(-1)[0] || "";
+  return (s && s.paidDate) || "";
+}
+
+/* ④ 제작관리 연결 (CT 전용).
+   ⚠️ 제작관리는 **이 프로그램이 아닌 별도 프로그램**(Railway)이다. 여기서는 프로젝트 번호와 상태를
+      기록하고 바로가기를 제공한다. 두 시스템을 잇는 API가 없으면 프로젝트 자동 생성은 할 수 없다. */
+/* ⚠️ 제작관리는 이 프로그램이 아닌 **별도 프로그램**이다(Railway). 두 시스템을 잇는 API가 없으므로
+   여기서는 프로젝트 번호·상태를 기록하고 바로가기만 제공한다. 프로젝트 자동 생성은 하지 않는다. */
+const MFG_APP_URL = "https://cosmepack.up.railway.app";
+const MFG_STATES = ["미연결", "프로젝트 생성 전", "연결됨", "제작중", "완료/발송대기"];
+function getSampleMfgState(s) {
+  if (!s || getSampleType(s) !== "ct") return null;
+  const code = (s.mfgProjectCode || "").trim();
+  const st = s.mfgStatus || (code ? "연결됨" : "");
+  const pay = getSamplePaymentState(s);
+  if (!code) {
+    return pay.key === "입금완료"
+      ? { key: "프로젝트 생성 전", label: "프로젝트 생성 전", cls: "bg-amber-100 text-amber-800", code: "" }
+      : { key: "미연결", label: "미연결", cls: "bg-slate-100 text-slate-400", code: "" };
+  }
+  const cls = st === "제작중" ? "bg-violet-100 text-violet-800"
+    : st === "완료/발송대기" ? "bg-emerald-100 text-emerald-800" : "bg-sky-100 text-sky-800";
+  return { key: st, label: st, cls: cls, code: code, due: s.mfgDueDate || "" };
+}
+
+/* 📷 목록에 쓸 제품 사진 — 어느 사진을 보여줄지 순서가 중요하다(추가 지시 §2).
+   고객에게 청구할 당시 등록한 사진이 우선이다. 제품관리 DB의 사진은 나중에 바뀔 수 있으므로 마지막이다.
+     ① 이 샘플 인보이스에 저장된 사진 (일반/CT draft)
+     ② 샘플 문서 자체에 저장된 사진
+     ③ 제품 ID로 연결된 제품관리 DB의 대표 사진
+     ④ 없으면 빈 값 → 기본 아이콘
+   (발송 확정본 화면은 얼린 스냅샷의 사진을 쓰므로 여기를 거치지 않는다) */
+function sampleThumb(s, products) {
+  if (!s) return "";
+  const isCt = getSampleType(s) === "ct";
+  const draft = (isCt ? s.ctInvoiceDraft : s.invoiceDraft) || {};
+  const other = (isCt ? s.invoiceDraft : s.ctInvoiceDraft) || {};
+  const own = draft.productImage || s.productImage || s.image || other.productImage;
+  if (own) return own;
+  if (s.productId != null) {
+    const p = (products || []).find((x) => String(x.id) === String(s.productId));
+    if (p && p.image) return p.image;
+  }
+  const byName = (products || []).find((x) => x.name && x.name === s.productName);
+  return (byName && byName.image) || "";
+}
+// 요청일을 YYYY-MM-DD 한 줄로 (저장된 값은 바꾸지 않고 표시만 맞춘다)
+function sampleRequestDate(s) {
+  const raw = String((s && (s.requestDate || s.createdAt)) || "").trim();
+  if (!raw) return "-";
+  const m = raw.match(/(\d{4})[-./]?(\d{2})[-./]?(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  return raw.slice(0, 10);
+}
+
 /* 목록의 "배송방식" 표기 규칙.
    CT 맞춤샘플은 중국 공장에서 제작 후 항공 특송으로만 발송되므로 항상 "항공특송"으로 표기한다.
    ⚠️ 저장값(shippingMethod)은 이 시스템의 정식 키인 "항공"을 그대로 쓴다 — 배송비 설정 테이블(shippingFees)과
@@ -13069,6 +13181,193 @@ function SampleDetailModal({ onClose, children }) {
   );
 }
 
+/* 💰 입금 기록 — 체크표시 하나로는 "얼마를 언제 받았는지"를 알 수 없어서 따로 만든 창(지시서 §5).
+   부분입금을 여러 번 나눠 받는 경우까지 payments 배열에 쌓는다. 기존 paymentConfirmed도 함께 갱신해
+   예전 화면(체크표시를 읽는 곳)이 그대로 동작하게 한다. */
+function SamplePaymentModal({ sample, onClose, onUpdate }) {
+  const billed = Number(sample.invoiceAmount || 0);
+  const rows = Array.isArray(sample.payments) ? sample.payments : [];
+  const already = samplePaidTotal(sample) || 0;
+  const [amount, setAmount] = useState(Math.max(0, billed - already) || "");
+  const [date, setDate] = useState(todayDisplay());
+  const [memo, setMemo] = useState("");
+  const [busy, setBusy] = useState(false);
+  const nextTotal = already + (Number(amount) || 0);
+  const add = async () => {
+    const amt = Number(amount) || 0;
+    if (amt <= 0) { window.alert("입금액을 입력해 주세요."); return; }
+    setBusy(true);
+    const next = rows.concat([{ amount: amt, date: date, memo: memo.trim(), at: nowDateTimeStr() }]);
+    const total = next.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+    try {
+      await onUpdate(sample, {
+        payments: next, paidAmount: total, paidDate: date,
+        paymentMemo: memo.trim() || sample.paymentMemo || "",
+        // 기존 체크표시를 읽는 화면들을 위해 함께 갱신(청구액을 다 받았을 때만 true)
+        paymentConfirmed: billed > 0 ? total >= billed : true,
+      });
+      onClose();
+    } finally { setBusy(false); }
+  };
+  const removeRow = async (i) => {
+    if (!window.confirm("이 입금 기록을 지울까요?")) return;
+    const next = rows.filter((_, k) => k !== i);
+    const total = next.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+    await onUpdate(sample, { payments: next, paidAmount: total,
+      paymentConfirmed: billed > 0 ? total >= billed : false });
+  };
+  const st = getSamplePaymentState(sample);
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[60] p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl w-full max-w-lg overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-slate-200">
+          <h3 className="text-sm font-bold text-slate-800">💰 입금 기록</h3>
+          <p className="text-[11px] text-slate-500 mt-0.5">{sample.clientName} · {sample.productName}</p>
+        </div>
+        <div className="p-5">
+          <div className="grid grid-cols-3 gap-2 mb-4 text-center">
+            <div className="rounded-lg border border-slate-200 p-2">
+              <div className="text-[10px] text-slate-400">청구금액</div>
+              <div className="text-sm font-bold text-slate-800">{billed ? won(billed) : "-"}</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-2">
+              <div className="text-[10px] text-slate-400">받은 금액</div>
+              <div className="text-sm font-bold text-emerald-700">{won(already)}</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-2">
+              <div className="text-[10px] text-slate-400">남은 금액</div>
+              <div className="text-sm font-bold text-amber-700">{won(Math.max(0, billed - already))}</div>
+            </div>
+          </div>
+          <div className="mb-2 text-[11px]">
+            현재 상태 <span className={"ml-1 px-2 py-0.5 rounded-full font-bold " + st.cls}>{st.label}</span>
+          </div>
+
+          {rows.length > 0 && (
+            <div className="mb-3 rounded-lg border border-slate-200 overflow-hidden">
+              <table className="w-full text-[11px]">
+                <thead><tr className="bg-slate-50 text-slate-500">
+                  <th className="text-left px-2 py-1.5 font-medium">입금일</th>
+                  <th className="text-right px-2 py-1.5 font-medium">금액</th>
+                  <th className="text-left px-2 py-1.5 font-medium">메모</th>
+                  <th className="w-8"></th>
+                </tr></thead>
+                <tbody>
+                  {rows.map((r, i) => (
+                    <tr key={i} className="border-t border-slate-100">
+                      <td className="px-2 py-1.5 text-slate-600">{r.date || "-"}</td>
+                      <td className="px-2 py-1.5 text-right font-semibold">{won(r.amount)}</td>
+                      <td className="px-2 py-1.5 text-slate-500 truncate">{r.memo || "-"}</td>
+                      <td className="px-2 py-1.5 text-center"><button onClick={() => removeRow(i)} className="text-red-400 hover:text-red-600">🗑️</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="rounded-lg border border-[#1E3A8A]/20 bg-[#1E3A8A]/[0.03] p-3">
+            <div className="text-[11px] font-bold text-[#1E3A8A] mb-2">입금 추가</div>
+            <div className="flex flex-wrap gap-2">
+              <div>
+                <label className="block text-[10px] text-slate-500 mb-0.5">입금일</label>
+                <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
+                  className="text-xs px-2 py-1.5 rounded border border-slate-200 outline-none focus:border-[#1E3A8A]" />
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-500 mb-0.5">입금액</label>
+                <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)}
+                  className="w-32 text-xs px-2 py-1.5 rounded border border-slate-200 outline-none focus:border-[#1E3A8A]" />
+              </div>
+              <div className="flex-1 min-w-[120px]">
+                <label className="block text-[10px] text-slate-500 mb-0.5">메모 (선택)</label>
+                <input value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="1차 입금 등"
+                  className="w-full text-xs px-2 py-1.5 rounded border border-slate-200 outline-none focus:border-[#1E3A8A]" />
+              </div>
+            </div>
+            {billed > 0 && Number(amount) > 0 && (
+              <p className="text-[11px] text-slate-500 mt-1.5">
+                기록하면 받은 금액이 <b>{won(nextTotal)}</b>이 되어
+                {nextTotal >= billed ? <b className="text-emerald-700"> 입금완료</b> : <b className="text-amber-700"> 부분입금</b>}이 됩니다.
+              </p>
+            )}
+          </div>
+        </div>
+        <div className="px-5 py-3 border-t border-slate-200 flex justify-end gap-2">
+          <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm">닫기</button>
+          <button onClick={add} disabled={busy} className="px-4 py-2 rounded-lg bg-[#1E3A8A] text-white text-sm font-bold disabled:opacity-50">
+            {busy ? "기록 중…" : "입금 기록"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* 🏭 제작관리 연결 (CT 전용) — 제작관리는 별도 프로그램이라 **번호와 상태를 받아 적는** 방식이다.
+   여기서 프로젝트를 자동 생성하지는 않는다(두 시스템을 잇는 API가 없다). */
+function SampleMfgLinkModal({ sample, onClose, onUpdate }) {
+  const [code, setCode] = useState(sample.mfgProjectCode || "");
+  const [status, setStatus] = useState(sample.mfgStatus || "연결됨");
+  const [due, setDue] = useState(sample.mfgDueDate || "");
+  const [busy, setBusy] = useState(false);
+  const pay = getSamplePaymentState(sample);
+  const save = async () => {
+    setBusy(true);
+    try {
+      await onUpdate(sample, {
+        mfgProjectCode: code.trim(), mfgStatus: code.trim() ? status : "",
+        mfgDueDate: due || "", mfgLinkedAt: code.trim() ? nowDateTimeStr() : "",
+      });
+      onClose();
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[60] p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl w-full max-w-md overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-slate-200">
+          <h3 className="text-sm font-bold text-slate-800">🏭 제작관리 연결</h3>
+          <p className="text-[11px] text-slate-500 mt-0.5">{sample.clientName} · {sample.productName}</p>
+        </div>
+        <div className="p-5 space-y-3">
+          {pay.key !== "입금완료" && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+              ⚠️ 아직 <b>{pay.label}</b> 상태입니다. 보통 입금 확인 후에 제작을 투입합니다.
+            </div>
+          )}
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">제작관리 프로젝트 번호</label>
+            <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="예: CT-20261203-01"
+              className="w-full text-sm px-2.5 py-2 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]" />
+            <p className="text-[10px] text-slate-400 mt-1">
+              제작관리 프로그램에서 프로젝트를 만든 뒤 그 번호를 여기에 적어 주세요.
+              <a href={MFG_APP_URL} target="_blank" rel="noopener noreferrer" className="ml-1 text-[#1E3A8A] hover:underline">제작관리 열기 ↗</a>
+            </p>
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">제작 상태</label>
+            <select value={status} onChange={(e) => setStatus(e.target.value)}
+              className="w-full text-sm px-2.5 py-2 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]">
+              {MFG_STATES.filter((x) => x !== "미연결" && x !== "프로젝트 생성 전").map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">예상 완료일</label>
+            <input type="date" value={due} onChange={(e) => setDue(e.target.value)}
+              className="w-full text-sm px-2.5 py-2 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]" />
+          </div>
+        </div>
+        <div className="px-5 py-3 border-t border-slate-200 flex justify-end gap-2">
+          <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm">취소</button>
+          <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-[#1E3A8A] text-white text-sm font-bold disabled:opacity-50">
+            {busy ? "저장 중…" : "저장"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function SampleStageView({ samples, accounts, proposals, products, sampleStock, onDecrementStock, supplierLogo, shippingFees, shippingFeeNotes, onSaveShippingFees, currentUserName, isAdmin, onCreate, onUpdate, onDelete, onAddStock, onUpdateStock, onSaveStockEdits, onDeleteStock, onAddMemo, onDeleteMemo, initialProposalId, onConsumeInitialProposal, onBack , clients, onOpenProduct, docVersions, onCreateVersion, onMarkSent}) {
   const [showCreate, setShowCreate] = useState(false);
   const [pendingProposalId, setPendingProposalId] = useState(null); // "🧪 샘플요청 등록"으로 넘어온 제안서 id를 등록모달에 넘겨주기 위한 로컬 보관
@@ -13095,6 +13394,12 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
   const [detailSampleId, setDetailSampleId] = useState(null);
   const detailSample = detailSampleId != null ? (samples || []).find((s) => s.id === detailSampleId) || null : null;
   const setDetailSample = (s) => setDetailSampleId(s ? s.id : null);
+  const [billFilter, setBillFilter] = useState("청구상태 전체");
+  const [apprFilter, setApprFilter] = useState("승인상태 전체");
+  const [payFilter, setPayFilter] = useState("입금상태 전체");
+  const [mfgFilter, setMfgFilter] = useState("제작관리 전체");
+  const [payEditSample, setPayEditSample] = useState(null);   // 💰 입금 기록 모달
+  const [mfgEditSample, setMfgEditSample] = useState(null);   // 🏭 제작관리 연결 모달
   const [invoiceSampleId, setInvoiceSampleId] = useState(null); // 객체가 아니라 id만 보관 — samples가 갱신될 때마다 최신 데이터를 다시 찾아 배지 등이 즉시 반영됨
   const [invoiceViewMode, setInvoiceViewMode] = useState("view"); // "view"(조회전용) | "edit"(수정가능) — 어떤 아이콘으로 열었는지
   const invoiceSample = invoiceSampleId ? (samples || []).find((s) => s.id === invoiceSampleId) : null;
@@ -13117,13 +13422,22 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
     });
     setShowCreate(true);
   };
-  const filtered = (samples || []).filter((s) =>
-    (filter === "전체" || s.status === filter) &&
-    (typeFilter === "전체" || getSampleType(s) === typeFilter)
-  );
+  /* 네 가지 상태축을 각각 따로 거른다 — 진행단계 하나로는 "청구했는데 입금이 안 된 건"을 뽑을 수 없었다. */
+  const filtered = (samples || []).filter((s) => {
+    if (filter !== "전체" && s.status !== filter) return false;
+    if (typeFilter !== "전체" && getSampleType(s) !== typeFilter) return false;
+    if (billFilter !== "청구상태 전체" && getSampleBillingState(s, docVersions).key !== billFilter) return false;
+    if (apprFilter !== "승인상태 전체" && getSampleApprovalState(s, docVersions).key !== apprFilter) return false;
+    if (payFilter !== "입금상태 전체" && getSamplePaymentState(s).key !== payFilter) return false;
+    if (mfgFilter !== "제작관리 전체") {
+      const m = getSampleMfgState(s);
+      if (!m || m.key !== mfgFilter) return false;
+    }
+    return true;
+  });
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pagedFiltered = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  useEffect(() => { setPage(1); }, [filter, typeFilter]);
+  useEffect(() => { setPage(1); }, [filter, typeFilter, billFilter, apprFilter, payFilter, mfgFilter]);
   useEffect(() => { if (page > totalPages) setPage(totalPages); }, [totalPages]);
   const toggleFlag = (e, s, field) => { e.stopPropagation(); onUpdate(s, { [field]: !s[field] }); };
   const handleDeleteRow = (e, s) => {
@@ -13159,10 +13473,30 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
       </div>
 
       <div className="flex items-center justify-between mb-4">
-        <div className="flex gap-1.5">
+        <div className="flex gap-1.5 flex-wrap items-center">
           {["전체", ...SAMPLE_STATUS_OPTIONS].map((f) => (
             <button key={f} onClick={() => setFilter(f)} className={"text-xs px-3 py-1.5 rounded-full font-medium " + (filter === f ? "bg-[#1E3A8A] text-white" : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50")}>{f === "전체" ? "전체" : SAMPLE_STATUS_LABELS[f]}</button>
           ))}
+          {/* 청구·승인·입금은 진행단계와 별개 축이므로 따로 거른다(지시서 §5) */}
+          <span className="w-px h-5 bg-slate-200 mx-1" />
+          <select value={billFilter} onChange={(e) => setBillFilter(e.target.value)} title="청구상태"
+            className="text-xs px-2 py-1.5 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]">
+            {["청구상태 전체", "미청구", "청구발송", "재발송", "확정"].map((x) => <option key={x} value={x}>{x === "확정" ? "확정발송본 존재" : x}</option>)}
+          </select>
+          <select value={apprFilter} onChange={(e) => setApprFilter(e.target.value)} title="고객승인상태"
+            className="text-xs px-2 py-1.5 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]">
+            {["승인상태 전체", "대기", "승인완료", "재승인필요"].map((x) => <option key={x} value={x}>{x}</option>)}
+          </select>
+          <select value={payFilter} onChange={(e) => setPayFilter(e.target.value)} title="입금상태"
+            className="text-xs px-2 py-1.5 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]">
+            {["입금상태 전체", "미입금", "부분입금", "입금완료"].map((x) => <option key={x} value={x}>{x}</option>)}
+          </select>
+          {typeFilter === "ct" && (
+            <select value={mfgFilter} onChange={(e) => setMfgFilter(e.target.value)} title="제작관리 연결"
+              className="text-xs px-2 py-1.5 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]">
+              {["제작관리 전체"].concat(MFG_STATES).map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+          )}
         </div>
         <div className="flex gap-2">
           <button onClick={() => setShowStockManage(true)} className="px-4 py-2 rounded-lg border border-[#1E3A8A]/30 text-[#1E3A8A] text-sm font-medium hover:bg-[#1E3A8A]/5 whitespace-nowrap">📦 한국샘플재고</button>
@@ -13190,66 +13524,107 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
               <col className="w-[132px]" />{/* 10 관리 */}
             </colgroup>
             <thead><tr className="bg-slate-50 text-xs font-semibold" style={{ color: "#1E293B" }}>
-              <th className="text-center px-3 py-3 font-medium">요청일자</th>
-              <th className="text-left px-3 py-3 font-medium">업체명</th>
-              <th className="text-left px-3 py-3 font-medium">제품명</th>
-              <th className="text-center px-3 py-3 font-medium">수량</th>
-              <th className="text-center px-3 py-3 font-medium">배송방식</th>
-              <th className="text-center px-3 py-3 font-medium">진행 단계</th>
-              <th className="text-center px-3 py-3 font-medium">고객승인</th>
-              <th className="text-right px-3 py-3 font-medium">청구금액</th>
-              <th className="text-center px-3 py-3 font-medium">입금확인</th>
-              <th className="text-center px-3 py-3 font-medium">관리</th>
+              <th className="text-center px-2 py-3 font-medium" style={{ width: "10%" }}>요청일</th>
+              <th className="text-left px-2 py-3 font-medium" style={{ width: "37%" }}>제품정보</th>
+              <th className="text-right px-2 py-3 font-medium" style={{ width: "10%" }}>청구금액</th>
+              <th className="text-center px-2 py-3 font-medium" style={{ width: "8%" }}>고객승인</th>
+              <th className="text-center px-2 py-3 font-medium" style={{ width: "8%" }}>입금상태</th>
+              <th className="text-center px-2 py-3 font-medium" style={{ width: "9%" }}>진행단계</th>
+              <th className="text-center px-2 py-3 font-medium" style={{ width: "11%" }}>제작관리</th>
+              <th className="text-center px-2 py-3 font-medium" style={{ width: "7%" }}>관리</th>
             </tr></thead>
             <tbody className="divide-y divide-slate-100">
-              {pagedFiltered.map((s, idx) => (
+              {pagedFiltered.map((s, idx) => {
+                const isCt = getSampleType(s) === "ct";
+                const bill = getSampleBillingState(s, docVersions);
+                const appr = getSampleApprovalState(s, docVersions);
+                const pay = getSamplePaymentState(s);
+                const mfg = getSampleMfgState(s);
+                const thumb = sampleThumb(s, products);
+                return (
                 <tr key={s.id} onClick={() => { setInvoiceViewMode("view"); setInvoiceSampleId(s.id); }} className={"cursor-pointer hover:bg-[#1E3A8A]/5 " + (idx % 2 === 1 ? "bg-slate-50/40" : "")}>
-                  <td className="px-3 py-3 align-middle text-center whitespace-nowrap text-slate-500">{s.requestDate || "-"}</td>
-                  <td className="px-3 py-3 align-middle font-medium" style={{ color: "#111827" }} title={s.clientName}>
-                    <div style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", wordBreak: "keep-all" }}>{s.clientName}</div>
-                  </td>
-                  <td className="px-3 py-3 align-middle text-slate-600" title={s.productName}>
-                    <div style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", wordBreak: "keep-all" }}>
-                      <span className={"inline-block text-[10px] px-1.5 py-0.5 rounded font-bold mr-1 align-middle " + SAMPLE_TYPE_BADGES[getSampleType(s)].cls}>{SAMPLE_TYPE_BADGES[getSampleType(s)].label}</span>
-                      {s.productName}
+                  {/* 요청일 — 연도까지 한 줄로 */}
+                  <td className="px-2 py-2.5 align-middle text-center whitespace-nowrap text-slate-500 text-xs">{sampleRequestDate(s)}</td>
+
+                  {/* 제품정보 — 사진 + 구분 + 고객사 + 제품명/규격 + 수량. 모바일에서도 한 덩어리로 보인다. */}
+                  <td className="px-2 py-2.5 align-middle">
+                    <div className="flex items-start gap-2.5">
+                      <div className="w-14 h-14 shrink-0 rounded-lg bg-slate-50 border border-slate-200 overflow-hidden flex items-center justify-center"
+                        onClick={(e) => e.stopPropagation()}>
+                        {thumb
+                          ? <ZoomableImage src={thumb} className="w-full h-full object-contain" downloadName={s.productName || "제품사진"} />
+                          : <span className="text-slate-300 text-[18px]" title="등록된 제품 사진이 없습니다">🧴</span>}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <span className={"inline-block text-[10px] px-1.5 py-0.5 rounded font-bold " + SAMPLE_TYPE_BADGES[getSampleType(s)].cls}>{SAMPLE_TYPE_BADGES[getSampleType(s)].label}</span>
+                          <span className="text-xs font-medium" style={{ color: "#111827", wordBreak: "keep-all" }} title={s.clientName}>{s.clientName || "-"}</span>
+                        </div>
+                        <div className="text-xs text-slate-700 mt-0.5" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", wordBreak: "break-all" }} title={s.productName}>
+                          {s.productName || "-"}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                          {[s.invoiceQty ? `${s.invoiceQty}개` : "", sampleShippingText(s, shippingFees)].filter(Boolean).join(" · ")}
+                          {bill.key !== "미청구" && <span className={"ml-1 px-1 py-0.5 rounded font-bold " + bill.cls}>{bill.label}</span>}
+                        </div>
+                      </div>
                     </div>
                   </td>
-                  <td className="px-3 py-3 align-middle text-center text-slate-600">{s.invoiceQty || "-"}</td>
-                  <td className="px-3 py-3 align-middle text-center text-slate-500 truncate whitespace-nowrap" title={sampleShippingText(s, shippingFees)}>{sampleShippingText(s, shippingFees)}</td>
-                  <td className="px-3 py-3 align-middle text-center" onClick={(e) => e.stopPropagation()}>
-                    {/* ⚠️ 읽기 전용 배지 — 목록에서 직접 단계를 바꾸면 진행일·확인직원이 비어있는 채로 단계만 앞서간다.
-                        단계 변경은 📋 진행상황 상세모달의 [확인] 버튼으로만 가능하다. */}
-                    <span
-                      title={`${sampleLastStatusText(s)}\n\n단계 변경은 📋 진행상황에서 [확인] 버튼으로 처리해 주세요`}
-                      className={"inline-flex items-center justify-center px-3.5 py-1.5 text-xs font-bold rounded-full min-w-[70px] text-center shadow-sm whitespace-nowrap " + (SAMPLE_STATUS_COLORS[s.status] || "bg-slate-50 text-slate-500")}
-                    >
+
+                  <td className="px-2 py-2.5 align-middle text-right font-semibold text-xs whitespace-nowrap" style={{ color: "#111827" }}>
+                    {s.invoiceAmount ? won(s.invoiceAmount) : "-"}
+                    {pay.key === "부분입금" && <div className="text-[10px] text-amber-700 font-normal">받은 {won(pay.paid)}</div>}
+                  </td>
+
+                  <td className="px-2 py-2.5 align-middle text-center" title={appr.at ? `승인 ${appr.at}` : "고객이 승인링크에서 승인하면 표시됩니다"}>
+                    <span className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap " + appr.cls}>{appr.label}</span>
+                  </td>
+
+                  {/* 입금상태 — 체크표시 대신 상태·금액·날짜를 보여준다 */}
+                  <td className="px-2 py-2.5 align-middle text-center" onClick={(e) => { e.stopPropagation(); setPayEditSample(s); }}
+                    title="클릭하면 입금일·입금액을 기록할 수 있습니다">
+                    <span className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap cursor-pointer " + pay.cls}>{pay.label}</span>
+                    {sampleLastPaidDate(s) && <div className="text-[10px] text-slate-400 mt-0.5 whitespace-nowrap">{String(sampleLastPaidDate(s)).slice(0, 10)}</div>}
+                  </td>
+
+                  <td className="px-2 py-2.5 align-middle text-center">
+                    <span title={`${sampleLastStatusText(s)}\n\n단계 변경은 📋 진행상황에서 처리해 주세요`}
+                      className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap " + (SAMPLE_STATUS_COLORS[s.status] || "bg-slate-50 text-slate-500")}>
                       {SAMPLE_STATUS_LABELS[s.status] || s.status || "-"}
                     </span>
-                    {s.orderConverted && <div className="mt-1 inline-flex items-center justify-center px-2.5 py-1 text-[11px] font-bold rounded-full border bg-purple-50 text-purple-700 border-purple-200 whitespace-nowrap" title={`본품계약 전환 완료 (${s.orderConvertedBy || ""}, ${s.orderConvertedAt || ""})`}>📜 계약전환</div>}
+                    {s.orderConverted && <div className="mt-0.5 text-[10px] font-bold text-purple-700" title={`본품계약 전환 완료 (${s.orderConvertedBy || ""}, ${s.orderConvertedAt || ""})`}>📜 계약전환</div>}
                   </td>
-                  <td className="px-3 py-3 align-middle text-center" style={{ pointerEvents: "none" }}
-                    title={getSampleApproval(s).approved ? `고객 승인 완료 (${getSampleApproval(s).at || "일시 미기록"})` : "고객이 승인링크에서 최종 승인하면 자동으로 표시됩니다"}>
-                    {getSampleApproval(s).approved ? (
-                      <span className="inline-flex items-center justify-center px-3.5 py-1.5 text-xs font-bold rounded-full min-w-[70px] text-center shadow-sm whitespace-nowrap bg-emerald-100 text-emerald-800">고객승인</span>
-                    ) : (
-                      <span className="inline-flex items-center justify-center px-3.5 py-1.5 text-xs font-bold rounded-full min-w-[70px] text-center shadow-sm whitespace-nowrap text-slate-400">대기</span>
+
+                  {/* 제작관리 — CT 전용. 번호를 누르면 제작관리 프로그램으로 바로 간다. */}
+                  <td className="px-2 py-2.5 align-middle text-center" onClick={(e) => e.stopPropagation()}>
+                    {!isCt ? <span className="text-slate-300 text-[11px]">—</span> : (
+                      <div>
+                        <span onClick={() => setMfgEditSample(s)}
+                          className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap cursor-pointer " + mfg.cls}
+                          title="클릭하면 제작관리 프로젝트를 연결하거나 상태를 바꿀 수 있습니다">{mfg.label}</span>
+                        {mfg.code && (
+                          <a href={MFG_APP_URL} target="_blank" rel="noopener noreferrer"
+                            className="block text-[10px] text-[#1E3A8A] hover:underline mt-0.5 truncate" title="제작관리에서 열기">
+                            {mfg.code} ↗
+                          </a>
+                        )}
+                        {mfg.due && <div className="text-[10px] text-slate-400">~{String(mfg.due).slice(0, 10)}</div>}
+                      </div>
                     )}
                   </td>
-                  <td className="px-3 py-3 align-middle text-right font-semibold" style={{ color: "#111827" }}>{s.invoiceAmount ? won(s.invoiceAmount) : "-"}</td>
-                  <td className="px-3 py-3 align-middle text-center" onClick={(e) => toggleFlag(e, s, "paymentConfirmed")}>
-                    <span className={"inline-block w-5 h-5 rounded-full text-xs leading-5 " + (s.paymentConfirmed ? "bg-emerald-500 text-white" : "bg-slate-100 text-slate-300")}>✓</span>
-                  </td>
-                  <td className="px-3 py-3 align-middle text-center whitespace-nowrap">
-                    <button onClick={(e) => { e.stopPropagation(); setInvoiceViewMode("view"); setInvoiceSampleId(s.id); }} title="조회(읽기전용)" className="text-slate-400 hover:text-[#1E3A8A] mr-1">👁️</button>
-                    <button onClick={(e) => { e.stopPropagation(); setInvoiceViewMode("edit"); setInvoiceSampleId(s.id); }} title="수정" className="text-slate-400 hover:text-[#1E3A8A] mr-1">✏️</button>
-                    <button onClick={(e) => { e.stopPropagation(); setDetailSample(s); }} title="진행상황 보기" className="text-slate-400 hover:text-[#1E3A8A] mr-1">📋</button>
-                    {getSampleType(s) === "general" && (
-                      <button onClick={(e) => openCtConversion(e, s)} title="🧪 2차 CT맞춤제작 샘플로 전환 등록 (원본 일반샘플은 그대로 유지)" className="text-slate-400 hover:text-purple-600 mr-1">🧪</button>
+
+                  <td className="px-2 py-2.5 align-middle text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                    <button onClick={() => { setInvoiceViewMode("view"); setInvoiceSampleId(s.id); }} title="상세보기 / 문서·PDF" className="text-slate-400 hover:text-[#1E3A8A] mr-0.5">👁️</button>
+                    <button onClick={() => { setInvoiceViewMode("edit"); setInvoiceSampleId(s.id); }} title="수정 · 승인링크 발송" className="text-slate-400 hover:text-[#1E3A8A] mr-0.5">✏️</button>
+                    <button onClick={() => setDetailSample(s)} title="진행상황 · 발송이력" className="text-slate-400 hover:text-[#1E3A8A] mr-0.5">📋</button>
+                    {!isCt && (
+                      <button onClick={(e) => openCtConversion(e, s)} title="2차 CT맞춤제작 샘플로 전환 등록" className="text-slate-400 hover:text-purple-600 mr-0.5">🧪</button>
                     )}
                     {isAdmin && <button onClick={(e) => handleDeleteRow(e, s)} title="삭제" className="text-red-400 hover:text-red-600">🗑️</button>}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -13273,6 +13648,8 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
           <SampleInvoiceModal docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} readOnly={invoiceViewMode === "view"} sample={invoiceSample} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onUpdate={onUpdate} onClose={() => setInvoiceSampleId(null)} />
         )
       )}
+      {payEditSample && <SamplePaymentModal sample={(samples || []).find((x) => x.id === payEditSample.id) || payEditSample} onClose={() => setPayEditSample(null)} onUpdate={onUpdate} />}
+      {mfgEditSample && <SampleMfgLinkModal sample={(samples || []).find((x) => x.id === mfgEditSample.id) || mfgEditSample} onClose={() => setMfgEditSample(null)} onUpdate={onUpdate} />}
       {detailSample && (
         <SampleDetailModal onClose={() => setDetailSample(null)}>
           <SampleCard docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} sample={detailSample} accounts={accounts} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onSaveShippingFees={onSaveShippingFees} currentUserName={currentUserName} isAdmin={isAdmin} onUpdate={onUpdate} onDelete={(s) => { onDelete(s); setDetailSample(null); }} onAddMemo={onAddMemo} onDeleteMemo={onDeleteMemo} />
