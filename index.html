@@ -3777,10 +3777,72 @@ const SAMPLE_STATUS_COLORS = {
   "발송": "bg-sky-100 text-sky-800 border-sky-200",        // 발송완료 — 연하늘
   "수령": "bg-slate-100 text-slate-600 border-slate-200",  // 고객수령 — 연회색
 };
+/* ===================== 📶 유형별 진행단계 =====================
+   1차 일반샘플과 2차 CT샘플은 업무 흐름이 다르다(지시서 §6·§7).
+
+   ⚠️ 기존 저장값을 **그대로 재사용**한다. 일괄 변경·마이그레이션을 하지 않는다(§9).
+      공통 단계는 옛 키(요청·발주·입고·발송·수령)를 그대로 쓰고, 새 단계만 키를 더했다.
+      그래서 지금 운영 중인 샘플은 손대지 않아도 올바른 라벨로 보인다.
+
+   ── 기존 단계 ↔ 신규 단계 매핑표 ──
+     저장값   1차 일반샘플      2차 CT샘플        비고
+     요청  →  고객요청          고객요청          동일
+     발주  →  주문발주          제작발주          같은 "발주" 시점, 유형별로 이름만 다름
+     입고  →  입고완료          입고완료          동일
+     발송  →  발송완료          발송완료          동일
+     수령  →  고객수령          고객수령          동일
+     (신규)   샘플준비                            새로 선택할 때만 저장됨
+     (신규)             사양확정 / 제작중 / 검품완료
+     (신규)   종료              종료
+   매핑이 없는 값(옛 자유입력 등)은 원본을 그대로 보여주고 '확인필요'로 표시한다. */
+const SAMPLE_FLOW = {
+  general: [
+    { key: "요청", label: "고객요청" },
+    { key: "샘플준비", label: "샘플준비" },
+    { key: "발주", label: "주문발주" },
+    { key: "입고", label: "입고완료" },
+    { key: "발송", label: "발송완료" },
+    { key: "수령", label: "고객수령" },
+    { key: "종료", label: "종료" },
+  ],
+  ct: [
+    { key: "요청", label: "고객요청" },
+    { key: "사양확정", label: "사양확정" },
+    { key: "발주", label: "제작발주" },
+    { key: "제작중", label: "제작중" },
+    { key: "검품완료", label: "검품완료" },
+    { key: "입고", label: "입고완료" },
+    { key: "발송", label: "발송완료" },
+    { key: "수령", label: "고객수령" },
+    { key: "종료", label: "종료" },
+  ],
+};
+function sampleFlow(s) { return SAMPLE_FLOW[getSampleType(s) === "ct" ? "ct" : "general"]; }
+// 저장값 → 이 샘플 유형에서의 라벨. 매핑에 없으면 원본을 그대로 돌려주고 unknown을 세운다.
+function sampleStageInfo(s) {
+  const raw = (s && s.status) || "";
+  const flow = sampleFlow(s);
+  const hit = flow.find((x) => x.key === raw);
+  if (hit) return { key: hit.key, label: hit.label, index: flow.indexOf(hit), unknown: false };
+  return { key: raw, label: raw || "-", index: -1, unknown: !!raw };
+}
+const SAMPLE_STAGE_COLORS = {
+  "요청": "bg-rose-100 text-rose-700",
+  "샘플준비": "bg-orange-100 text-orange-800",
+  "사양확정": "bg-orange-100 text-orange-800",
+  "발주": "bg-amber-100 text-amber-800",
+  "제작중": "bg-violet-100 text-violet-800",
+  "검품완료": "bg-teal-100 text-teal-800",
+  "입고": "bg-yellow-100 text-yellow-800",
+  "발송": "bg-sky-100 text-sky-800",
+  "수령": "bg-emerald-100 text-emerald-800",
+  "종료": "bg-slate-200 text-slate-600",
+};
+
 const SAMPLE_STATUS_DATE_FIELD = { "요청": "requestDate", "발주": "orderDate", "입고": "stockInDate", "발송": "dispatchDate", "수령": "deliveredDate" };
 const SAMPLE_STATUS_CONFIRMER_FIELD = { "요청": "requestConfirmedBy", "발주": "orderConfirmedBy", "입고": "stockInConfirmedBy", "발송": "dispatchConfirmedBy", "수령": "deliveredConfirmedBy" };
 // statusLogs 객체의 키 — 한글 상태값을 영문 키로 매핑해 저장한다(요청받은 데이터 모델 그대로)
-const SAMPLE_STATUS_LOG_KEY = { "요청": "request", "발주": "order", "입고": "received", "발송": "shipped", "수령": "delivered" };
+const SAMPLE_STATUS_LOG_KEY = { "요청": "request", "샘플준비": "prepare", "사양확정": "specFixed", "발주": "order", "제작중": "producing", "검품완료": "inspected", "입고": "received", "발송": "shipped", "수령": "delivered", "종료": "closed" };
 
 /* 단계 전환시 항상 이 헬퍼로 patch를 만든다 — 어느 화면(목록 select / 상세모달 타임라인 / 인보이스 발송완료)에서
    바꾸든 담당직원+처리일시가 동일한 규칙으로 statusLogs에 남도록 한 곳에 모아둔 것.
@@ -13558,7 +13620,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
   const [showStockManage, setShowStockManage] = useState(false);
   const [showFeeSettings, setShowFeeSettings] = useState(false);
   const [filter, setFilter] = useState("전체");
-  const [typeFilter, setTypeFilter] = useState("전체"); // "전체" | "general" | "ct" — 진행단계 필터와 독립적으로 동작(AND 조건)
+  const [typeFilter, setTypeFilter] = useState("general"); // "general" | "ct" — 두 유형은 흐름이 달라 항상 한쪽만 본다
   const [ctPreset, setCtPreset] = useState(null); // 🧪CT전환 버튼으로 등록모달을 열 때 넘겨줄 프리필 데이터
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 20;
@@ -13600,7 +13662,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
   /* 네 가지 상태축을 각각 따로 거른다 — 진행단계 하나로는 "청구했는데 입금이 안 된 건"을 뽑을 수 없었다. */
   const filtered = (samples || []).filter((s) => {
     if (filter !== "전체" && s.status !== filter) return false;
-    if (typeFilter !== "전체" && getSampleType(s) !== typeFilter) return false;
+    if (getSampleType(s) !== typeFilter) return false;
     if (billFilter !== "청구상태 전체" && getSampleBillingState(s, docVersions).key !== billFilter) return false;
     if (apprFilter !== "승인상태 전체" && getSampleApprovalState(s, docVersions).key !== apprFilter) return false;
     if (payFilter !== "입금상태 전체" && getSamplePaymentState(s).key !== payFilter) return false;
@@ -13613,8 +13675,38 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pagedFiltered = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   useEffect(() => { setPage(1); }, [filter, typeFilter, billFilter, apprFilter, payFilter, mfgFilter]);
+  /* 유형을 바꾸면 그 유형에 없는 단계가 걸려 있을 수 있다(예: CT의 '제작중'으로 거른 채 일반 탭으로 이동).
+     그대로 두면 "결과 없음"만 보여 혼란스러우므로 단계 필터를 푼다. */
+  useEffect(() => {
+    const keys = (SAMPLE_FLOW[typeFilter] || SAMPLE_FLOW.general).map((x) => x.key);
+    if (filter !== "전체" && keys.indexOf(filter) < 0) setFilter("전체");
+  }, [typeFilter]);
   useEffect(() => { if (page > totalPages) setPage(totalPages); }, [totalPages]);
   const toggleFlag = (e, s, field) => { e.stopPropagation(); onUpdate(s, { [field]: !s[field] }); };
+
+  /* 목록에서 진행단계 바꾸기(지시서 §8).
+     · 유형에 맞는 단계만 고를 수 있다(선택창이 유형별로 다름)
+     · 이미 지난 단계로 되돌릴 때는 한 번 더 확인한다
+     · 저장에 실패하면 원래 단계로 되돌리고 알린다
+     · 변경 일시·담당자를 함께 기록한다(buildSampleStatusPatch)
+     ⚠️ 고객승인·입금·청구금액은 건드리지 않는다 — patch에 그 필드를 넣지 않는다. */
+  const changeStage = async (s, nextKey) => {
+    if (!nextKey || nextKey === s.status) return;
+    const flow = sampleFlow(s);
+    const before = sampleStageInfo(s);
+    const after = flow.find((x) => x.key === nextKey);
+    if (!after) return;
+    if (before.index >= 0 && flow.indexOf(after) < before.index) {
+      if (!window.confirm(`진행단계를 "${before.label}"에서 "${after.label}"(으)로 되돌립니다.\n\n이미 지난 단계로 돌아가는 것입니다. 계속할까요?`)) return;
+    }
+    const patch = buildSampleStatusPatch(s, nextKey, currentUserName || "");
+    const ok = await onUpdate(s, patch);
+    if (ok === false) {
+      // 저장 실패 — 화면을 원래 단계로 되돌린다
+      await onUpdate(s, { status: s.status, statusLogs: s.statusLogs || {}, lastStatusAt: s.lastStatusAt || "", lastStatusBy: s.lastStatusBy || "" });
+      window.alert("진행단계를 저장하지 못했습니다. 통신 상태를 확인한 뒤 다시 시도해 주세요.\n\n화면은 이전 단계로 되돌렸습니다.");
+    }
+  };
   const handleDeleteRow = (e, s) => {
     e.stopPropagation();
     onDelete(s); // deleteSample(App레벨)이 자체적으로 confirm을 띄운 뒤 삭제 처리(카드뷰/상세모달의 삭제버튼과 동일 로직 공유)
@@ -13634,24 +13726,30 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5 mb-3">
-        {["전체", ...SAMPLE_TYPE_OPTIONS].map((t) => {
-          const count = t === "전체" ? (samples || []).length : (samples || []).filter((s) => getSampleType(s) === t).length;
+      <div className="flex items-center gap-1.5 mb-3 flex-wrap">
+        {/* '전체' 탭 제거 — 두 유형은 업무 흐름이 달라 한 화면에서 섞어 보면 단계가 뒤엉킨다(지시서 §2).
+            전체 건수가 필요하면 아래 '합계'에서 확인한다. 데이터는 그대로 남아 있다. */}
+        {SAMPLE_TYPE_OPTIONS.map((t) => {
+          const count = (samples || []).filter((s) => getSampleType(s) === t).length;
           const active = typeFilter === t;
           const activeCls = t === "ct" ? "bg-purple-600 text-white border-purple-600" : "bg-[#1E3A8A] text-white border-[#1E3A8A]";
           return (
             <button key={t} onClick={() => setTypeFilter(t)} className={"text-xs px-4 py-2 rounded-lg font-semibold border " + (active ? activeCls : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50")}>
-              {t === "전체" ? "전체" : SAMPLE_TYPE_LABELS[t]} <span className={"ml-1 font-normal " + (active ? "text-white/70" : "text-slate-400")}>{count}</span>
+              {SAMPLE_TYPE_LABELS[t]} <span className={"ml-1 font-normal " + (active ? "text-white/70" : "text-slate-400")}>{count}건</span>
             </button>
           );
         })}
+        <span className="text-[11px] text-slate-400 ml-1">합계 {(samples || []).length}건</span>
       </div>
 
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex gap-1.5 flex-wrap items-center">
-          {["전체", ...SAMPLE_STATUS_OPTIONS].map((f) => (
-            <button key={f} onClick={() => setFilter(f)} className={"text-xs px-3 py-1.5 rounded-full font-medium " + (filter === f ? "bg-[#1E3A8A] text-white" : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50")}>{f === "전체" ? "전체" : SAMPLE_STATUS_LABELS[f]}</button>
-          ))}
+      <div className="flex items-start justify-between gap-3 mb-4 flex-wrap">
+        <div className="flex gap-1.5 flex-wrap items-center flex-1 min-w-[320px]">
+          {/* 진행단계 필터도 지금 보고 있는 유형의 단계만 보여준다(지시서 §8) */}
+          <select value={filter} onChange={(e) => setFilter(e.target.value)} title="진행단계"
+            className="text-xs px-2 py-1.5 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]">
+            <option value="전체">진행단계 전체</option>
+            {(SAMPLE_FLOW[typeFilter] || SAMPLE_FLOW.general).map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+          </select>
           {/* 청구·승인·입금은 진행단계와 별개 축이므로 따로 거른다(지시서 §5) */}
           <span className="w-px h-5 bg-slate-200 mx-1" />
           <select value={billFilter} onChange={(e) => setBillFilter(e.target.value)} title="청구상태"
@@ -13683,30 +13781,27 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
       {filtered.length === 0 ? (
         <div className="bg-white rounded-xl border-2 border-dashed border-slate-200 p-10 text-center text-slate-400 text-sm">해당하는 샘플 진행 건이 없습니다.</div>
       ) : (
-        <div className="bg-white border border-slate-300 shadow-sm rounded-xl overflow-hidden overflow-x-auto">
-          <table className="w-full table-fixed divide-y divide-slate-200 text-xs">
+        <div className="bg-white border border-slate-300 shadow-sm rounded-xl overflow-hidden">
+          <table className="w-full divide-y divide-slate-200 text-xs" style={{ tableLayout: "fixed", width: "100%" }}>
+            {/* ⚠️ 예전 10열 시절의 픽셀 고정폭 colgroup이 그대로 남아 있어서, th에 퍼센트를 줘도
+                그 값이 이겨 제품정보 칸이 좁아지고 오른쪽에 빈 공간이 생겼다. 비율 기준으로 다시 만든다. */}
             <colgroup>
-              {/* 10열 고정폭 — '받을주소' 열 제거됨 (열 밀림 원천봉쇄) */}
-              <col className="w-[96px]" />{/* 1 요청일자 */}
-              <col className="w-[144px]" />{/* 2 업체명 */}
-              <col className="w-[224px]" />{/* 3 제품명 */}
-              <col className="w-[64px]" />{/* 4 수량 */}
-              <col className="w-[112px]" />{/* 5 배송방식 */}
-              <col className="w-[128px]" />{/* 6 진행 단계 */}
-              <col className="w-[112px]" />{/* 7 고객승인 (배지 문구 수용) */}
-              <col className="w-[112px]" />{/* 8 청구금액 */}
-              <col className="w-[80px]" />{/* 9 입금확인 */}
-              <col className="w-[132px]" />{/* 10 관리 */}
+              <col style={{ width: "11%" }} />{/* 요청일 */}
+              <col style={{ width: "39%" }} />{/* 제품정보 — 사진·고객사·제품명·수량·제작관리 */}
+              <col style={{ width: "11%" }} />{/* 청구금액 */}
+              <col style={{ width: "8%" }} />{/* 고객승인 */}
+              <col style={{ width: "9%" }} />{/* 입금상태 */}
+              <col style={{ width: "14%" }} />{/* 진행단계 */}
+              <col style={{ width: "8%" }} />{/* 관리 */}
             </colgroup>
             <thead><tr className="bg-slate-50 text-xs font-semibold" style={{ color: "#1E293B" }}>
-              <th className="text-center px-2 py-3 font-medium" style={{ width: "10%" }}>요청일</th>
-              <th className="text-left px-2 py-3 font-medium" style={{ width: "37%" }}>제품정보</th>
-              <th className="text-right px-2 py-3 font-medium" style={{ width: "10%" }}>청구금액</th>
-              <th className="text-center px-2 py-3 font-medium" style={{ width: "8%" }}>고객승인</th>
-              <th className="text-center px-2 py-3 font-medium" style={{ width: "8%" }}>입금상태</th>
-              <th className="text-center px-2 py-3 font-medium" style={{ width: "9%" }}>진행단계</th>
-              <th className="text-center px-2 py-3 font-medium" style={{ width: "11%" }}>제작관리</th>
-              <th className="text-center px-2 py-3 font-medium" style={{ width: "7%" }}>관리</th>
+              <th className="text-center px-2 py-3 font-medium">요청일</th>
+              <th className="text-left px-2 py-3 font-medium">제품정보</th>
+              <th className="text-right px-2 py-3 font-medium">청구금액</th>
+              <th className="text-center px-2 py-3 font-medium">고객승인</th>
+              <th className="text-center px-2 py-3 font-medium">입금상태</th>
+              <th className="text-center px-2 py-3 font-medium">진행단계</th>
+              <th className="text-center px-2 py-3 font-medium">관리</th>
             </tr></thead>
             <tbody className="divide-y divide-slate-100">
               {pagedFiltered.map((s, idx) => {
@@ -13716,6 +13811,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                 const pay = getSamplePaymentState(s);
                 const mfg = getSampleMfgState(s);
                 const photos = samplePhotoList(s, products);
+                const stage = sampleStageInfo(s);
                 return (
                 <tr key={s.id} onClick={() => { setInvoiceViewMode("view"); setInvoiceSampleId(s.id); }} className={"cursor-pointer hover:bg-[#1E3A8A]/5 " + (idx % 2 === 1 ? "bg-slate-50/40" : "")}>
                   {/* 요청일 — 연도까지 한 줄로 */}
@@ -13732,15 +13828,35 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                             <span className={"inline-block text-[10px] px-1.5 py-0.5 rounded font-bold " + SAMPLE_TYPE_BADGES[getSampleType(s)].cls}>{SAMPLE_TYPE_BADGES[getSampleType(s)].label}</span>
                             <span className="text-xs font-medium" style={{ color: "#111827", wordBreak: "keep-all" }} title={s.clientName}>{s.clientName || "-"}</span>
                           </div>
-                          <div className="text-xs text-slate-700 mt-0.5" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", wordBreak: "break-all" }} title={s.productName}>
+                          {/* 제품명 클릭 → 상세보기. 글자 단위로 쪼개지 않도록 keep-all을 쓴다(지시서 §4·§12-2) */}
+                          <div onClick={(e) => { e.stopPropagation(); setInvoiceViewMode("view"); setInvoiceSampleId(s.id); }}
+                            className="text-xs text-slate-700 mt-0.5 hover:text-[#1E3A8A] hover:underline cursor-pointer"
+                            style={{ display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden", wordBreak: "keep-all", overflowWrap: "break-word" }}
+                            title={s.productName}>
                             {s.productName || "-"}
                           </div>
                         </React.Fragment>
                       }
                       sub={
-                        <div className="text-[10px] text-slate-400 mt-0.5 truncate">
-                          {[s.invoiceQty ? `${s.invoiceQty}개` : "", sampleShippingText(s, shippingFees)].filter(Boolean).join(" · ")}
-                          {bill.key !== "미청구" && <span className={"ml-1 px-1 py-0.5 rounded font-bold " + bill.cls}>{bill.label}</span>}
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          <div className="truncate">
+                            {[s.invoiceQty ? `${s.invoiceQty}개` : "", sampleShippingText(s, shippingFees)].filter(Boolean).join(" · ")}
+                            {bill.key !== "미청구" && <span className={"ml-1 px-1 py-0.5 rounded font-bold " + bill.cls}>{bill.label}</span>}
+                          </div>
+                          {/* CT는 제작관리 연결 정보를 제품정보 칸 안에 함께 보여준다(지시서 §4·§7) */}
+                          {isCt && mfg && (
+                            <div className="flex items-center gap-1 mt-0.5 flex-wrap">
+                              <span onClick={(e) => { e.stopPropagation(); setMfgEditSample(s); }}
+                                className={"px-1.5 py-0.5 rounded font-bold cursor-pointer " + mfg.cls}
+                                title="클릭하면 제작관리 프로젝트를 연결하거나 상태를 바꿀 수 있습니다">🏭 {mfg.label}</span>
+                              {mfg.code && (
+                                <a href={MFG_APP_URL} target="_blank" rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="text-[#1E3A8A] hover:underline" title="제작관리에서 열기">{mfg.code} ↗</a>
+                              )}
+                              {mfg.due && <span className="text-slate-400">~{String(mfg.due).slice(0, 10)}</span>}
+                            </div>
+                          )}
                         </div>
                       } />
                   </td>
@@ -13761,30 +13877,16 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                     {sampleLastPaidDate(s) && <div className="text-[10px] text-slate-400 mt-0.5 whitespace-nowrap">{String(sampleLastPaidDate(s)).slice(0, 10)}</div>}
                   </td>
 
-                  <td className="px-2 py-2.5 align-middle text-center">
-                    <span title={`${sampleLastStatusText(s)}\n\n단계 변경은 📋 진행상황에서 처리해 주세요`}
-                      className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap " + (SAMPLE_STATUS_COLORS[s.status] || "bg-slate-50 text-slate-500")}>
-                      {SAMPLE_STATUS_LABELS[s.status] || s.status || "-"}
-                    </span>
-                    {s.orderConverted && <div className="mt-0.5 text-[10px] font-bold text-purple-700" title={`본품계약 전환 완료 (${s.orderConvertedBy || ""}, ${s.orderConvertedAt || ""})`}>📜 계약전환</div>}
-                  </td>
-
-                  {/* 제작관리 — CT 전용. 번호를 누르면 제작관리 프로그램으로 바로 간다. */}
+                  {/* 진행단계 — 유형에 맞는 단계만 보여주고 목록에서 바로 바꾼다(지시서 §8) */}
                   <td className="px-2 py-2.5 align-middle text-center" onClick={(e) => e.stopPropagation()}>
-                    {!isCt ? <span className="text-slate-300 text-[11px]">—</span> : (
-                      <div>
-                        <span onClick={() => setMfgEditSample(s)}
-                          className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap cursor-pointer " + mfg.cls}
-                          title="클릭하면 제작관리 프로젝트를 연결하거나 상태를 바꿀 수 있습니다">{mfg.label}</span>
-                        {mfg.code && (
-                          <a href={MFG_APP_URL} target="_blank" rel="noopener noreferrer"
-                            className="block text-[10px] text-[#1E3A8A] hover:underline mt-0.5 truncate" title="제작관리에서 열기">
-                            {mfg.code} ↗
-                          </a>
-                        )}
-                        {mfg.due && <div className="text-[10px] text-slate-400">~{String(mfg.due).slice(0, 10)}</div>}
-                      </div>
-                    )}
+                    <select value={stage.unknown ? "" : stage.key} onChange={(e) => changeStage(s, e.target.value)}
+                      title={`${sampleLastStatusText(s)}\n\n이 칸에서 바로 단계를 바꿀 수 있습니다`}
+                      className={"w-full text-[11px] font-bold rounded-full px-2 py-1 border-0 outline-none cursor-pointer text-center " + (SAMPLE_STAGE_COLORS[stage.key] || "bg-slate-50 text-slate-500")}>
+                      {stage.unknown && <option value="">{stage.label} (확인필요)</option>}
+                      {sampleFlow(s).map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+                    </select>
+                    {stage.unknown && <div className="text-[9px] text-amber-600 mt-0.5">기존 값 유지 — 확인 필요</div>}
+                    {s.orderConverted && <div className="mt-0.5 text-[10px] font-bold text-purple-700" title={`본품계약 전환 완료 (${s.orderConvertedBy || ""}, ${s.orderConvertedAt || ""})`}>📜 계약전환</div>}
                   </td>
 
                   <td className="px-2 py-2.5 align-middle text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
@@ -15363,7 +15465,11 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
   };
   const updateSample = async (sample, patch) => {
     setSampleList((prev) => prev.map((s) => (s.id === sample.id ? { ...s, ...patch } : s)));
-    try { if (FIREBASE_ENABLED && typeof sample.id === "string") await fsUpdate(COLLECTIONS.samples, sample.id, patch); } catch (e) { console.error(e); }
+    /* 저장 성공 여부를 돌려준다 — 목록의 진행단계 변경이 실패를 알고 되돌릴 수 있어야 하기 때문.
+       기존 호출부들은 반환값을 쓰지 않으므로 동작이 달라지지 않는다. */
+    let saved = true;
+    try { if (FIREBASE_ENABLED && typeof sample.id === "string") await fsUpdate(COLLECTIONS.samples, sample.id, patch); }
+    catch (e) { console.error(e); saved = false; }
     // "발송완료" 단계로 처음 전환되는 순간 한국 본사 재고에서 신청수량만큼 자동 차감(같은 샘플이 재확인되어도 중복차감 안되도록 stockDeducted 플래그로 방지)
     // ("수령"으로 곧바로 건너뛴 경우에도 발송이 일어난 것이므로 동일하게 차감한다 — stockDeducted 플래그로 중복차감은 계속 방지됨)
     if ((patch.status === "발송" || patch.status === "수령") && sample.stockLocation === "korea" && !sample.stockDeducted) {
@@ -15391,6 +15497,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
         }
       }
     }
+    return saved;
   };
   // 연결된 샘플/인보이스가 삭제되어 제안서와의 연결이 끊겼을 때, "남아있는 연결"을 다시 판정해 검토상태를 되돌린다.
   //   · 인보이스가 아직 남아있음 → [인보이스] 유지
