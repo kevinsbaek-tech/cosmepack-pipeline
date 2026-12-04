@@ -297,7 +297,73 @@ function buildDocSnapshot(doc, opts) {
   return pruneUndefined(snap);
 }
 
+/* 샘플·CT 샘플 인보이스를 발송본 스냅샷이 이해하는 모양으로 바꾼다.
+   이 두 문서는 제안서·본품 인보이스와 달리 품목 배열이 아니라 sample 문서의
+   invoiceDraft / ctInvoiceDraft 한 덩어리에 들어 있다. 그 값을 품목 1건으로 풀어 준다. */
+function sampleDocForSnapshot(sample, kind) {
+  const sm = sample || {};
+  const isCt = kind === "ct";
+  const d = (isCt ? sm.ctInvoiceDraft : sm.invoiceDraft) || {};
+  const qty = Number(d.qty) || Number(sm.invoiceQty) || 1;
+  const unit = Number(d.unitPrice) || 0;
+  const extra = Number(isCt ? d.expressFee : d.shippingRmbFee) || 0;   // CT=특송비 / 일반=배송비
+  const supply = qty * unit + extra;
+  return {
+    id: sm.id,
+    code: sm.code || sm.sampleCode || String(sm.id || ""),
+    clientName: d.clientName || sm.clientName || "",
+    createdAt: d.writeDate || sm.createdAt || "",
+    items: [{
+      id: "sample-1",
+      productName: d.productName || sm.productName || "",
+      image: d.productImage || sm.productImage || sm.image || "",
+      specSize: d.spec || sm.spec || "",
+      quantity: qty, unitPrice: unit, totalPrice: qty * unit,
+      notes: (isCt ? d.customNote : d.productRemark) || "",
+    }],
+    totalAmount: supply,
+    adjustAmount: extra,
+    adjustLabel: isCt ? "특송비" : "배송비",
+    paymentTerms: isCt
+      ? `예상 제작완료 ${d.completionDate || "-"}`
+      : `발송방법 ${d.domesticMethod || "-"}`,
+    remark: (isCt ? d.expectedRemark : d.shippingRemark) || "",
+    notes: (isCt ? (d.footerLines || []).join(" / ") : (d.footerExtraLines || []).join(" / ")) || "",
+  };
+}
+
 // 같은 문서·같은 청구 단계에서 다음 버전 번호 (v1, v2, v3 …)
+/* ===== 샘플/CT 승인 상태 분리 =====
+   한 샘플 건에는 **일반 샘플 인보이스와 CT 샘플 인보이스가 함께** 붙는다(invoiceDraft / ctInvoiceDraft).
+   그런데 승인 상태는 consentStatus 하나뿐이어서, 고객이 일반 샘플을 승인하면
+   CT 링크를 열자마자 "이미 승인 완료"가 떠 **CT 서명을 받을 수 없었다**(반대도 마찬가지).
+   본품 인보이스의 차수별 승인에서 이미 고쳤던 것과 같은 문제다. 종류별로 칸을 나눈다. */
+const SAMPLE_CONSENT_FIELDS = {
+  sample: { status: "consentStatus", at: "consentAt", name: "consentSignerName", sign: "consentSignature", approved: "isApproved", approvedAt: "approvedAt" },
+  ct: { status: "ctConsentStatus", at: "ctConsentAt", name: "ctConsentSignerName", sign: "ctConsentSignature", approved: "ctIsApproved", approvedAt: "ctApprovedAt" },
+};
+function sampleConsentFields(kind) { return SAMPLE_CONSENT_FIELDS[kind === "ct" ? "ct" : "sample"]; }
+
+/* 이 종류(일반/CT)의 승인이 끝났는가.
+   ⚠️ 하위호환: 예전 기록은 CT를 승인해도 공용 consentStatus에만 남았다.
+      그래서 CT 전용 칸이 비어 있고 **일반 샘플 인보이스가 아예 없는 건**이라면,
+      그 옛 승인은 CT 승인이었다고 보고 인정한다. 둘 다 있는 건은 섣불리 인정하지 않는다. */
+function isSampleConsented(rec, kind) {
+  const r = rec || {};
+  const f = sampleConsentFields(kind);
+  const done = (v) => v === "승인완료" || v === "동의완료";
+  if (r[f.status] != null && String(r[f.status]) !== "") return done(r[f.status]);
+  if (kind === "ct") {
+    const hasGeneral = !!(r.invoiceDraft && Object.keys(r.invoiceDraft).length);
+    return !hasGeneral && done(r.consentStatus);
+  }
+  return done(r.consentStatus);
+}
+// 목록 배지용 — 어느 쪽이든 승인되어 있으면 "고객승인"으로 본다(기존 화면 동작 유지)
+function isAnySampleConsented(rec) {
+  return isSampleConsented(rec, "sample") || isSampleConsented(rec, "ct");
+}
+
 function nextVersionNo(versions, docId, tier) {
   const mine = (Array.isArray(versions) ? versions : []).filter((v) =>
     String(v.docId) === String(docId) && String(v.tier || "") === String(tier || ""));
@@ -309,6 +375,38 @@ function versionsOf(versions, docId, tier) {
     .filter((v) => String(v.docId) === String(docId) && (tier == null || String(v.tier || "") === String(tier || "")))
     .sort((a, b) => (Number(b.version) || 0) - (Number(a.version) || 0));
 }
+/* 직전 확정본과 지금 내용을 비교한다(지시서 §4).
+   달라진 것이 없으면 새 버전을 만들지 않고 기존 확정본의 링크·PDF를 그대로 쓴다. */
+const SNAP_LABELS = {
+  code: "문서번호", clientName: "고객사명", totalAmount: "총 금액", adjustAmount: "조정금액",
+  discountAmount: "차감액", paymentTerms: "결제조건", remark: "참고사항", notes: "비고",
+  validUntil: "유효기간", depositAmount: "계약금", interimAmount: "중도금", balanceAmount: "잔금",
+  depositRate: "계약금 비율", interimRate: "중도금 비율", balanceRate: "잔금 비율",
+};
+function diffSnapshots(prev, next) {
+  const a = prev || {}, b = next || {};
+  const out = [];
+  Object.keys(SNAP_LABELS).forEach((k) => {
+    const va = a[k] == null ? "" : String(a[k]);
+    const vb = b[k] == null ? "" : String(b[k]);
+    if (va !== vb) out.push({ field: SNAP_LABELS[k], before: va || "(없음)", after: vb || "(없음)" });
+  });
+  const ia = Array.isArray(a.items) ? a.items : [];
+  const ib = Array.isArray(b.items) ? b.items : [];
+  if (ia.length !== ib.length) out.push({ field: "품목 수", before: ia.length + "건", after: ib.length + "건" });
+  const n = Math.min(ia.length, ib.length);
+  for (let i = 0; i < n; i++) {
+    [["productName", "제품명"], ["quantity", "수량"], ["unitPrice", "단가"], ["totalPrice", "금액"],
+     ["specSize", "규격"], ["notes", "비고"]].forEach(([k, label]) => {
+      const va = ia[i][k] == null ? "" : String(ia[i][k]);
+      const vb = ib[i][k] == null ? "" : String(ib[i][k]);
+      if (va !== vb) out.push({ field: `${i + 1}번 품목 ${label}`, before: va || "(없음)", after: vb || "(없음)" });
+    });
+    if ((ia[i].image || "") !== (ib[i].image || "")) out.push({ field: `${i + 1}번 품목 사진`, before: "이전 사진", after: "변경됨" });
+  }
+  return out;
+}
+
 // 버전별 고객 링크 — 이 주소는 언제 열어도 그 버전의 얼린 내용만 보여준다
 function sentLinkFor(v) {
   return `${window.location.origin}/agree?type=sent&id=${(v && v.id) || ""}`;
@@ -5726,6 +5824,8 @@ function InvoiceApprovalSendModal({ invoice, onClose, onSent, titleText, sendLab
   const myVersions = versionsOf(versions || [], invoice.id, stage === "completed" ? "" : stage);
   const hasPrev = myVersions.length > 0;
   const activeLink = sentVer ? sentLinkFor(sentVer) : link;
+  // 직전 확정본과 지금 내용의 차이 — 새 버전을 만들기 전에 보여준다(지시서 §4)
+  const changes = hasPrev ? diffSnapshots(myVersions[0].snapshot, buildDocSnapshot(invoice, {})) : [];
   const confirmVersion = async () => {
     if (!onCreateVersion) return;
     setBusy(true);
@@ -5800,8 +5900,23 @@ function InvoiceApprovalSendModal({ invoice, onClose, onSent, titleText, sendLab
             {hasPrev && !sentVer && (
               <div className="mb-2">
                 <div className="text-[11px] text-amber-700 mb-1">
-                  이미 v{myVersions[0].version}까지 발송된 적이 있습니다. 새로 확정하면 <b>v{myVersions[0].version + 1}</b>이 만들어집니다.
+                  이미 v{myVersions[0].version}까지 발송된 적이 있습니다.
+                  {changes.length === 0
+                    ? <b> 내용이 그대로라 새 버전을 만들지 않고 v{myVersions[0].version} 링크를 그대로 씁니다.</b>
+                    : <React.Fragment> 새로 확정하면 <b>v{myVersions[0].version + 1}</b>이 만들어집니다.</React.Fragment>}
                 </div>
+                {/* 직전 확정본과 무엇이 달라졌는지 먼저 보여준다(지시서 §4) */}
+                {changes.length > 0 && (
+                  <div className="mb-1.5 max-h-28 overflow-y-auto rounded border border-amber-200 bg-amber-50 px-2 py-1.5">
+                    <div className="text-[10px] font-bold text-amber-800 mb-0.5">v{myVersions[0].version} 대비 변경사항 {changes.length}건</div>
+                    {changes.slice(0, 12).map((c, i) => (
+                      <div key={i} className="text-[10px] text-amber-900 leading-relaxed">
+                        · {c.field}: <span className="line-through opacity-60">{c.before}</span> → <b>{c.after}</b>
+                      </div>
+                    ))}
+                    {changes.length > 12 && <div className="text-[10px] text-amber-700">… 외 {changes.length - 12}건</div>}
+                  </div>
+                )}
                 <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="재발행 사유 (예: 수량 변경으로 금액 수정)"
                   className="w-full text-xs px-2 py-1.5 rounded border border-slate-200 outline-none focus:border-[#1E3A8A]" />
               </div>
@@ -11573,7 +11688,8 @@ function SampleCreateModal({ accounts, proposals, products, sampleStock, initial
 /* 샘플 인보이스(일반/CT 공용) 고객 승인링크 발송 모달
    kind: "sample"(1차 일반샘플) | "ct"(2차 CT 맞춤제작) — 두 안내문은 취지가 완전히 달라 분기한다.
    금액·수량은 모달을 여는 쪽에서 실시간 계산값을 그대로 넘겨받는다(저장 전 값도 문구에 반영). */
-function SampleApprovalSendModal({ sample, kind, qty, grandTotal, supplyTotal, expectedDate, onClose }) {
+function SampleApprovalSendModal({ sample, kind, qty, grandTotal, supplyTotal, expectedDate, onClose,
+                                  versions, onCreateVersion, onMarkSent, onSent }) {
   const isCt = kind === "ct";
   const link = `${window.location.origin}/agree?type=${isCt ? "ct" : "sample"}&id=${sample.id}`;
   const clientName = sample.clientName || "고객사";
@@ -11584,6 +11700,31 @@ function SampleApprovalSendModal({ sample, kind, qty, grandTotal, supplyTotal, e
   const amount = Number(supplyTotal != null ? supplyTotal : grandTotal) || 0;
   // ⚠️ count는 발송 문구가 아니라 이 모달의 "수량" 요약 표에서 사용한다 — 지우면 렌더 중 ReferenceError로 화면 전체가 빈다
   const count = Number(qty) || 1;
+
+  /* 📌 발송본 확정 — 제안서·본품 인보이스와 같은 구조를 샘플·CT에도 적용한다(지시서 §2).
+     샘플 문서는 품목 배열이 아니라 invoiceDraft/ctInvoiceDraft 한 덩어리라 어댑터로 바꿔 넣는다. */
+  const [sentVer, setSentVer] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [reason, setReason] = useState("");
+  const [recorded, setRecorded] = useState(false);
+  const myVersions = versionsOf(versions || [], sample.id, isCt ? "ct" : "sample");
+  const hasPrev = myVersions.length > 0;
+  const activeLink = sentVer ? sentLinkFor(sentVer) : link;
+  const changes = hasPrev ? diffSnapshots(myVersions[0].snapshot, buildDocSnapshot(sampleDocForSnapshot(sample, kind), {})) : [];
+  const confirmVersion = async () => {
+    if (!onCreateVersion) return;
+    setBusy(true);
+    try {
+      const v = await onCreateVersion({
+        doc: sampleDocForSnapshot(sample, kind),
+        docKind: isCt ? "ct" : "sample",
+        tier: isCt ? "ct" : "sample",
+        tierLabel: isCt ? "CT 맞춤샘플" : "일반 샘플",
+        message: message, reissueReason: reason,
+      });
+      if (v) setSentVer(v);      // 실패하면 null — 다음 단계로 넘어가지 않는다
+    } finally { setBusy(false); }
+  };
 
   /* 고객사에 그대로 나가는 표준 문구(대기업 B2B 서식) — 임의로 줄이거나 표현을 바꾸지 말 것.
      ⚠️ 본문의 정식 URL(https://~)은 반드시 "열람 링크 1개"만 유지할 것.
@@ -11649,8 +11790,23 @@ function SampleApprovalSendModal({ sample, kind, qty, grandTotal, supplyTotal, e
             {hasPrev && !sentVer && (
               <div className="mb-2">
                 <div className="text-[11px] text-amber-700 mb-1">
-                  이미 v{myVersions[0].version}까지 발송된 적이 있습니다. 새로 확정하면 <b>v{myVersions[0].version + 1}</b>이 만들어집니다.
+                  이미 v{myVersions[0].version}까지 발송된 적이 있습니다.
+                  {changes.length === 0
+                    ? <b> 내용이 그대로라 새 버전을 만들지 않고 v{myVersions[0].version} 링크를 그대로 씁니다.</b>
+                    : <React.Fragment> 새로 확정하면 <b>v{myVersions[0].version + 1}</b>이 만들어집니다.</React.Fragment>}
                 </div>
+                {/* 직전 확정본과 무엇이 달라졌는지 먼저 보여준다(지시서 §4) */}
+                {changes.length > 0 && (
+                  <div className="mb-1.5 max-h-28 overflow-y-auto rounded border border-amber-200 bg-amber-50 px-2 py-1.5">
+                    <div className="text-[10px] font-bold text-amber-800 mb-0.5">v{myVersions[0].version} 대비 변경사항 {changes.length}건</div>
+                    {changes.slice(0, 12).map((c, i) => (
+                      <div key={i} className="text-[10px] text-amber-900 leading-relaxed">
+                        · {c.field}: <span className="line-through opacity-60">{c.before}</span> → <b>{c.after}</b>
+                      </div>
+                    ))}
+                    {changes.length > 12 && <div className="text-[10px] text-amber-700">… 외 {changes.length - 12}건</div>}
+                  </div>
+                )}
                 <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="재발행 사유 (예: 수량 변경으로 금액 수정)"
                   className="w-full text-xs px-2 py-1.5 rounded border border-slate-200 outline-none focus:border-[#1E3A8A]" />
               </div>
@@ -11686,7 +11842,21 @@ function SampleApprovalSendModal({ sample, kind, qty, grandTotal, supplyTotal, e
             <textarea readOnly rows={16} value={message} className="w-full text-xs p-2.5 border border-slate-200 rounded-lg resize-y bg-slate-50" onFocus={(e) => e.target.select()} />
           </Field>
 
-          <button onClick={() => copy(message, "msg")} className="w-full px-3 py-2.5 rounded-lg bg-amber-400 text-slate-900 text-sm font-bold">{copied === "msg" ? "✅ 복사되었습니다" : "💬 안내 문구 전체 복사"}</button>
+          <button onClick={() => copy(message, "msg")} className="w-full px-3 py-2.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold border border-slate-200">{copied === "msg" ? "✅ 복사되었습니다" : "③ 💬 안내 문구 복사"}</button>
+
+          {/* ④ 실제 발송 기록 — 복사만으로 발송 성공으로 보지 않는다(지시서 §7) */}
+          <button
+            onClick={async () => {
+              if (!window.confirm("카카오톡으로 실제 전달을 마치셨습니까?\n\n확인을 누르면 발송 이력에 기록됩니다.")) return;
+              if (sentVer && onMarkSent) { const ok = await onMarkSent(sentVer, "카카오톡"); if (!ok) return; }
+              setRecorded(true);
+              if (onSent) onSent();
+            }}
+            disabled={recorded}
+            className="w-full px-3 py-2.5 rounded-lg bg-amber-400 text-slate-900 text-sm font-bold disabled:opacity-60">
+            {recorded ? "✅ 발송완료로 기록되었습니다" : "④ 실제 발송했습니다 — 발송완료 기록"}
+          </button>
+          {!sentVer && <p className="text-[11px] text-amber-600">⚠️ 발송본을 확정하지 않고 기록하면 <b>발송 당시 내용이 보존되지 않습니다.</b> ①을 먼저 눌러주세요.</p>}
           <p className="text-[11px] text-slate-400">복사한 문구를 카카오톡·문자에 붙여넣어 보내주세요.</p>
         </div>
       </div>
@@ -11694,7 +11864,7 @@ function SampleApprovalSendModal({ sample, kind, qty, grandTotal, supplyTotal, e
   );
 }
 
-function SampleInvoiceModal({ sample, products, proposals, sampleStock, onDecrementStock, supplierLogo, shippingFees, shippingFeeNotes, onUpdate, onClose, readOnly, publicView, clients }) {
+function SampleInvoiceModal({ sample, products, proposals, sampleStock, onDecrementStock, supplierLogo, shippingFees, shippingFeeNotes, onUpdate, onClose, readOnly, publicView, clients, docVersions, onCreateVersion, onMarkSent }) {
   /* publicView = 고객용 승인 페이지에서 띄운 경우. 모달 오버레이·관리자 툴바·좌측 편집폼을 전부 걷어내고
      A4 인보이스 용지만 단독으로 렌더링한다(고객에게 편집 UI가 노출되면 안 되기 때문). */
   const fees = shippingFees || DEFAULT_SAMPLE_SHIPPING_FEES;
@@ -11847,7 +12017,7 @@ function SampleInvoiceModal({ sample, products, proposals, sampleStock, onDecrem
         <SendCompleteModal onClose={() => setShowSendModal(false)} onConfirm={sendComplete} />
       )}
       {showApprovalSend && (
-        <SampleApprovalSendModal sample={sample} kind="sample" qty={qty} grandTotal={grandTotal} supplyTotal={supplyTotal} onClose={() => setShowApprovalSend(false)} />
+        <SampleApprovalSendModal sample={sample} kind="sample" qty={qty} grandTotal={grandTotal} supplyTotal={supplyTotal} versions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} onSent={() => sendComplete("카카오톡")} onClose={() => setShowApprovalSend(false)} />
       )}
       {showStockPicker && (
         <StockPickerModal stock={sampleStock} products={products} productName={productName} onClose={() => setShowStockPicker(false)} onPick={pickStockForInvoice} />
@@ -12044,7 +12214,7 @@ function buildCtSpecText(s) {
   return parts.join("\n");
 }
 
-function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpdate, onClose, readOnly, publicView, clients }) {
+function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpdate, onClose, readOnly, publicView, clients, docVersions, onCreateVersion, onMarkSent }) {
   // publicView: 고객용 승인 페이지 전용 — 오버레이/툴바/좌측 편집폼 없이 A4 용지만 단독 렌더링
 
   const matchedProduct = (products || []).find((p) => p.name === sample.productName);
@@ -12170,7 +12340,7 @@ function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpd
         <SendCompleteModal onClose={() => setShowSendModal(false)} onConfirm={sendComplete} />
       )}
       {showApprovalSend && (
-        <SampleApprovalSendModal sample={sample} kind="ct" qty={qty} grandTotal={grandTotal} supplyTotal={supplyTotal} expectedDate={completionDate} onClose={() => setShowApprovalSend(false)} />
+        <SampleApprovalSendModal sample={sample} kind="ct" qty={qty} grandTotal={grandTotal} supplyTotal={supplyTotal} expectedDate={completionDate} versions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} onSent={() => sendComplete("카카오톡")} onClose={() => setShowApprovalSend(false)} />
       )}
       {savedFlash && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[80] bg-emerald-600 text-white text-sm font-medium px-5 py-2.5 rounded-lg shadow-lg no-print">✅ 성공적으로 저장되었습니다.</div>
@@ -12359,7 +12529,7 @@ function ShippingFeeSettingsModal({ shippingFees, shippingFeeNotes, onSave, onCl
   );
 }
 
-function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecrementStock, supplierLogo, shippingFees, shippingFeeNotes, onSaveShippingFees, currentUserName, isAdmin, onUpdate, onDelete, onAddMemo, onDeleteMemo, clients }) {
+function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecrementStock, supplierLogo, shippingFees, shippingFeeNotes, onSaveShippingFees, currentUserName, isAdmin, onUpdate, onDelete, onAddMemo, onDeleteMemo, clients, docVersions, onCreateVersion, onMarkSent}) {
   const [showInvoice, setShowInvoice] = useState(false);
   const [showAnnounce, setShowAnnounce] = useState(false);
 
@@ -12567,9 +12737,9 @@ function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecr
       {showAnnounce && <SampleAnnounceModal shippingFees={fees} onClose={() => setShowAnnounce(false)} />}
       {showInvoice && (
         getSampleType(sample) === "ct" ? (
-          <CtSampleInvoiceModal clients={clients} sample={sample} products={products} proposals={proposals} supplierLogo={supplierLogo} onUpdate={onUpdate} onClose={() => setShowInvoice(false)} />
+          <CtSampleInvoiceModal docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} sample={sample} products={products} proposals={proposals} supplierLogo={supplierLogo} onUpdate={onUpdate} onClose={() => setShowInvoice(false)} />
         ) : (
-          <SampleInvoiceModal clients={clients} sample={sample} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={fees} shippingFeeNotes={shippingFeeNotes || DEFAULT_SAMPLE_SHIPPING_FEE_NOTES} onUpdate={onUpdate} onClose={() => setShowInvoice(false)} />
+          <SampleInvoiceModal docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} sample={sample} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={fees} shippingFeeNotes={shippingFeeNotes || DEFAULT_SAMPLE_SHIPPING_FEE_NOTES} onUpdate={onUpdate} onClose={() => setShowInvoice(false)} />
         )
       )}
 
@@ -12899,7 +13069,7 @@ function SampleDetailModal({ onClose, children }) {
   );
 }
 
-function SampleStageView({ samples, accounts, proposals, products, sampleStock, onDecrementStock, supplierLogo, shippingFees, shippingFeeNotes, onSaveShippingFees, currentUserName, isAdmin, onCreate, onUpdate, onDelete, onAddStock, onUpdateStock, onSaveStockEdits, onDeleteStock, onAddMemo, onDeleteMemo, initialProposalId, onConsumeInitialProposal, onBack , clients, onOpenProduct}) {
+function SampleStageView({ samples, accounts, proposals, products, sampleStock, onDecrementStock, supplierLogo, shippingFees, shippingFeeNotes, onSaveShippingFees, currentUserName, isAdmin, onCreate, onUpdate, onDelete, onAddStock, onUpdateStock, onSaveStockEdits, onDeleteStock, onAddMemo, onDeleteMemo, initialProposalId, onConsumeInitialProposal, onBack , clients, onOpenProduct, docVersions, onCreateVersion, onMarkSent}) {
   const [showCreate, setShowCreate] = useState(false);
   const [pendingProposalId, setPendingProposalId] = useState(null); // "🧪 샘플요청 등록"으로 넘어온 제안서 id를 등록모달에 넘겨주기 위한 로컬 보관
   // "🧪 샘플요청 등록"으로 특정(발송완료된) 제안서에서 넘어온 경우, 등록모달을 자동으로 열어준다.
@@ -13098,14 +13268,14 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
       )}
       {invoiceSample && (
         getSampleType(invoiceSample) === "ct" ? (
-          <CtSampleInvoiceModal clients={clients} readOnly={invoiceViewMode === "view"} sample={invoiceSample} products={products} proposals={proposals} supplierLogo={supplierLogo} onUpdate={onUpdate} onClose={() => setInvoiceSampleId(null)} />
+          <CtSampleInvoiceModal docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} readOnly={invoiceViewMode === "view"} sample={invoiceSample} products={products} proposals={proposals} supplierLogo={supplierLogo} onUpdate={onUpdate} onClose={() => setInvoiceSampleId(null)} />
         ) : (
-          <SampleInvoiceModal clients={clients} readOnly={invoiceViewMode === "view"} sample={invoiceSample} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onUpdate={onUpdate} onClose={() => setInvoiceSampleId(null)} />
+          <SampleInvoiceModal docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} readOnly={invoiceViewMode === "view"} sample={invoiceSample} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onUpdate={onUpdate} onClose={() => setInvoiceSampleId(null)} />
         )
       )}
       {detailSample && (
         <SampleDetailModal onClose={() => setDetailSample(null)}>
-          <SampleCard clients={clients} sample={detailSample} accounts={accounts} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onSaveShippingFees={onSaveShippingFees} currentUserName={currentUserName} isAdmin={isAdmin} onUpdate={onUpdate} onDelete={(s) => { onDelete(s); setDetailSample(null); }} onAddMemo={onAddMemo} onDeleteMemo={onDeleteMemo} />
+          <SampleCard docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} sample={detailSample} accounts={accounts} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onSaveShippingFees={onSaveShippingFees} currentUserName={currentUserName} isAdmin={isAdmin} onUpdate={onUpdate} onDelete={(s) => { onDelete(s); setDetailSample(null); }} onAddMemo={onAddMemo} onDeleteMemo={onDeleteMemo} />
         </SampleDetailModal>
       )}
     </main>
@@ -15459,6 +15629,13 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
   const createSentVersion = async ({ doc, docKind, tier, tierLabel, message, reissueReason }) => {
     if (!doc || doc.id == null) { setToast("⚠️ 저장되지 않은 문서는 발송본을 만들 수 없습니다. 먼저 저장해주세요."); return null; }
     const snapshot = buildDocSnapshot(doc, { supplierLogo: supplierLogo });
+    /* 📌 내용이 그대로면 새 버전을 만들지 않고 직전 확정본을 다시 쓴다(지시서 §4).
+       같은 문서를 두 번 보낼 때 v2, v3가 의미 없이 쌓이는 것을 막는다. */
+    const prevVer = versionsOf(docVersions, doc.id, tier || "")[0];
+    if (prevVer && prevVer.snapshotHash === snapshotHash(snapshot)) {
+      setToast(`내용이 직전 발송본 v${prevVer.version}과 같습니다. 새 버전을 만들지 않고 그 링크를 그대로 씁니다.`);
+      return prevVer;
+    }
     const version = nextVersionNo(docVersions, doc.id, tier || "");
     const rec = pruneUndefined({
       docId: String(doc.id), docKind: docKind || "invoice",
@@ -16550,7 +16727,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
         <div className="max-w-7xl mx-auto px-6 py-3.5 flex items-center justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3" title="가격조사 → 제안가계산 → 제안서작성 → 샘플진행 → 본품계약/발주">
             <div className="w-9 h-9 rounded-lg bg-white/15 flex items-center justify-center text-lg shrink-0">🧭</div>
-            <h1 className="text-lg md:text-xl font-bold leading-tight whitespace-nowrap">CosmePack 영업운영관리</h1>
+            <h1 className="text-lg md:text-xl font-bold leading-tight whitespace-nowrap">CosmePack 파이프라인</h1>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
             {[
@@ -16696,6 +16873,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
         <SampleStageView
           clients={clientsList}
           samples={sampleList} accounts={accounts} proposals={proposalList} products={productsList} sampleStock={sampleStockList} onDecrementStock={decrementSampleStock} supplierLogo={supplierLogo}
+          docVersions={docVersions} onCreateVersion={createSentVersion} onMarkSent={markVersionSent}
           onOpenProduct={(p) => { setProductToView(p); setView("products"); }}
           shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onSaveShippingFees={saveShippingFees} currentUserName={(roleUser && roleUser.displayName) || ""} isAdmin={isAdmin} onAddMemo={addSampleMemo} onDeleteMemo={deleteSampleMemo}
           onCreate={addSample} onUpdate={updateSample} onDelete={deleteSample}
@@ -17476,7 +17654,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       )}
 
       {view === "pipeline" && activeStep === 4 && (
-        <SampleStageView onOpenProduct={(p) => { setProductToView(p); setView("products"); }} clients={clientsList} samples={sampleList} accounts={accounts} proposals={proposalList} products={productsList} sampleStock={sampleStockList} onDecrementStock={decrementSampleStock} supplierLogo={supplierLogo} shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onSaveShippingFees={saveShippingFees} currentUserName={(roleUser && roleUser.displayName) || ""} isAdmin={isAdmin} onAddMemo={addSampleMemo} onDeleteMemo={deleteSampleMemo}
+        <SampleStageView docVersions={docVersions} onCreateVersion={createSentVersion} onMarkSent={markVersionSent} onOpenProduct={(p) => { setProductToView(p); setView("products"); }} clients={clientsList} samples={sampleList} accounts={accounts} proposals={proposalList} products={productsList} sampleStock={sampleStockList} onDecrementStock={decrementSampleStock} supplierLogo={supplierLogo} shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onSaveShippingFees={saveShippingFees} currentUserName={(roleUser && roleUser.displayName) || ""} isAdmin={isAdmin} onAddMemo={addSampleMemo} onDeleteMemo={deleteSampleMemo}
           onCreate={addSample} onUpdate={updateSample} onDelete={deleteSample}
           onAddStock={addSampleStock} onUpdateStock={updateSampleStock} onSaveStockEdits={saveSampleStockEdits} onDeleteStock={deleteSampleStock}
           initialProposalId={sampleInitProposalId} onConsumeInitialProposal={() => setSampleInitProposalId(null)} />
@@ -17751,6 +17929,16 @@ function SentVersionPage({ versionId }) {
 
   const snap = ver.snapshot || {};
   const superseded = !!ver.supersededBy;
+  /* 📄 PDF 파일명 — 브라우저는 '인쇄 → PDF로 저장' 때 문서 제목을 파일명으로 쓴다.
+     지시서 §5대로 문서번호·종류·버전이 들어가게 제목을 맞춰 둔다.
+     예) 2026112602_코스메디크_계약금_v1 */
+  React.useEffect(() => {
+    const parts = [snap.code || "문서", (snap.clientName || "").replace(/[\\/:*?"<>|()㈜]/g, "").trim(),
+      ver.tierLabel || SENT_KIND_LABEL[ver.docKind] || "", "v" + ver.version].filter(Boolean);
+    const prev = document.title;
+    document.title = parts.join("_");
+    return () => { document.title = prev; };
+  }, [ver.id]);
   const data = { ...snap, id: snap.docId, isInvoice: ver.docKind === "invoice" };
 
   return (
@@ -17795,7 +17983,7 @@ function SentVersionPage({ versionId }) {
     </div>
   );
 }
-const SENT_KIND_LABEL = { proposal: "제품 공급 제안서", invoice: "본품 인보이스", sample: "샘플 인보이스", ct: "CT 맞춤샘플 인보이스" };
+const SENT_KIND_LABEL = { proposal: "제품 공급 제안서", invoice: "본품 인보이스", sample: "일반 샘플비 인보이스", ct: "CT 샘플비 인보이스" };
 
 function CustomerConsentPage({ invoiceId }) {
   const [invoice, setInvoice] = useState(null);
@@ -18071,6 +18259,7 @@ function SampleApprovalPage({ sampleId, kind }) {
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
   const isCt = kind === "ct";
+  const cf = sampleConsentFields(kind);   // 이 종류의 승인 기록이 들어가는 칸
 
   useEffect(() => {
     let alive = true;
@@ -18083,7 +18272,9 @@ function SampleApprovalPage({ sampleId, kind }) {
         const rec = { id: snap.id, ...snap.data() };
         setSample(rec);
         setSignerName(rec.clientCeo || "");
-        if (rec.consentStatus === "승인완료") setDone(true);
+        /* ⚠️ 종류별 승인 칸을 본다. 공용 consentStatus만 보면 일반 샘플을 승인한 고객에게
+           CT 인보이스를 보냈을 때 "이미 승인하셨습니다"가 떠 CT 서명을 못 받는다. */
+        if (isSampleConsented(rec, kind)) setDone(true);
         setLoading(false);
       } catch (e) {
         console.error(e);
@@ -18097,15 +18288,19 @@ function SampleApprovalPage({ sampleId, kind }) {
   const submit = async () => {
     if (!canSubmit) return;
     setSubmitting(true);
-    const patch = {
-      consentStatus: "승인완료",
-      consentAt: nowDateTimeStr(),
-      consentSignerName: signerName.trim(),
-      consentSignature: signature,
-      // 4단계 목록의 "고객승인" 배지가 읽는 정식 필드 — 둘 다 기록해 어느 화면에서든 동일하게 인식된다
-      isApproved: true,
-      approvedAt: nowDateTimeStr(),
-    };
+    /* 종류(일반/CT)에 맞는 칸에만 기록한다 — 다른 종류의 승인 기록을 덮어쓰지 않는다. */
+    const f = sampleConsentFields(kind);
+    const now = nowDateTimeStr();
+    const patch = {};
+    patch[f.status] = "승인완료";
+    patch[f.at] = now;
+    patch[f.name] = signerName.trim();
+    patch[f.sign] = signature;
+    patch[f.approved] = true;
+    patch[f.approvedAt] = now;
+    // 4단계 목록의 "고객승인" 배지가 읽는 공용 필드도 함께 올린다(기존 화면 동작 유지)
+    patch.isApproved = true;
+    patch.approvedAt = now;
     try {
       await fsUpdate(COLLECTIONS.samples, sampleId, patch);
       setSample((prev) => ({ ...prev, ...patch })); // 관리자 목록은 fsSubscribe로 실시간 갱신
@@ -18154,10 +18349,11 @@ function SampleApprovalPage({ sampleId, kind }) {
           {done ? (
             <div className="bg-white rounded-xl shadow-lg border-2 border-emerald-500 p-5 text-center">
               <div className="text-base font-bold text-emerald-700 mb-2">✅ 정상 승인 완료</div>
-              <div className="text-xs text-slate-500 mb-1">승인 일시 : {sample.consentAt || "-"}</div>
-              <div className="text-xs text-slate-500 mb-2">서명자 : {sample.consentSignerName || "-"}</div>
-              {sample.consentSignature && (
-                <div className="flex justify-center mb-3"><img src={sample.consentSignature} alt="서명" className="h-16 object-contain" /></div>
+              {/* 종류(일반/CT)에 맞는 승인 기록을 보여준다. 옛 기록은 공용 칸에 있으므로 그쪽으로 떨어진다. */}
+              <div className="text-xs text-slate-500 mb-1">승인 일시 : {sample[cf.at] || sample.consentAt || "-"}</div>
+              <div className="text-xs text-slate-500 mb-2">서명자 : {sample[cf.name] || sample.consentSignerName || "-"}</div>
+              {(sample[cf.sign] || sample.consentSignature) && (
+                <div className="flex justify-center mb-3"><img src={sample[cf.sign] || sample.consentSignature} alt="서명" className="h-16 object-contain" /></div>
               )}
               <div className="text-[11px] text-slate-500 mb-3">
                 {isCt ? "입금 확인 즉시 현지 공장에 맞춤 제작이 투입됩니다." : "입금 확인 후 즉시 출고가 진행됩니다."}
@@ -18207,6 +18403,8 @@ function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersio
   const myVersions = versionsOf(versions || [], proposal.id, "");
   const hasPrev = myVersions.length > 0;
   const activeLink = sentVer ? sentLinkFor(sentVer) : link;
+  // 직전 확정본과 지금 내용의 차이 — 새 버전을 만들기 전에 보여준다(지시서 §4)
+  const changes = hasPrev ? diffSnapshots(myVersions[0].snapshot, buildDocSnapshot(proposal, {})) : [];
   const confirmVersion = async () => {
     if (!onCreateVersion) return;
     setBusy(true);
@@ -18573,7 +18771,7 @@ function RoleLoginScreen({ accounts, accountsState, onLogin }) {
       <form onSubmit={handleSubmit} className="bg-white border border-slate-200 rounded-xl p-8 w-full max-w-sm">
         <div className="flex items-center gap-2 mb-1">
           <div className="w-9 h-9 rounded-lg bg-[#1E3A8A] flex items-center justify-center text-lg">🧭</div>
-          <h1 className="text-lg font-bold text-slate-800">CosmePack 영업운영관리</h1>
+          <h1 className="text-lg font-bold text-slate-800">CosmePack 파이프라인</h1>
         </div>
         <p className="text-xs text-slate-500 mb-6">아이디와 비밀번호를 입력해주세요.</p>
 
