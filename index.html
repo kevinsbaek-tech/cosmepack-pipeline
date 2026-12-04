@@ -4495,6 +4495,135 @@ function sampleLastPaidDate(s) {
   return (s && s.paidDate) || "";
 }
 
+/* ===================== 💰 2차 CT샘플 대금관리 3단계 (CT 재정비 지시서 §5·§6) =====================
+   ⚠️ CT샘플의 **제작 진행**은 이제 이 프로그램이 관리하지 않는다. 제품생산관리(Railway)의
+      샘플제작관리(https://cosmepack.up.railway.app/samples)가 담당한다.
+      여기서는 **샘플 제작비 인보이스의 청구·입금·정산**만 본다.
+
+   ⚠️ 단계는 저장된 '상태 필드'를 믿지 않고 **실제 입금 데이터로 판정**한다(§6).
+      기존 600여 건에는 단계 필드가 아예 없거나 옛 체크표시만 있어서, 필드를 믿으면 과거 건이 전부
+      엉뚱한 단계로 들어간다. 판정에 쓰는 재료는 세 가지뿐이다:
+        • payments[] / paidAmount … 실제 입금액 (samplePaidTotal)
+        • invoiceAmount           … 청구금액
+        • ctSettledAt             … 사람이 '정산완료' 버튼을 눌러 남긴 기록(이것만 저장 필드)
+
+   ⚠️ 본품 인보이스의 계약금·중도금·잔금 비율은 **쓰지 않는다**(§5②). CT는 전체 청구액 하나로 관리한다. */
+const CT_PAY_STAGES = [
+  { key: "billed", label: "대금청구", cardLabel: "대금청구(미입금)", emoji: "🧾", tone: "light",
+    chip: "bg-sky-50 text-sky-700 border-sky-200",
+    amountCls: "text-sky-700", labelCls: "text-sky-600", subCls: "text-sky-500",
+    desc: "인보이스는 등록됐지만 실제 입금이 아직 확인되지 않은 건",
+    amountHint: "그 건들의 청구금액 합계(아직 못 받은 돈)" },
+  { key: "paid", label: "대금입금", cardLabel: "대금입금(받은 돈)", emoji: "💰", tone: "solid",
+    chip: "bg-amber-500 text-white border-amber-500",
+    amountCls: "text-amber-700", labelCls: "text-amber-600", subCls: "text-amber-500",
+    desc: "입금이 확인되어 입금 내역을 관리 중인 건(부분입금 포함)",
+    amountHint: "그 건들의 누적 입금액 합계(이미 받은 돈)" },
+  { key: "settled", label: "정산완료", cardLabel: "정산완료", emoji: "🟢", tone: "solid",
+    chip: "bg-emerald-600 text-white border-emerald-600",
+    amountCls: "text-emerald-700", labelCls: "text-emerald-600", subCls: "text-emerald-500",
+    desc: "전액 입금되고 정산 확인까지 끝나 최종 종결된 건",
+    amountHint: "정산완료된 건의 최종 청구금액 합계" },
+];
+const CT_PAY_ALL_CHIP = {
+  key: "all", label: "전체", cardLabel: "총 건수 / 청구금액", emoji: "📑", tone: "light",
+  chip: "bg-slate-50 text-slate-700 border-slate-200",
+  amountCls: "text-slate-800", labelCls: "text-slate-600", subCls: "text-slate-500",
+  desc: "2차 CT샘플 전체", amountHint: "총 청구금액 합계",
+};
+const CT_PAY_STAGE_MAP = Object.fromEntries(CT_PAY_STAGES.map((s) => [s.key, s]));
+
+/* 이 건이 "정확히 머물러 있는" 단계 하나를 돌려준다 — 한 건이 두 단계에 겹쳐 집계되지 않는다(§7). */
+function getCtPayStage(s) {
+  if (!s) return "billed";
+  if (s.ctSettledAt) return "settled";          // 사람이 정산완료로 종결한 건
+  const paid = samplePaidTotal(s);               // null = 금액 기록이 아예 없는 옛 데이터
+  if (paid != null && paid > 0) return "paid";   // 1원이라도 실제로 들어왔으면 대금입금
+  return "billed";                               // 그 외는 전부 대금청구(미입금)
+}
+
+/* 한 건의 대금 상태를 한 번에 계산한다. 화면·집계·버튼이 전부 이 함수 하나만 본다
+   (서로 다른 곳에서 따로 계산하다 숫자가 갈라지는 것을 막는다). */
+function getCtPayInfo(s) {
+  const billed = Number((s && s.invoiceAmount) || 0);
+  const paidRaw = samplePaidTotal(s);
+  const paid = paidRaw == null ? 0 : paidRaw;
+  const due = Math.max(0, billed - paid);
+  /* ⚠️ 옛 '입금확인' 체크만 있고 실제 입금액이 없는 건 — 금액을 0으로도, 전액으로도 단정하지 않는다(§6).
+        담당자가 실제 입금액을 확인해 넣어야 하는 건으로 따로 표시한다. */
+  const unknown = paidRaw == null && !!(s && s.paymentConfirmed);
+  const zeroBilled = billed <= 0;  // 청구액 0원 과거 건 — 자동 정산완료 금지(§6)
+  const stage = getCtPayStage(s);
+  const partial = billed > 0 && paid > 0 && paid < billed;
+  return {
+    stage: stage, info: CT_PAY_STAGE_MAP[stage] || CT_PAY_STAGES[0],
+    billed: billed, paid: paid, due: due,
+    unknown: unknown, zeroBilled: zeroBilled, partial: partial,
+    settledAt: (s && s.ctSettledAt) || "", settledBy: (s && s.ctSettledBy) || "",
+  };
+}
+
+/* 정산완료를 눌러도 되는가 — 미수금이 남아 있으면 막는다(§5③·§10).
+   돌려주는 reason은 버튼 툴팁과 안내문에 그대로 쓴다. */
+function canCtSettle(s) {
+  const p = getCtPayInfo(s);
+  if (p.stage === "settled") return { ok: false, reason: "이미 정산완료된 건입니다" };
+  if (p.unknown) return { ok: false, reason: "옛 입금확인 표시만 있고 실제 입금액이 없습니다. 입금확인에서 실제 금액을 먼저 기록해 주세요" };
+  if (p.zeroBilled) return { ok: false, reason: "청구금액이 0원입니다. 인보이스 금액을 확인한 뒤 처리해 주세요(자동 정산완료하지 않습니다)" };
+  if (p.paid <= 0) return { ok: false, reason: "입금 기록이 없습니다. 먼저 입금확인을 해 주세요" };
+  if (p.due > 0) return { ok: false, reason: `미수금 ${won(p.due)}이 남아 있어 정산완료할 수 없습니다` };
+  return { ok: true, reason: "" };
+}
+
+/* 단계별 건수와 금액(§7 금액 집계 원칙).
+     • 대금청구 … 그 단계 건들의 **청구금액** 합계
+     • 대금입금 … 그 단계 건들의 **누적 입금액** 합계
+     • 정산완료 … 정산완료 건들의 **최종 청구금액** 합계
+   ⚠️ 뜻이 다른 금액이므로 서로 더하지 않는다. 전체 합계가 필요하면 아래 totals를 따로 쓴다. */
+function computeCtPayStats(list) {
+  const rows = Array.isArray(list) ? list.filter(Boolean) : [];
+  const stats = { all: { count: rows.length, amount: 0 } };
+  CT_PAY_STAGES.forEach((s) => { stats[s.key] = { count: 0, amount: 0 }; });
+  const totals = { billed: 0, paid: 0, due: 0, unknown: 0, zeroBilled: 0 };
+  rows.forEach((s) => {
+    const p = getCtPayInfo(s);
+    if (!stats[p.stage]) stats[p.stage] = { count: 0, amount: 0 };
+    stats[p.stage].count += 1;
+    stats[p.stage].amount += p.stage === "paid" ? p.paid : p.billed;
+    stats.all.amount += p.billed;
+    totals.billed += p.billed; totals.paid += p.paid; totals.due += p.due;
+    if (p.unknown) totals.unknown += 1;
+    if (p.zeroBilled) totals.zeroBilled += 1;
+  });
+  stats.totals = totals;
+  return stats;
+}
+
+/* CT샘플의 고객승인 상태 (CT 재정비 지시서 §11).
+   ⚠️ 기존 getSampleApprovalState는 **일반 샘플 인보이스**의 승인 칸(consentStatus·isApproved)만 읽는다.
+      CT는 승인 칸이 따로 있어(ctConsentStatus·ctIsApproved) 그대로 쓰면 일반 인보이스를 승인했을 때
+      CT도 승인된 것처럼 보인다 — 예전에 똑같은 버그가 CT 승인링크에서 났었다.
+      그래서 CT 목록은 kind="ct"로 판정하는 이 함수를 쓴다. 기존 함수는 다른 화면이 쓰므로 그대로 둔다.
+   ⚠️ 고객 승인과 입금은 완전히 별개다 — 여기서 입금 데이터를 보지 않는다(§11). */
+function getCtApprovalState(s, versions) {
+  const r = s || {};
+  if (!isSampleConsented(r, "ct")) return { key: "대기", label: "대기", cls: "text-slate-400", at: "" };
+  const at = r.ctApprovedAt || r.ctConsentAt || r.approvedAt || r.consentAt || "";
+  /* 승인받은 뒤에 더 새 발송본을 보냈다면 그 승인은 옛 내용에 대한 것이다 — 재승인이 필요하다. */
+  const vs = versionsOf(versions || [], r.id, null).filter((v) => String(v.docKind || "") === "ct" || !v.docKind);
+  const newer = vs.find((v) => v.sentAt && at && String(v.sentAt) > String(at));
+  if (newer) return { key: "재승인필요", label: "재승인필요", cls: "bg-amber-100 text-amber-800", at: at };
+  return { key: "승인완료", label: "승인완료", cls: "bg-emerald-100 text-emerald-800", at: at };
+}
+
+/* CT샘플에는 인보이스번호 필드가 없다 — 없는 번호를 지어내지 않고 문서 ID 뒷자리를 관리번호로 보여준다.
+   ⚠️ 이것은 표시용 식별자일 뿐이며, 저장되거나 고객에게 나가는 번호가 아니다. */
+function ctSampleRefNo(s) {
+  const id = String((s && s.id) || "").trim();
+  if (!id) return "";
+  return id.length > 6 ? id.slice(-6).toUpperCase() : id.toUpperCase();
+}
+
 /* ④ 제작관리 연결 (CT 전용).
    ⚠️ 제작관리는 **이 프로그램이 아닌 별도 프로그램**(Railway)이다. 여기서는 프로젝트 번호와 상태를
       기록하고 바로가기를 제공한다. 두 시스템을 잇는 API가 없으면 프로젝트 자동 생성은 할 수 없다. */
@@ -4668,20 +4797,32 @@ function proposalMarginProfit(p) {
   return { avgMargin, totalProfit };
 }
 
+/* 목록에 보여줄 제안번호 — 화면에서만 PROP- 접두어를 뗀다(지시서 §2).
+   ⚠️ Firestore에 저장된 번호·문서 ID·고객 승인 링크·발송본 번호는 그대로다. 표시만 짧게 한다.
+      PROP-20261202-442 → 20261202-442 */
+function shortDocCode(code) {
+  const raw = String(code == null ? "" : code).trim();
+  return raw.replace(/^PROP-/i, "");
+}
+
 function ProposalTableColGroup({ withAction, withCheckbox }) {
   return (
     <colgroup>
       {withCheckbox && <col style={{ width: "40px" }} />}
-      <col style={{ width: "11%" }} />
-      <col style={{ width: "8%" }} />
-      <col style={{ width: "11%" }} />
-      {/* 제품정보 — 사진이 들어가므로 가장 넓게 둔다(지시서 §3) */}
-      <col style={{ width: "24%" }} />
-      <col style={{ width: "11%" }} />
-      <col style={{ width: "7%" }} />
-      <col style={{ width: "7%" }} />
-      <col style={{ width: "9%" }} />
-      {withAction && <col style={{ width: "165px" }} />}
+      {/* 지시서 §3 비율. 작성자·발송자 열은 숨기고 제안번호 툴팁과 요약 팝업에서 확인한다
+          (데이터는 그대로 두고 화면에서만 뺀다). */}
+      <col style={{ width: "12%" }} />{/* 제안번호 */}
+      <col style={{ width: "11%" }} />{/* 발송일시 */}
+      <col style={{ width: "13%" }} />{/* 고객사 */}
+      <col style={{ width: "30%" }} />{/* 제품 사진 / 제품명 */}
+      <col style={{ width: "12%" }} />{/* 총 제안금액 */}
+      <col style={{ width: "10%" }} />{/* 발송·승인 상태 */}
+      {withAction && <col style={{ width: "12%" }} />}{/* 관리 */}
+      {/* ⚠️ 관리 열은 아이콘이 최대 8개 들어가므로 지시서의 8%(1024px에서 66px)로는 버튼이 잘린다.
+         12%로 두면 1024px에서 123px - 좌우 여백 16px = 107px → 28px 아이콘 3개(92px)가 한 줄에 들어가고,
+         1440px에서는 157px → 4개(124px)가 한 줄에 들어간다. 줄바꿈으로 알아서 맞춰진다.
+         모자란 4%는 발송일시(12→11) · 고객사(14→13) · 발송·승인 상태(12→10)에서 덜어냈다.
+         제품명 30%는 가독성 때문에 지시서 값 그대로 둔다. */}
     </colgroup>
   );
 }
@@ -4966,7 +5107,8 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
     if (pendingOnly && getReviewStatus(p) !== "검토대기") return false;
     if (search.trim()) {
       const q = search.trim().toLowerCase();
-      const hay = `${p.clientName || ""} ${p.proposalTitle || ""} ${p.itemSummary || ""} ${p.code || ""}`.toLowerCase();
+      /* 전체 번호(PROP-20261202-442)와 화면 표시 번호(20261202-442) 둘 다로 찾을 수 있게 한다(지시서 §2) */
+      const hay = `${p.clientName || ""} ${p.proposalTitle || ""} ${p.itemSummary || ""} ${p.code || ""} ${shortDocCode(p.code)}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     if (statusFilter !== "전체" && getReviewStatus(p) !== statusFilter) return false;
@@ -4995,12 +5137,16 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
 
   const ActionButtons = ({ p }) => {
     const locked = false; // 직원도 승인완료/발송완료 상태와 무관하게 수정할 수 있도록 완화됨(요청에 따름) — 삭제 권한은 그대로 제한됨(아래 onDelete는 isReviewLockedForStaff를 그대로 사용)
-    const iconBtn = "w-8 h-8 shrink-0 flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm leading-none";
+    const iconBtn = "w-7 h-7 shrink-0 flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm leading-none";
+    /* 🧭 아이콘 8개를 줄바꿈 가능한 한 줄로 둔다 — 넓은 화면(1440px)에서는 4개씩 2줄,
+       좁은 화면(1024px)에서는 3개씩 3줄로 알아서 접히므로 버튼이 겹치거나 잘리지 않는다.
+       ⚠️ 고정 픽셀 폭(width:150px)이나 고정 열수(grid-cols-N)를 쓰면 열 비율보다 넓어져
+          셀 밖으로 삐져나오거나 반대로 과하게 성기게 보이므로 쓰지 않는다. */
     return (
-      <div className="grid grid-cols-4 gap-1 justify-items-center" style={{ width: "150px", minWidth: "150px" }}>
+      <div className="flex flex-wrap justify-center gap-1">
         <button onClick={() => onOpenPdf(p)} title="PDF 제안서" className={iconBtn}>👁️</button>
         {locked ? (
-          <span className="w-8 h-8 shrink-0 flex items-center justify-center rounded-lg bg-slate-50 text-slate-400 text-sm" title="승인/발송완료된 제안서는 대표님만 수정할 수 있습니다">🔒</span>
+          <span className="w-7 h-7 shrink-0 flex items-center justify-center rounded-lg bg-slate-50 text-slate-400 text-sm" title="승인/발송완료된 제안서는 대표님만 수정할 수 있습니다">🔒</span>
         ) : (
           <button onClick={() => onLoad(p)} title="수정" className={iconBtn}>✏️</button>
         )}
@@ -5015,7 +5161,7 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
             미처리는 깜빡여서 눈에 띄게 하고, [✅ 확인] 처리한 건은 차분한 회색으로 가라앉힌다(내용은 계속 열람 가능) */}
         {(() => {
           const rq = getRequestState(p);
-          if (!rq.has) return <span className={iconBtn + " border-slate-100 text-slate-200 cursor-default"} title="접수된 고객 요청사항이 없습니다">💬</span>;
+          if (!rq.has) return <span className={iconBtn + " border-slate-100 text-slate-200 cursor-default"} title="접수된 고객 요청사항이 없습니다">💬</span>; /* 자리를 비우지 않고 흐린 아이콘으로 둬서 칸 배치가 흔들리지 않게 한다 */
           if (rq.pending) return (
             <button onClick={() => setRequestView(p)} title={`고객 요청사항 보기 (${rq.at || ""})`}
               className={iconBtn + " border-rose-300 text-rose-600 bg-rose-50 hover:bg-rose-100 animate-pulse"}>💬</button>
@@ -5041,7 +5187,14 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
           </td>
         )}
         <td className="px-3 py-3 text-xs whitespace-nowrap">
-          <button onClick={() => setSummaryProposal(p)} className="text-[#1D4ED8] hover:underline font-medium" title="클릭하면 이 제안서의 품목 요약을 팝업으로 볼 수 있습니다">{p.code}</button>
+          <button onClick={() => setSummaryProposal(p)} className="text-[#1D4ED8] hover:underline font-medium"
+            title={`${p.code || ""}\n\n클릭하면 이 제안서의 품목 요약을 팝업으로 볼 수 있습니다`}>{shortDocCode(p.code)}</button>
+          {/* 작성자·발송자는 열을 없애고 여기에 작게 남긴다 — 데이터는 그대로다(지시서 §3) */}
+          <div className="text-[10px] text-slate-400 mt-0.5 truncate"
+            title={`작성자 ${displayStaffName(p.createdBy) || "-"} · 발송자 ${p.sentBy ? displayStaffName(p.sentBy) : "미발송"}`}>
+            {displayStaffName(p.createdBy) || "-"}
+            {p.sentBy ? ` → ${displayStaffName(p.sentBy)}` : " · 미발송"}
+          </div>
         </td>
         <td className="px-3 py-3 text-xs text-slate-500 whitespace-nowrap leading-tight">
           <div>{formatCreatedAtParts(p.sentAt || p.createdAt).date}</div>
@@ -5059,11 +5212,8 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
             } />
         </td>
         <td className="px-3 py-3 text-sm text-right font-semibold text-[#1E3A8A] whitespace-nowrap">{won(p.totalAmount)}</td>
-        <td className="px-3 py-3 text-xs text-slate-700 whitespace-nowrap">{displayStaffName(p.createdBy) || "-"}</td>
-        <td className="px-3 py-3 text-xs text-slate-700 whitespace-nowrap">
-          {p.sentBy ? displayStaffName(p.sentBy) : <span className="text-slate-300">미발송</span>}
-        </td>
-        <td className="px-3 py-3" style={{ minWidth: "100px" }}>
+
+        <td className="px-3 py-3">
           {(() => {
             /* 배지는 단계명 텍스트만 렌더링한다(날짜 결합 없음).
                고객 확인 일시와 열람 기록(자동 트래킹)은 배지에 붙이지 않고 title 툴팁으로만 확인한다. */
@@ -5089,7 +5239,7 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
             );
           })()}
         </td>
-        <td className="px-2 py-3 align-top" style={{ minWidth: "165px" }}><ActionButtons p={p} /></td>
+        <td className="px-2 py-3 align-top"><ActionButtons p={p} /></td>
       </tr>
     );
   };
@@ -5241,7 +5391,7 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
                       )}
                       <th className="text-left px-3 py-2 font-medium">제안번호</th><th className="text-left px-3 py-2 font-medium">발송일시</th>
                       <th className="text-left px-3 py-2 font-medium">고객사명</th><th className="text-left px-3 py-2 font-medium">대표 제품명</th>
-                      <th className="text-right px-3 py-2 font-medium">총 제안금액</th><th className="text-left px-3 py-2 font-medium">작성자</th><th className="text-left px-3 py-2 font-medium">발송자</th><th className="text-left px-3 py-2 font-medium">검토상태</th><th className="text-right px-3 py-2 font-medium">작업</th>
+                      <th className="text-right px-3 py-2 font-medium">총 제안금액</th><th className="text-center px-3 py-2 font-medium">발송·승인 상태</th><th className="text-center px-3 py-2 font-medium">관리</th>
                     </tr></thead>
                     <tbody>{list.map((p) => <ProposalRow key={p.id} p={p} />)}</tbody>
                   </table>
@@ -5261,7 +5411,7 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
                 )}
                 <th className="text-left px-3 py-3 font-medium">제안번호</th><th className="text-left px-3 py-3 font-medium">발송일시</th>
                 <th className="text-left px-3 py-3 font-medium">고객사명</th><th className="text-left px-3 py-3 font-medium">대표 제품명/품목요약</th>
-                <th className="text-right px-3 py-3 font-medium">총 제안금액</th><th className="text-left px-3 py-3 font-medium">작성자</th><th className="text-left px-3 py-3 font-medium">발송자</th><th className="text-left px-3 py-3 font-medium">검토상태</th><th className="text-right px-3 py-3 font-medium">작업</th>
+                <th className="text-right px-3 py-3 font-medium">총 제안금액</th><th className="text-center px-3 py-3 font-medium">발송·승인 상태</th><th className="text-center px-3 py-3 font-medium">관리</th>
               </tr></thead>
               <tbody>{pagedList.map((p) => <ProposalRow key={p.id} p={p} />)}</tbody>
             </table>
@@ -5446,20 +5596,23 @@ function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicat
   const renderInvoiceTable = (list) => (
         <div className="bg-white border border-slate-300 rounded-xl overflow-hidden shadow-sm overflow-x-auto">
           <table className="w-full table-fixed" style={{ tableLayout: "fixed", width: "100%" }}>
+            {/* 지시서 §4 비율. 작성자·발송자 열은 인보이스번호 아래로 옮겨 제품정보 폭을 확보한다.
+                작업 열(14%)은 [단계 뱃지 / 액션 버튼 / 아이콘 4개] 3단이 겹치지 않을 만큼 둔다. */}
             <colgroup>
-              <col style={{ width: "13%" }} /><col style={{ width: "10%" }} /><col style={{ width: "15%" }} />
-              <col style={{ width: "22%" }} /><col style={{ width: "12%" }} /><col style={{ width: "9%" }} />
-              {/* 작업 열은 [단계 뱃지 / 액션 버튼 / 아이콘 4개] 3단이라 아이콘 4개(32px×4 + 간격)가 들어갈 폭을 고정한다 */}
-              <col style={{ width: "9%" }} /><col style={{ width: "10%" }} /><col style={{ width: "196px" }} />
+              <col style={{ width: "11%" }} />{/* 인보이스번호 */}
+              <col style={{ width: "12%" }} />{/* 발행일시 */}
+              <col style={{ width: "13%" }} />{/* 고객사 */}
+              <col style={{ width: "28%" }} />{/* 제품 사진 / 제품명 */}
+              <col style={{ width: "12%" }} />{/* 총 금액 */}
+              <col style={{ width: "10%" }} />{/* 상태 */}
+              <col style={{ width: "14%" }} />{/* 작업 */}
             </colgroup>
             <thead><tr className="bg-slate-50 text-xs font-semibold" style={{ color: "#1E293B" }}>
               <th className="text-left px-3 py-3 font-medium">인보이스번호</th>
               <th className="text-left px-3 py-3 font-medium">발행일시</th>
               <th className="text-left px-3 py-3 font-medium">고객사명</th>
-              <th className="text-center px-3 py-3 font-medium">대표 제품명</th>
+              <th className="text-left px-3 py-3 font-medium">대표 제품명</th>
               <th className="text-right px-3 py-3 font-medium">총 금액</th>
-              <th className="text-left px-3 py-3 font-medium">작성자</th>
-              <th className="text-left px-3 py-3 font-medium">발송자</th>
               <th className="text-center px-3 py-3 font-medium">상태</th>
               <th className="text-center px-3 py-3 font-medium">작업</th>
             </tr></thead>
@@ -5468,7 +5621,21 @@ function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicat
                 const reviewStatus = getReviewStatus(iv);
                 return (
                   <tr key={iv.id || iv.code || idx} onClick={() => onOpenInvoice(iv, "view")} className="border-t border-slate-100 hover:bg-slate-50/50 cursor-pointer">
-                    <td className="px-3 py-3 text-xs whitespace-nowrap"><span className="text-[#1D4ED8] font-medium">{iv.code || "-"}</span></td>
+                    <td className="px-3 py-3 text-xs">
+                      <span className="text-[#1D4ED8] font-medium break-all">{iv.code || "-"}</span>
+                      {/* 작성자·발송자 열을 없애고 여기에 작게 남긴다 — 데이터는 그대로다(지시서 §4).
+                          발송자는 지금 머물러 있는 차수의 청구서를 보낸 사람이다. */}
+                      {(() => {
+                        const t = getActiveTier(iv);
+                        const by = getTierSentBy(iv, t);
+                        return (
+                          <div className="text-[10px] text-slate-400 mt-0.5 truncate"
+                            title={`작성자 ${displayStaffName(iv.createdBy) || "-"} · ${(PAYMENT_STAGE_MAP[t] || {}).label || ""} 발송 ${by ? displayStaffName(by) + " " + (getTierSentAt(iv, t) || "") : "미발송"}`}>
+                            {displayStaffName(iv.createdBy) || "-"}{by ? ` → ${displayStaffName(by)}` : " · 미발송"}
+                          </div>
+                        );
+                      })()}
+                    </td>
                     <td className="px-3 py-3 text-xs text-slate-500 whitespace-nowrap">{formatCreatedAt(iv.sentAt || iv.createdAt)}</td>
                     <td className="px-3 py-3 text-xs font-medium text-slate-800" style={{ wordBreak: "keep-all" }}>{iv.clientName || <span className="text-slate-300">미지정 업체</span>}</td>
                     {/* 대표 제품명 — 사진 + 제품명 + 외 N건(지시서 §3·§7C).
@@ -5490,17 +5657,6 @@ function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicat
                         const info = STEP_STAGE_MAP[st];
                         if (st === "completed") return <div className="text-[11px] text-emerald-600 font-semibold mt-0.5">🟢 전액 수납 완료</div>;
                         return <div className="text-[11px] text-slate-500 mt-0.5">{info.emoji} {info.label} {won(getStepAmount(iv, st))}</div>;
-                      })()}
-                    </td>
-                    <td className="px-3 py-3 text-xs text-slate-700 whitespace-nowrap">{displayStaffName(iv.createdBy) || "-"}</td>
-                    {/* 발송자 — 지금 머물러 있는 차수의 청구서를 보낸 사람. 중도금 단계면 중도금 발송자를 보여준다
-                        (공용 sentBy를 그대로 쓰면 중도금 청구서를 아직 안 보냈는데도 계약금 발송자가 계속 남는다) */}
-                    <td className="px-3 py-3 text-xs text-slate-700 whitespace-nowrap">
-                      {(() => {
-                        const t = getActiveTier(iv);
-                        const by = getTierSentBy(iv, t);
-                        if (!by) return <span className="text-slate-300">미발송</span>;
-                        return <span title={`${(PAYMENT_STAGE_MAP[t] || {}).label || ""} 청구 발송 ${getTierSentAt(iv, t) || ""}`}>{displayStaffName(by)}</span>;
                       })()}
                     </td>
                     <td className="px-3 py-3 text-center">
@@ -5582,11 +5738,12 @@ function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicat
                           );
                         })()}
                         {/* ③ 기존 아이콘 세트 */}
-                        <div className="flex justify-center gap-1">
-                          <button onClick={() => onOpenInvoice(iv, "view")} title="미리보기 — 상세 조회 및 PDF 인쇄" className="w-8 h-8 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm">👁️</button>
-                          <button onClick={() => onOpenInvoice(iv, "edit")} title="인보이스 수정" className="w-8 h-8 rounded-lg border border-slate-200 text-slate-600 hover:bg-[#1E3A8A]/5 hover:text-[#1E3A8A] text-sm">✏️</button>
-                          {onDuplicate && <button onClick={() => onDuplicate(iv)} title="복사 — 인보이스 복제(새로 작성)" className="w-8 h-8 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm">📋</button>}
-                          {isAdmin && <button onClick={() => onDelete(iv)} title="인보이스 삭제" className="w-8 h-8 rounded-lg border border-red-100 text-red-500 hover:bg-red-50 text-sm">🗑️</button>}
+                        {/* 아이콘 4개 — 28px·flex-wrap. 좁은 화면(1024px 등)에서 작업 열(14%)을 넘지 않고 두 줄로 접힌다 */}
+                        <div className="flex flex-wrap justify-center gap-1">
+                          <button onClick={() => onOpenInvoice(iv, "view")} title="미리보기 — 상세 조회 및 PDF 인쇄" className="w-7 h-7 shrink-0 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm">👁️</button>
+                          <button onClick={() => onOpenInvoice(iv, "edit")} title="인보이스 수정" className="w-7 h-7 shrink-0 rounded-lg border border-slate-200 text-slate-600 hover:bg-[#1E3A8A]/5 hover:text-[#1E3A8A] text-sm">✏️</button>
+                          {onDuplicate && <button onClick={() => onDuplicate(iv)} title="복사 — 인보이스 복제(새로 작성)" className="w-7 h-7 shrink-0 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm">📋</button>}
+                          {isAdmin && <button onClick={() => onDelete(iv)} title="인보이스 삭제" className="w-7 h-7 shrink-0 rounded-lg border border-red-100 text-red-500 hover:bg-red-50 text-sm">🗑️</button>}
                         </div>
                       </div>
                     </td>
@@ -7666,7 +7823,7 @@ function HistoryBadge({ record, compact }) {
     <div className="relative inline-block">
       <button onClick={() => setShow((v) => !v)} onMouseEnter={() => setShow(true)} onMouseLeave={() => setShow(false)}
         title="수정 이력"
-        className={compact ? "text-xs w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50" : "text-xs px-2 py-1 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 whitespace-nowrap"}>
+        className={compact ? "text-xs w-7 h-7 flex items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50" : "text-xs px-2 py-1 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 whitespace-nowrap"}>
         {compact ? "📜" : "📜 수정 이력"}
       </button>
       {show && (
@@ -13421,7 +13578,7 @@ function SampleDetailModal({ onClose, children }) {
 /* 💰 입금 기록 — 체크표시 하나로는 "얼마를 언제 받았는지"를 알 수 없어서 따로 만든 창(지시서 §5).
    부분입금을 여러 번 나눠 받는 경우까지 payments 배열에 쌓는다. 기존 paymentConfirmed도 함께 갱신해
    예전 화면(체크표시를 읽는 곳)이 그대로 동작하게 한다. */
-function SamplePaymentModal({ sample, onClose, onUpdate }) {
+function SamplePaymentModal({ sample, onClose, onUpdate, currentUserName }) {
   const billed = Number(sample.invoiceAmount || 0);
   const rows = Array.isArray(sample.payments) ? sample.payments : [];
   const already = samplePaidTotal(sample) || 0;
@@ -13434,12 +13591,15 @@ function SamplePaymentModal({ sample, onClose, onUpdate }) {
     const amt = Number(amount) || 0;
     if (amt <= 0) { window.alert("입금액을 입력해 주세요."); return; }
     setBusy(true);
-    const next = rows.concat([{ amount: amt, date: date, memo: memo.trim(), at: nowDateTimeStr() }]);
+    /* by = 입금확인 담당자(CT 재정비 지시서 §5②). 옛 기록에는 이 칸이 없으므로 읽는 쪽에서 비어 있어도 괜찮아야 한다. */
+    const next = rows.concat([{ amount: amt, date: date, memo: memo.trim(), at: nowDateTimeStr(), by: currentUserName || "" }]);
     const total = next.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
     try {
       await onUpdate(sample, {
         payments: next, paidAmount: total, paidDate: date,
         paymentMemo: memo.trim() || sample.paymentMemo || "",
+        paidBy: currentUserName || "",   // 가장 최근 입금확인 담당자
+        paidAt: nowDateTimeStr(),        // 시스템 등록 시각(실제 입금일자 paidDate와 뜻이 다르다)
         // 기존 체크표시를 읽는 화면들을 위해 함께 갱신(청구액을 다 받았을 때만 true)
         paymentConfirmed: billed > 0 ? total >= billed : true,
       });
@@ -13605,6 +13765,75 @@ function SampleMfgLinkModal({ sample, onClose, onUpdate }) {
   );
 }
 
+/* 🟢 CT샘플 정산완료 처리 모달 (CT 재정비 지시서 §5③).
+   ⚠️ 미수금이 남아 있으면 아예 열리지 않는다 — 호출부에서 canCtSettle로 먼저 막는다.
+   ⚠️ 입금 기록(payments)은 손대지 않는다. 정산완료는 '종결 표시'를 더할 뿐이다. */
+function CtSettleModal({ sample, currentUserName, onClose, onUpdate }) {
+  const p = getCtPayInfo(sample);
+  const [memo, setMemo] = useState(sample.ctSettleMemo || "");
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    const gate = canCtSettle(sample);
+    if (!gate.ok) { window.alert(gate.reason); return; }   // 모달이 열린 뒤 금액이 바뀌었을 수도 있어 한 번 더 확인
+    setBusy(true);
+    try {
+      /* 정산 시점의 금액을 함께 찍어 둔다 — 나중에 인보이스가 수정돼도
+         "정산할 때 얼마로 종결했는지"가 남아야 하기 때문(§5③ 보관 항목). */
+      const ok = await onUpdate(sample, {
+        ctSettledAt: nowDateTimeStr(),
+        ctSettledBy: currentUserName || "",
+        ctSettleMemo: memo.trim(),
+        ctSettledBilled: p.billed,
+        ctSettledPaid: p.paid,
+        ctSettledDue: p.due,
+      });
+      if (ok === false) { window.alert("정산완료를 저장하지 못했습니다. 통신 상태를 확인한 뒤 다시 시도해 주세요."); return; }
+      onClose();
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[60] p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl w-full max-w-md overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-slate-200">
+          <h3 className="text-sm font-bold text-slate-800">🟢 정산완료 처리</h3>
+          <p className="text-[11px] text-slate-500 mt-0.5">{sample.clientName || "-"} · {sample.productName || "-"}</p>
+        </div>
+        <div className="p-5">
+          <div className="grid grid-cols-3 gap-2 mb-4 text-center">
+            <div className="rounded-lg border border-slate-200 p-2">
+              <div className="text-[10px] text-slate-400">청구금액</div>
+              <div className="text-sm font-bold text-slate-800">{won(p.billed)}</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-2">
+              <div className="text-[10px] text-slate-400">누적 입금액</div>
+              <div className="text-sm font-bold text-emerald-700">{won(p.paid)}</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-2">
+              <div className="text-[10px] text-slate-400">미수금</div>
+              <div className="text-sm font-bold text-amber-700">{won(p.due)}</div>
+            </div>
+          </div>
+          <label className="block text-[11px] font-semibold text-slate-600 mb-1">정산 메모 (선택)</label>
+          <textarea value={memo} onChange={(e) => setMemo(e.target.value)} rows={3}
+            placeholder="세금계산서 발행 여부, 정산 확인 내용 등"
+            className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#1E3A8A] resize-none" />
+          <p className="text-[11px] text-slate-500 mt-3 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 leading-relaxed">
+            정산완료 후에도 인보이스·고객 승인 기록·입금 내역·PDF는 그대로 조회할 수 있습니다.
+            처리자({currentUserName || "-"})와 일시가 함께 기록됩니다.
+          </p>
+        </div>
+        <div className="px-5 py-4 border-t border-slate-200 flex justify-end gap-2">
+          <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm font-medium hover:bg-slate-50">취소</button>
+          <button onClick={submit} disabled={busy}
+            className="px-5 py-2 rounded-lg bg-emerald-600 text-white text-sm font-bold shadow-sm hover:opacity-90 disabled:opacity-60">
+            {busy ? "저장 중…" : "🟢 정산완료 처리"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function SampleStageView({ samples, accounts, proposals, products, sampleStock, onDecrementStock, supplierLogo, shippingFees, shippingFeeNotes, onSaveShippingFees, currentUserName, isAdmin, onCreate, onUpdate, onDelete, onAddStock, onUpdateStock, onSaveStockEdits, onDeleteStock, onAddMemo, onDeleteMemo, initialProposalId, onConsumeInitialProposal, onBack , clients, onOpenProduct, docVersions, onCreateVersion, onMarkSent}) {
   const [showCreate, setShowCreate] = useState(false);
   const [pendingProposalId, setPendingProposalId] = useState(null); // "🧪 샘플요청 등록"으로 넘어온 제안서 id를 등록모달에 넘겨주기 위한 로컬 보관
@@ -13635,6 +13864,13 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
   const [apprFilter, setApprFilter] = useState("승인상태 전체");
   const [payFilter, setPayFilter] = useState("입금상태 전체");
   const [mfgFilter, setMfgFilter] = useState("제작관리 전체");
+  /* ── 2차 CT샘플 대금관리 전용 state (CT 재정비 지시서 §7·§8·§10) ──
+     ⚠️ 1차 일반샘플 화면은 이 값들을 쓰지 않는다. 일반샘플의 기존 필터·진행단계는 그대로다. */
+  const [ctStageTab, setCtStageTab] = useState("all");        // all | billed | paid | settled
+  const [ctSearch, setCtSearch] = useState("");               // 고객사명·제품명·관리번호
+  const [ctGroupByClient, setCtGroupByClient] = useState(false);
+  const [ctOpenClient, setCtOpenClient] = useState(null);
+  const [settleSample, setSettleSample] = useState(null);     // 🟢 정산완료 처리 모달
   const [payEditSample, setPayEditSample] = useState(null);   // 💰 입금 기록 모달
   const [mfgEditSample, setMfgEditSample] = useState(null);   // 🏭 제작관리 연결 모달
   const [invoiceSampleId, setInvoiceSampleId] = useState(null); // 객체가 아니라 id만 보관 — samples가 갱신될 때마다 최신 데이터를 다시 찾아 배지 등이 즉시 반영됨
@@ -13659,10 +13895,33 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
     });
     setShowCreate(true);
   };
-  /* 네 가지 상태축을 각각 따로 거른다 — 진행단계 하나로는 "청구했는데 입금이 안 된 건"을 뽑을 수 없었다. */
+  const isCtView = typeFilter === "ct";   // 2차 CT샘플 탭을 보고 있는가 — 화면 구성이 통째로 다르다
+
+  /* 지금 유형에 해당하는 건 전부. 탭 배지·요약카드는 검색어와 무관하게 이 목록으로 집계한다
+     (검색 중에도 각 단계의 실제 잔량이 그대로 보이게 하려고 — 본품 인보이스와 같은 방식). */
+  const typeScoped = useMemo(
+    () => (samples || []).filter((s) => s && getSampleType(s) === typeFilter),
+    [samples, typeFilter]);
+  const ctStats = useMemo(() => computeCtPayStats(typeScoped), [typeScoped]);
+
+  /* 네 가지 상태축을 각각 따로 거른다 — 진행단계 하나로는 "청구했는데 입금이 안 된 건"을 뽑을 수 없었다.
+     ⚠️ CT 탭에서는 이 드롭다운 필터들을 화면에서 없앴으므로(§4) 적용하지 않는다.
+        대신 대금관리 3단계 탭 + 검색어로 거른다(§7·§8). 일반샘플 쪽은 기존 그대로다. */
   const filtered = (samples || []).filter((s) => {
-    if (filter !== "전체" && s.status !== filter) return false;
     if (getSampleType(s) !== typeFilter) return false;
+    if (isCtView) {
+      if (ctStageTab !== "all" && getCtPayStage(s) !== ctStageTab) return false;
+      const q = ctSearch.trim().toLowerCase();
+      if (q) {
+        /* 검색 대상 — 고객사명 · 제품명 · 관리번호(문서 ID 뒷자리와 전체 ID 둘 다).
+           ⚠️ 목록을 일부만 불러와 과거 자료가 검색되지 않는 일이 없도록, 잘라내기 전 전체에서 찾는다(§8). */
+        const hay = [s.clientName, s.productName, ctSampleRefNo(s), String(s.id || "")]
+          .map((x) => String(x || "").toLowerCase()).join(" ");
+        if (hay.indexOf(q) < 0) return false;
+      }
+      return true;
+    }
+    if (filter !== "전체" && s.status !== filter) return false;
     if (billFilter !== "청구상태 전체" && getSampleBillingState(s, docVersions).key !== billFilter) return false;
     if (apprFilter !== "승인상태 전체" && getSampleApprovalState(s, docVersions).key !== apprFilter) return false;
     if (payFilter !== "입금상태 전체" && getSamplePaymentState(s).key !== payFilter) return false;
@@ -13672,9 +13931,20 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
     }
     return true;
   });
+  /* 🏢 업체별 모아보기 (CT 전용) — 본품 인보이스와 같은 아코디언.
+     ⚠️ 여기 들어오는 건 이미 CT로 좁혀진 목록이라 본품 인보이스 데이터와 섞이지 않는다(§8). */
+  const ctGrouped = useMemo(() => {
+    const g = {};
+    filtered.forEach((s) => {
+      const key = (s.clientName || "").trim() || "미지정 업체";
+      if (!g[key]) g[key] = [];
+      g[key].push(s);
+    });
+    return g;
+  }, [filtered]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pagedFiltered = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  useEffect(() => { setPage(1); }, [filter, typeFilter, billFilter, apprFilter, payFilter, mfgFilter]);
+  useEffect(() => { setPage(1); }, [filter, typeFilter, billFilter, apprFilter, payFilter, mfgFilter, ctStageTab, ctSearch]);
   /* 유형을 바꾸면 그 유형에 없는 단계가 걸려 있을 수 있다(예: CT의 '제작중'으로 거른 채 일반 탭으로 이동).
      그대로 두면 "결과 없음"만 보여 혼란스러우므로 단계 필터를 푼다. */
   useEffect(() => {
@@ -13711,6 +13981,199 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
     e.stopPropagation();
     onDelete(s); // deleteSample(App레벨)이 자체적으로 confirm을 띄운 뒤 삭제 처리(카드뷰/상세모달의 삭제버튼과 동일 로직 공유)
   };
+
+  /* ↩ 정산완료 취소 (CT 재정비 지시서 §5③·§10).
+     ⚠️ 관리자만 할 수 있고, 확인 절차를 거친다.
+     ⚠️ 실제 입금 기록(payments·paidAmount·paidDate)은 **절대 지우지 않는다** — 종결 표시만 거둔다.
+        지운 흔적이 남도록 취소 일시·취소자를 따로 기록한다. */
+  const cancelCtSettle = async (s) => {
+    if (!isAdmin) { window.alert("정산완료 취소는 관리자만 할 수 있습니다."); return; }
+    const p = getCtPayInfo(s);
+    if (!window.confirm(
+      `"${s.clientName || "-"}" 건의 정산완료를 취소하고 대금입금 단계로 되돌립니다.\n\n` +
+      `정산완료: ${p.settledAt || "-"}${p.settledBy ? ` (${p.settledBy})` : ""}\n` +
+      `입금 기록(${won(p.paid)})은 그대로 유지됩니다.\n\n계속할까요?`)) return;
+    const ok = await onUpdate(s, {
+      ctSettledAt: "", ctSettledBy: "",                   // ⚠️ undefined가 아니라 ""로 비운다(Firestore가 undefined를 거부)
+      ctSettleCanceledAt: nowDateTimeStr(),
+      ctSettleCanceledBy: currentUserName || "",
+      ctSettleCanceledFrom: p.settledAt || "",
+    });
+    if (ok === false) window.alert("정산완료 취소를 저장하지 못했습니다. 통신 상태를 확인한 뒤 다시 시도해 주세요.");
+  };
+
+  /* ===================== 2차 CT샘플 목록 테이블 (CT 재정비 지시서 §9) =====================
+     단일 목록과 업체별 아코디언이 같은 마크업을 공유한다 — 한쪽만 고쳐 어긋나는 일을 막는다.
+     ⚠️ 제작 진행단계 선택창은 여기에 없다(§4). 제작은 제품생산관리가 담당한다. */
+  const renderCtTable = (list) => (
+    <div className="bg-white border border-slate-300 shadow-sm rounded-xl overflow-hidden">
+      <table className="w-full text-xs" style={{ tableLayout: "fixed", width: "100%" }}>
+        <colgroup>
+          <col style={{ width: "11%" }} />{/* 요청일 / 관리번호 */}
+          <col style={{ width: "31%" }} />{/* 제품 사진 / 고객사 / 제품명 */}
+          <col style={{ width: "11%" }} />{/* 청구금액 */}
+          <col style={{ width: "13%" }} />{/* 입금액 / 미수금 */}
+          <col style={{ width: "10%" }} />{/* 고객승인 */}
+          <col style={{ width: "10%" }} />{/* 대금관리 단계 */}
+          <col style={{ width: "14%" }} />{/* 작업 */}
+        </colgroup>
+        <thead><tr className="bg-slate-50 text-xs font-semibold" style={{ color: "#1E293B" }}>
+          <th className="text-center px-2 py-3 font-medium">요청일</th>
+          <th className="text-left px-2 py-3 font-medium">제품정보</th>
+          <th className="text-right px-2 py-3 font-medium">청구금액</th>
+          <th className="text-right px-2 py-3 font-medium">입금 / 미수금</th>
+          <th className="text-center px-2 py-3 font-medium">고객승인</th>
+          <th className="text-center px-2 py-3 font-medium">대금관리</th>
+          <th className="text-center px-2 py-3 font-medium">작업</th>
+        </tr></thead>
+        <tbody className="divide-y divide-slate-100">
+          {list.map((s, idx) => {
+            const pay = getCtPayInfo(s);
+            const appr = getCtApprovalState(s, docVersions);   // ⚠️ CT 전용 승인 칸을 본다(§11)
+            const bill = getSampleBillingState(s, docVersions);
+            const thumb = sampleThumb(s, products);
+            const gate = canCtSettle(s);
+            return (
+              <tr key={s.id} onClick={() => { setInvoiceViewMode("view"); setInvoiceSampleId(s.id); }}
+                className={"cursor-pointer hover:bg-purple-50/40 " + (idx % 2 === 1 ? "bg-slate-50/40" : "")}>
+
+                {/* ① 요청일 / 관리번호 — 요청일은 YYYY-MM-DD(§9) */}
+                <td className="px-2 py-2.5 align-middle text-center whitespace-nowrap">
+                  <div className="text-slate-500 text-xs">{sampleRequestDate(s)}</div>
+                  {/* ⚠️ CT샘플에는 인보이스번호 필드가 없다. 없는 번호를 지어내지 않고
+                      문서 ID 뒷자리를 '관리번호'로만 보여준다(검색도 이 값으로 된다). */}
+                  <div className="text-[10px] text-slate-400 mt-0.5" title={`관리번호(문서 ID 뒷자리) · 전체 ID: ${s.id}`}>
+                    #{ctSampleRefNo(s)}
+                  </div>
+                </td>
+
+                {/* ② 제품 사진 / 고객사 / 제품명 — 기존 사진·제품정보 표시 기능 그대로(§9) */}
+                <td className="px-2 py-2.5 align-middle">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-14 h-14 shrink-0 rounded-lg bg-slate-50 border border-slate-200 overflow-hidden flex items-center justify-center"
+                      onClick={(e) => e.stopPropagation()}>
+                      {thumb
+                        ? <ZoomableImage src={thumb} className="w-full h-full object-contain" downloadName={s.productName || "제품사진"} />
+                        : <span className="text-slate-300 text-[18px]" title="등록된 제품 사진이 없습니다">🧴</span>}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium" style={{ color: "#111827", wordBreak: "keep-all" }} title={s.clientName}>
+                        {s.clientName || "-"}
+                      </div>
+                      <div className="text-xs text-slate-700 mt-0.5"
+                        style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", wordBreak: "keep-all" }}
+                        title={s.productName}>
+                        {s.productName || "-"}
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                        {s.invoiceQty ? `${s.invoiceQty}개` : ""}
+                        {bill.key !== "미청구" && <span className={"ml-1 px-1 py-0.5 rounded font-bold " + bill.cls}>{bill.label}</span>}
+                      </div>
+                    </div>
+                  </div>
+                </td>
+
+                {/* ③ 청구금액 — 우측 정렬(§9) */}
+                <td className="px-2 py-2.5 align-middle text-right font-semibold text-xs whitespace-nowrap" style={{ color: "#111827" }}>
+                  {pay.billed ? won(pay.billed) : <span className="text-slate-300">0원</span>}
+                  {pay.zeroBilled && <div className="text-[9px] text-slate-400 font-normal mt-0.5">금액 확인</div>}
+                </td>
+
+                {/* ④ 입금액 / 미수금 — 클릭하면 입금 기록 모달 */}
+                <td className="px-2 py-2.5 align-middle text-right whitespace-nowrap cursor-pointer"
+                  onClick={(e) => { e.stopPropagation(); setPayEditSample(s); }}
+                  title="클릭하면 입금일자·입금액을 기록할 수 있습니다">
+                  <div className={"text-xs font-semibold " + (pay.paid > 0 ? "text-emerald-700" : "text-slate-300")}>{won(pay.paid)}</div>
+                  <div className={"text-[10px] mt-0.5 " + (pay.due > 0 ? "text-amber-700 font-bold" : "text-slate-400")}>
+                    미수 {won(pay.due)}
+                  </div>
+                  {pay.unknown && (
+                    <div className="text-[9px] text-rose-600 font-bold mt-0.5"
+                      title="예전에 '입금확인' 체크만 되어 있고 실제 입금액이 없습니다. 실제 금액을 기록해 주세요.">⚠️ 금액 확인필요</div>
+                  )}
+                  {sampleLastPaidDate(s) && <div className="text-[9px] text-slate-400">{String(sampleLastPaidDate(s)).slice(0, 10)}</div>}
+                </td>
+
+                {/* ⑤ 고객승인 — 입금과 완전히 별개 축이다(§11) */}
+                <td className="px-2 py-2.5 align-middle text-center"
+                  title={appr.at ? `승인 ${appr.at}` : "고객이 승인링크에서 승인하면 표시됩니다"}>
+                  <span className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap " + appr.cls}>{appr.label}</span>
+                </td>
+
+                {/* ⑥ 대금관리 단계 */}
+                <td className="px-2 py-2.5 align-middle text-center">
+                  <span className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap border " + pay.info.chip}
+                    title={pay.stage === "settled"
+                      ? `정산완료 ${pay.settledAt || "-"}${pay.settledBy ? ` (${pay.settledBy})` : ""}`
+                      : pay.info.desc}>
+                    {pay.info.emoji} {pay.info.label}
+                  </span>
+                  {pay.partial && <div className="text-[10px] text-amber-700 font-bold mt-0.5">부분입금</div>}
+                </td>
+
+                {/* ⑦ 작업 — 단계 변경 버튼 + 기존 아이콘(§10). 버튼 크기를 일정하게 맞춘다 */}
+                <td className="px-2 py-2.5 align-middle" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex flex-col items-center gap-1.5">
+                    {pay.stage === "billed" && (
+                      <button onClick={() => setPayEditSample(s)} title="실제 입금일자와 입금액을 입력합니다"
+                        className="w-full px-2 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-bold whitespace-nowrap shadow-sm hover:opacity-90">
+                        💰 입금확인
+                      </button>
+                    )}
+                    {pay.stage === "paid" && (
+                      <React.Fragment>
+                        {pay.due > 0 && (
+                          <button onClick={() => setPayEditSample(s)} title={`미수금 ${won(pay.due)} — 추가 입금을 기록합니다`}
+                            className="w-full px-2 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-bold whitespace-nowrap shadow-sm hover:opacity-90">
+                            💰 추가 입금확인
+                          </button>
+                        )}
+                        <button onClick={() => gate.ok ? setSettleSample(s) : window.alert(gate.reason)}
+                          disabled={!gate.ok}
+                          title={gate.ok ? "전액 입금되었습니다. 정산을 종결 처리합니다" : gate.reason}
+                          className={"w-full px-2 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shadow-sm " +
+                            (gate.ok ? "bg-emerald-600 text-white hover:opacity-90"
+                                     : "bg-slate-100 text-slate-400 cursor-not-allowed shadow-none")}>
+                          🟢 정산완료
+                        </button>
+                      </React.Fragment>
+                    )}
+                    {pay.stage === "settled" && (
+                      <React.Fragment>
+                        <div className="w-full px-2 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold text-center whitespace-nowrap"
+                          title={`정산완료 ${pay.settledAt || "-"}${pay.settledBy ? ` (${pay.settledBy})` : ""}`}>
+                          🟢 종결
+                        </div>
+                        {isAdmin && (
+                          <button onClick={() => cancelCtSettle(s)}
+                            title="정산완료를 취소하고 대금입금 단계로 되돌립니다(입금 기록은 유지됩니다)"
+                            className="w-full px-2 py-1 rounded-lg border border-slate-200 text-slate-500 text-[10px] font-medium hover:bg-slate-50 whitespace-nowrap">
+                            ↩ 정산완료 취소
+                          </button>
+                        )}
+                      </React.Fragment>
+                    )}
+                    {/* 기존 아이콘 — 기능을 지우지 않는다(§11·§15) */}
+                    <div className="flex flex-wrap justify-center gap-1">
+                      <button onClick={() => { setInvoiceViewMode("view"); setInvoiceSampleId(s.id); }}
+                        title="상세보기 · PDF · 카카오톡 안내문" className="w-7 h-7 shrink-0 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm">👁️</button>
+                      <button onClick={() => { setInvoiceViewMode("edit"); setInvoiceSampleId(s.id); }}
+                        title="수정 · 발송본 확정 · 승인링크 발송" className="w-7 h-7 shrink-0 rounded-lg border border-slate-200 text-slate-600 hover:bg-purple-50 text-sm">✏️</button>
+                      <button onClick={() => setDetailSample(s)}
+                        title="진행상황 · 발송이력 · 메모" className="w-7 h-7 shrink-0 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm">📋</button>
+                      {isAdmin && <button onClick={(e) => handleDeleteRow(e, s)}
+                        title="삭제" className="w-7 h-7 shrink-0 rounded-lg border border-red-100 text-red-500 hover:bg-red-50 text-sm">🗑️</button>}
+                    </div>
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+
   return (
     <main className="max-w-7xl mx-auto px-6 py-8">
       <div className="bg-white rounded-xl border border-slate-200 p-5 mb-6">
@@ -13719,7 +14182,18 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
             <span className="text-2xl">🧪</span>
             <div>
               <h2 className="text-base font-bold text-slate-800">4단계 · 샘플 진행</h2>
-              <p className="text-xs text-slate-500">재고 위치(국내/중국발주)에 따라 발송 경로를 구분하고, 요청→발주→입고→발송 4단계로 진행 상황을 관리합니다. 목록의 행을 클릭하면 자세한 인보이스·진행 내용을 확인할 수 있습니다.</p>
+              {/* CT는 제작 진행을 더 이상 여기서 관리하지 않으므로 설명문도 바뀐다(CT 재정비 지시서 §1·§14) */}
+              {isCtView ? (
+                <p className="text-xs text-slate-500">
+                  2차 CT샘플의 <b>샘플 제작비 청구·입금·정산</b>을 관리합니다. 대금청구 → 대금입금 → 정산완료 3단계입니다.
+                  실제 공장 발주·제작단계·제작사진·검품은{" "}
+                  <a href={MFG_APP_URL + "/samples"} target="_blank" rel="noopener noreferrer"
+                    className="text-[#1E3A8A] font-semibold hover:underline">제품생산관리 › 샘플제작관리 ↗</a>
+                  에서 관리합니다.
+                </p>
+              ) : (
+                <p className="text-xs text-slate-500">재고 위치(국내/중국발주)에 따라 발송 경로를 구분하고, 요청→발주→입고→발송 4단계로 진행 상황을 관리합니다. 목록의 행을 클릭하면 자세한 인보이스·진행 내용을 확인할 수 있습니다.</p>
+              )}
             </div>
           </div>
           {onBack && <button onClick={onBack} className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm font-medium hover:bg-slate-50 whitespace-nowrap">← 돌아가기</button>}
@@ -13742,6 +14216,96 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
         <span className="text-[11px] text-slate-400 ml-1">합계 {(samples || []).length}건</span>
       </div>
 
+      {/* ===================== 💰 2차 CT샘플 — 대금관리 3단계 (CT 재정비 지시서 §7) =====================
+          ⚠️ CT에서는 진행단계·청구·승인·입금·제작관리 드롭다운 5개를 전부 없앴다(§4).
+             실제 제작 진행은 제품생산관리(Railway)의 샘플제작관리가 담당하고,
+             여기서는 대금청구 → 대금입금 → 정산완료만 본다. 일반샘플 화면은 아래 그대로 유지된다. */}
+      {isCtView && (
+        <div className="mb-4">
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            {[CT_PAY_ALL_CHIP, ...CT_PAY_STAGES].map((s) => {
+              const on = ctStageTab === s.key;
+              const n = (ctStats[s.key] || {}).count || 0;
+              const solid = s.tone === "solid";
+              return (
+                <button key={s.key} onClick={() => setCtStageTab(s.key)} title={s.desc}
+                  className={"flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-all " +
+                    (on ? s.chip + " shadow-sm ring-2 ring-offset-1 ring-slate-400" : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50")}>
+                  <span>{s.emoji} {s.label}</span>
+                  <span className={"px-1.5 py-0.5 rounded-full text-[10px] font-bold " +
+                    (on && solid ? "bg-white/25 text-white" : on ? "bg-white/70 text-slate-700" : "bg-slate-100 text-slate-600")}>{n}</span>
+                </button>
+              );
+            })}
+          </div>
+          {/* 📊 단계별 요약 카드 — 카드를 누르면 그 단계로 바로 걸러진다.
+              ⚠️ 카드마다 금액의 뜻이 다르다(청구=못 받은 돈 / 입금=받은 돈). 카드에 성격을 같이 적는다(§7). */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-3">
+            {[CT_PAY_ALL_CHIP, ...CT_PAY_STAGES].map((s) => {
+              const st = ctStats[s.key] || { count: 0, amount: 0 };
+              const on = ctStageTab === s.key;
+              return (
+                <button key={s.key} type="button" onClick={() => setCtStageTab(s.key)} title={`${s.desc} — ${s.amountHint}`}
+                  className={"text-left rounded-xl border px-3.5 py-3 transition-all hover:shadow-md " + s.chip +
+                    (on ? " ring-2 ring-offset-1 ring-slate-400 shadow-sm" : "")}>
+                  <div className={"flex items-center gap-1 text-[11px] font-bold whitespace-nowrap overflow-hidden " + (s.tone === "solid" && on ? "text-white" : s.labelCls)}>
+                    <span>{s.emoji}</span><span className="truncate">{s.cardLabel || s.label}</span>
+                  </div>
+                  <div className={"text-base font-extrabold mt-1 tabular-nums whitespace-nowrap overflow-hidden text-ellipsis " + (s.tone === "solid" && on ? "text-white" : s.amountCls)}>
+                    {won(st.amount)}
+                  </div>
+                  <div className={"text-[10px] mt-0.5 " + (s.tone === "solid" && on ? "text-white/80" : s.subCls)}>{st.count}건</div>
+                </button>
+              );
+            })}
+          </div>
+          {/* 청구·입금·미수는 뜻이 달라 카드에 섞지 않고 여기 한 줄로 따로 보여준다(§7 마지막 문단) */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 mb-3 px-1">
+            <span>총 청구 <b className="text-slate-700 tabular-nums">{won(ctStats.totals.billed)}</b></span>
+            <span>총 입금 <b className="text-emerald-700 tabular-nums">{won(ctStats.totals.paid)}</b></span>
+            <span>총 미수금 <b className="text-amber-700 tabular-nums">{won(ctStats.totals.due)}</b></span>
+            {ctStats.totals.unknown > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold border border-rose-200"
+                title="예전에 '입금확인' 체크만 되어 있고 실제 입금액이 기록되지 않은 건입니다. 입금확인에서 실제 금액을 넣어 주세요.">
+                ⚠️ 입금액 확인필요 {ctStats.totals.unknown}건
+              </span>
+            )}
+            {ctStats.totals.zeroBilled > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-bold border border-slate-200"
+                title="청구금액이 0원인 과거 건입니다. 자동으로 정산완료 처리하지 않습니다.">
+                청구 0원 {ctStats.totals.zeroBilled}건
+              </span>
+            )}
+          </div>
+          {/* 🔍 검색 — 드롭다운 필터 대신 가로폭을 넓게 쓴다(§8) */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[260px]">
+              <input value={ctSearch} onChange={(e) => setCtSearch(e.target.value)}
+                placeholder="🔍 고객사명, 제품명, 관리번호로 검색"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#1E3A8A]" />
+              {ctSearch && (
+                <button onClick={() => setCtSearch("")} title="검색어 지우기"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-sm">✕</button>
+              )}
+            </div>
+            <button onClick={() => setCtGroupByClient((v) => !v)}
+              className={"text-xs px-3 py-2 rounded-lg font-medium whitespace-nowrap " +
+                (ctGroupByClient ? "bg-[#1E3A8A] text-white" : "border border-slate-200 text-slate-600 hover:bg-slate-50")}>
+              🏢 업체별 모아보기
+            </button>
+            <button onClick={() => setShowStockManage(true)} className="px-4 py-2 rounded-lg border border-[#1E3A8A]/30 text-[#1E3A8A] text-sm font-medium hover:bg-[#1E3A8A]/5 whitespace-nowrap">📦 한국샘플재고</button>
+            <button onClick={() => setShowCreate(true)} className="px-4 py-2 rounded-lg bg-purple-600 text-white text-sm font-medium hover:opacity-90 whitespace-nowrap">➕ 신규 CT샘플 등록</button>
+          </div>
+          {ctSearch.trim() && (
+            <p className="text-[11px] text-slate-400 mt-2 px-1">
+              검색결과 {filtered.length}건 · 지금 보고 있는 단계({(CT_PAY_STAGE_MAP[ctStageTab] || CT_PAY_ALL_CHIP).label}) 안에서 찾습니다.
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* ── 1차 일반샘플 전용 필터 바 — 기존 그대로 유지한다(§3·§4 "1차 일반샘플은 작업 대상 아님") ── */}
+      {!isCtView && (
       <div className="flex items-start justify-between gap-3 mb-4 flex-wrap">
         <div className="flex gap-1.5 flex-wrap items-center flex-1 min-w-[320px]">
           {/* 진행단계 필터도 지금 보고 있는 유형의 단계만 보여준다(지시서 §8) */}
@@ -13764,12 +14328,8 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
             className="text-xs px-2 py-1.5 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]">
             {["입금상태 전체", "미입금", "부분입금", "입금완료"].map((x) => <option key={x} value={x}>{x}</option>)}
           </select>
-          {typeFilter === "ct" && (
-            <select value={mfgFilter} onChange={(e) => setMfgFilter(e.target.value)} title="제작관리 연결"
-              className="text-xs px-2 py-1.5 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]">
-              {["제작관리 전체"].concat(MFG_STATES).map((x) => <option key={x} value={x}>{x}</option>)}
-            </select>
-          )}
+          {/* 제작관리 필터는 CT 전용이었고, CT 화면에서 §4에 따라 제거되었다.
+              일반샘플에는 제작관리 개념이 없으므로 여기에는 띄우지 않는다. */}
         </div>
         <div className="flex gap-2">
           <button onClick={() => setShowStockManage(true)} className="px-4 py-2 rounded-lg border border-[#1E3A8A]/30 text-[#1E3A8A] text-sm font-medium hover:bg-[#1E3A8A]/5 whitespace-nowrap">📦 한국샘플재고</button>
@@ -13777,9 +14337,41 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
           <button onClick={() => setShowCreate(true)} className="px-4 py-2 rounded-lg bg-[#1E3A8A] text-white text-sm font-medium hover:opacity-90 whitespace-nowrap">➕ 신규 샘플 발송 등록</button>
         </div>
       </div>
+      )}
 
       {filtered.length === 0 ? (
-        <div className="bg-white rounded-xl border-2 border-dashed border-slate-200 p-10 text-center text-slate-400 text-sm">해당하는 샘플 진행 건이 없습니다.</div>
+        <div className="bg-white rounded-xl border-2 border-dashed border-slate-200 p-10 text-center text-slate-400 text-sm">
+          {!isCtView ? "해당하는 샘플 진행 건이 없습니다."
+            : ctSearch.trim() ? `"${ctSearch.trim()}"에 해당하는 CT샘플이 없습니다.`
+            : ctStageTab === "all" ? "등록된 2차 CT샘플이 없습니다."
+            : `${(CT_PAY_STAGE_MAP[ctStageTab] || {}).label} 단계에 해당하는 CT샘플이 없습니다.`}
+        </div>
+      ) : isCtView ? (
+        /* ── 2차 CT샘플 — 대금관리 목록(§9). 업체별 모아보기는 본품 인보이스와 같은 아코디언(§8) ── */
+        ctGroupByClient ? (
+          <div className="space-y-3">
+            {Object.entries(ctGrouped).sort((a, b) => a[0].localeCompare(b[0], "ko")).map(([client, list]) => {
+              const sum = list.reduce((acc, s) => acc + getCtPayInfo(s).billed, 0);
+              const due = list.reduce((acc, s) => acc + getCtPayInfo(s).due, 0);
+              return (
+                <div key={client} className="bg-white border border-slate-300 rounded-xl overflow-hidden shadow-sm">
+                  <button onClick={() => setCtOpenClient(ctOpenClient === client ? null : client)}
+                    className="w-full flex items-center justify-between px-5 py-4 hover:bg-slate-50">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-lg">🏢</span>
+                      <span className="font-semibold text-slate-800 text-sm truncate">{client}</span>
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold whitespace-nowrap">총 {list.length}건</span>
+                      <span className="text-xs font-bold text-[#1E3A8A] whitespace-nowrap">청구 {won(sum)}</span>
+                      {due > 0 && <span className="text-xs font-bold text-amber-700 whitespace-nowrap">미수 {won(due)}</span>}
+                    </div>
+                    <span className="text-xs text-slate-400 whitespace-nowrap">{ctOpenClient === client ? "접기 ▲" : "펼치기 ▼"}</span>
+                  </button>
+                  {ctOpenClient === client && <div className="border-t border-slate-100">{renderCtTable(list)}</div>}
+                </div>
+              );
+            })}
+          </div>
+        ) : renderCtTable(pagedFiltered)
       ) : (
         <div className="bg-white border border-slate-300 shadow-sm rounded-xl overflow-hidden">
           <table className="w-full divide-y divide-slate-200 text-xs" style={{ tableLayout: "fixed", width: "100%" }}>
@@ -13924,7 +14516,8 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
           <SampleInvoiceModal docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} readOnly={invoiceViewMode === "view"} sample={invoiceSample} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onUpdate={onUpdate} onClose={() => setInvoiceSampleId(null)} />
         )
       )}
-      {payEditSample && <SamplePaymentModal sample={(samples || []).find((x) => x.id === payEditSample.id) || payEditSample} onClose={() => setPayEditSample(null)} onUpdate={onUpdate} />}
+      {payEditSample && <SamplePaymentModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === payEditSample.id) || payEditSample} onClose={() => setPayEditSample(null)} onUpdate={onUpdate} />}
+      {settleSample && <CtSettleModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === settleSample.id) || settleSample} onClose={() => setSettleSample(null)} onUpdate={onUpdate} />}
       {mfgEditSample && <SampleMfgLinkModal sample={(samples || []).find((x) => x.id === mfgEditSample.id) || mfgEditSample} onClose={() => setMfgEditSample(null)} onUpdate={onUpdate} />}
       {detailSample && (
         <SampleDetailModal onClose={() => setDetailSample(null)}>
