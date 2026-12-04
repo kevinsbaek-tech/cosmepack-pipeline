@@ -14234,24 +14234,13 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
              여기서는 대금청구 → 대금입금 → 정산완료만 본다. 일반샘플 화면은 아래 그대로 유지된다. */}
       {isCtView && (
         <div className="mb-4">
-          <div className="flex flex-wrap items-center gap-2 mb-3">
-            {[CT_PAY_ALL_CHIP, ...CT_PAY_STAGES].map((s) => {
-              const on = ctStageTab === s.key;
-              const n = (ctStats[s.key] || {}).count || 0;
-              const solid = s.tone === "solid";
-              return (
-                <button key={s.key} onClick={() => setCtStageTab(s.key)} title={s.desc}
-                  className={"flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-all " +
-                    (on ? s.chip + " shadow-sm ring-2 ring-offset-1 ring-slate-400" : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50")}>
-                  <span>{s.emoji} {s.label}</span>
-                  <span className={"px-1.5 py-0.5 rounded-full text-[10px] font-bold " +
-                    (on && solid ? "bg-white/25 text-white" : on ? "bg-white/70 text-slate-700" : "bg-slate-100 text-slate-600")}>{n}</span>
-                </button>
-              );
-            })}
-          </div>
-          {/* 📊 단계별 요약 카드 — 카드를 누르면 그 단계로 바로 걸러진다.
-              ⚠️ 카드마다 금액의 뜻이 다르다(청구=못 받은 돈 / 입금=받은 돈). 카드에 성격을 같이 적는다(§7). */}
+          {/* 📊 단계별 요약 카드 = 단계 필터. 카드를 누르면 그 단계로 걸러진다.
+              ⚠️ 예전에는 이 위에 '전체/대금청구/대금입금/정산완료' 탭 줄이 따로 있었는데,
+                 카드와 똑같은 내용이라 화면만 복잡해져서 **탭 줄을 없앴다**(중복 탭 제거 지시 §1).
+                 필터 상태(ctStageTab)와 조회 로직은 그때 쓰던 것을 그대로 쓴다 —
+                 카드 onClick이 같은 setCtStageTab을 부를 뿐, 필터를 새로 만들지 않았다(§3).
+              ⚠️ 카드마다 금액의 뜻이 다르다(청구=못 받은 돈 / 입금=받은 돈). 카드에 성격을 같이 적는다(§7).
+              ⚠️ 4열 배치·크기·간격은 건드리지 않는다(배치 유지 지시). */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-3">
             {[CT_PAY_ALL_CHIP, ...CT_PAY_STAGES].map((s) => {
               const st = ctStats[s.key] || { count: 0, amount: 0 };
