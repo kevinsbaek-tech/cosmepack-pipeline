@@ -4508,37 +4508,43 @@ function sampleLastPaidDate(s) {
         • ctSettledAt             … 사람이 '정산완료' 버튼을 눌러 남긴 기록(이것만 저장 필드)
 
    ⚠️ 본품 인보이스의 계약금·중도금·잔금 비율은 **쓰지 않는다**(§5②). CT는 전체 청구액 하나로 관리한다. */
-/* ⚠️ 카드 글자색은 **선택 여부와 상관없이 고정**이다(가독성 지시서 §2).
-   지난 버전에서는 글자를 흰색으로 바꾸는 조건이 "선택된 카드일 때"뿐이어서,
-   선택되지 않은 주황 카드가 amber-500 바탕에 amber-700 글씨, 초록 카드가
-   emerald-600 바탕에 emerald-600 글씨가 되어 금액이 거의 보이지 않았다.
-   그래서 아래 card* 색은 Tailwind 단계값이 아니라 **배경과 짝지은 고정 HEX**로 적는다. */
+/* 🎨 CT 대금관리 카드·탭 스타일 — **본품 인보이스(STEP_STAGES)의 클래스를 그대로 가져온다**
+   (디자인 통일 지시서 §4 대응표). 색을 새로 만들지 않고 같은 값을 쓴다:
+     전체 청구금액 ← STEP_ALL_CHIP(총 건수/금액)
+     대금청구     ← 계약금청구(deposit_request · 연한 amber)
+     대금입금     ← 계약금입금(deposit_paid   · 진한 amber)
+     정산완료     ← 정산완료(completed        · 진한 emerald)
+   ⚠️ 본품은 글자색(amountCls/labelCls/subCls)을 chip과 **한 묶음**으로 들고 다닌다.
+      선택 여부에 따라 글자색을 바꾸지 않는 구조라서, 이 방식을 그대로 따르면
+      예전에 CT에서 났던 "선택 안 된 카드의 글씨가 안 보임" 문제가 생기지 않는다.
+
+   ⚠️ 단 한 군데만 본품과 다르다 — **진한 amber 카드(대금입금)의 글자색**.
+      본품은 amber-500 바탕에 흰 글씨를 쓰는데 명도대비가 2.15:1로, 지시서 §4가 요구한
+      "선명하게 표시" 기준(굵은 큰 글자 3:1)에 못 미친다. 그래서 이 카드만 흰색 대신
+      amber-950 계열 짙은 갈색을 쓴다(6.79:1). 배경·테두리·크기·여백은 본품과 똑같다.
+      (본품 쪽 카드는 §2·§11에 따라 손대지 않았다) */
 const CT_PAY_STAGES = [
-  { key: "billed", label: "대금청구", cardLabel: "대금청구(미입금)", emoji: "🧾", tone: "light",
-    chip: "bg-sky-50 text-sky-700 border-sky-200",
-    cardBg: "#F0F9FF", cardBorder: "#BAE6FD",                    // sky-50 / sky-200
-    cardTitle: "#0369A1", cardAmount: "#0C4A6E", cardSub: "#0369A1", // sky-700 / sky-900 / sky-700
+  { key: "billed", label: "대금청구", cardLabel: "대금청구", emoji: "🟡", tone: "light",
+    chip: "bg-amber-50 text-amber-800 border-amber-200",
+    amountCls: "text-amber-900", labelCls: "text-amber-800", subCls: "text-amber-700/70",
     desc: "인보이스는 등록됐지만 실제 입금이 아직 확인되지 않은 건",
-    amountHint: "그 건들의 청구금액 합계(아직 못 받은 돈)" },
-  { key: "paid", label: "대금입금", cardLabel: "대금입금(받은 돈)", emoji: "💰", tone: "solid",
-    chip: "bg-amber-500 text-white border-amber-500",
-    cardBg: "#F59E0B", cardBorder: "#D97706",                    // 지시서 권장 배경
-    cardTitle: "#422006", cardAmount: "#422006", cardSub: "#78350F", // 지시서 권장 글자색
+    amountHint: "청구 중(미수)" },
+  { key: "paid", label: "대금입금", cardLabel: "대금입금", emoji: "🟡", tone: "solid",
+    chip: "bg-amber-500 text-white border-amber-500 font-bold",
+    amountCls: "text-[#422006]", labelCls: "text-[#422006]", subCls: "text-[#78350F]",
     desc: "입금이 확인되어 입금 내역을 관리 중인 건(부분입금 포함)",
-    amountHint: "그 건들의 누적 입금액 합계(이미 받은 돈)" },
+    amountHint: "입금 확인액" },
   { key: "settled", label: "정산완료", cardLabel: "정산완료", emoji: "🟢", tone: "solid",
-    chip: "bg-emerald-600 text-white border-emerald-600",
-    cardBg: "#059669", cardBorder: "#047857",                    // 지시서 권장 배경
-    cardTitle: "#FFFFFF", cardAmount: "#FFFFFF", cardSub: "#FFFFFF", // 지시서 권장 글자색
+    chip: "bg-emerald-600 text-white border-emerald-600 font-bold",
+    amountCls: "text-white", labelCls: "text-white", subCls: "text-white/75",
     desc: "전액 입금되고 정산 확인까지 끝나 최종 종결된 건",
-    amountHint: "정산완료된 건의 최종 청구금액 합계" },
+    amountHint: "정산 완료액" },
 ];
 const CT_PAY_ALL_CHIP = {
   key: "all", label: "전체", cardLabel: "총 건수 / 청구금액", emoji: "📑", tone: "light",
   chip: "bg-slate-50 text-slate-700 border-slate-200",
-  cardBg: "#F8FAFC", cardBorder: "#E2E8F0",                      // slate-50 / slate-200
-  cardTitle: "#475569", cardAmount: "#0F172A", cardSub: "#475569", // slate-600 / slate-900 / slate-600
-  desc: "2차 CT샘플 전체", amountHint: "총 청구금액 합계",
+  amountCls: "text-slate-800", labelCls: "text-slate-600", subCls: "text-slate-500",
+  desc: "2차 CT샘플 전체", amountHint: "전체 CT샘플 청구금액",
 };
 const CT_PAY_STAGE_MAP = Object.fromEntries(CT_PAY_STAGES.map((s) => [s.key, s]));
 
@@ -14193,18 +14199,19 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
           <div className="flex items-center gap-3">
             <span className="text-2xl">🧪</span>
             <div>
-              <h2 className="text-base font-bold text-slate-800">4단계 · 샘플 진행</h2>
-              {/* CT는 제작 진행을 더 이상 여기서 관리하지 않으므로 설명문도 바뀐다(CT 재정비 지시서 §1·§14) */}
+              {/* 제목·설명 크기는 본품 인보이스와 맞춘다 — 제목 text-lg font-bold text-slate-800,
+                  설명 text-xs text-slate-400 mt-1 (디자인 통일 지시서 §9) */}
+              <h2 className="text-lg font-bold text-slate-800">4단계 · 샘플 진행</h2>
+              {/* CT는 제작 진행을 더 이상 여기서 관리하지 않으므로 설명문도 바뀐다(§9·§10) */}
               {isCtView ? (
-                <p className="text-xs text-slate-500">
-                  2차 CT샘플의 <b>샘플 제작비 청구·입금·정산</b>을 관리합니다. 대금청구 → 대금입금 → 정산완료 3단계입니다.
-                  실제 공장 발주·제작단계·제작사진·검품은{" "}
+                <p className="text-xs text-slate-400 mt-1">
+                  2차 CT샘플의 제작비 청구·입금·정산을 관리합니다. 실제 공장 발주·제작단계·제작사진·검품은{" "}
                   <a href={MFG_APP_URL + "/samples"} target="_blank" rel="noopener noreferrer"
-                    className="text-[#1E3A8A] font-semibold hover:underline">제품생산관리 › 샘플제작관리 ↗</a>
+                    className="text-[#1E3A8A] font-semibold hover:underline">제품생산관리의 샘플제작관리 ↗</a>
                   에서 관리합니다.
                 </p>
               ) : (
-                <p className="text-xs text-slate-500">재고 위치(국내/중국발주)에 따라 발송 경로를 구분하고, 요청→발주→입고→발송 4단계로 진행 상황을 관리합니다. 목록의 행을 클릭하면 자세한 인보이스·진행 내용을 확인할 수 있습니다.</p>
+                <p className="text-xs text-slate-400 mt-1">재고 위치(국내/중국발주)에 따라 발송 경로를 구분하고, 요청→발주→입고→발송 4단계로 진행 상황을 관리합니다. 목록의 행을 클릭하면 자세한 인보이스·진행 내용을 확인할 수 있습니다.</p>
               )}
             </div>
           </div>
@@ -14234,42 +14241,56 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
              여기서는 대금청구 → 대금입금 → 정산완료만 본다. 일반샘플 화면은 아래 그대로 유지된다. */}
       {isCtView && (
         <div className="mb-4">
-          {/* 📊 단계별 요약 카드 = 단계 필터. 카드를 누르면 그 단계로 걸러진다.
-              ⚠️ 예전에는 이 위에 '전체/대금청구/대금입금/정산완료' 탭 줄이 따로 있었는데,
-                 카드와 똑같은 내용이라 화면만 복잡해져서 **탭 줄을 없앴다**(중복 탭 제거 지시 §1).
-                 필터 상태(ctStageTab)와 조회 로직은 그때 쓰던 것을 그대로 쓴다 —
-                 카드 onClick이 같은 setCtStageTab을 부를 뿐, 필터를 새로 만들지 않았다(§3).
-              ⚠️ 카드마다 금액의 뜻이 다르다(청구=못 받은 돈 / 입금=받은 돈). 카드에 성격을 같이 적는다(§7).
-              ⚠️ 4열 배치·크기·간격은 건드리지 않는다(배치 유지 지시). */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-3">
+          {/* 💰 단계 선택 탭 — 본품 인보이스의 탭과 **같은 마크업·같은 클래스**다(디자인 통일 §6).
+              탭과 아래 카드는 같은 필터 상태(ctStageTab) 하나를 공유하므로,
+              어느 쪽을 눌러도 다른 쪽의 선택 표시가 함께 바뀐다(추가 지시 3·4). */}
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            {[CT_PAY_ALL_CHIP, ...CT_PAY_STAGES].map((s) => {
+              const on = ctStageTab === s.key;
+              const n = (ctStats[s.key] || {}).count || 0;
+              const solid = s.tone === "solid";
+              return (
+                <button key={s.key} onClick={() => setCtStageTab(s.key)} title={s.desc}
+                  className={"flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-all " +
+                    (on ? s.chip + " shadow-sm ring-2 ring-offset-1 ring-slate-400" : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50")}>
+                  <span>{s.emoji} {s.label}</span>
+                  <span className={"px-1.5 py-0.5 rounded-full text-[10px] font-bold " +
+                    (on && solid ? "bg-white/25 text-white" : on ? "bg-white/70 text-slate-700" : "bg-slate-100 text-slate-600")}>{n}</span>
+                </button>
+              );
+            })}
+          </div>
+          {/* 📊 단계별 요약 카드 — 본품 인보이스의 카드와 **같은 마크업·같은 그리드 규칙**이다(§3·§4·§5).
+              ⚠️ 글자색(amountCls/labelCls/subCls)은 chip과 한 묶음으로 따라다닌다.
+                 선택 여부로 글자색을 바꾸지 않으므로, 선택 안 된 카드도 항상 읽힌다.
+              ⚠️ 카드마다 금액의 뜻이 다르다(청구=못 받은 돈 / 입금=받은 돈).
+                 그래서 본품과 똑같이 카드 아래에 성격(청구 중(미수)/입금 확인액)을 함께 적는다. */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-4">
             {[CT_PAY_ALL_CHIP, ...CT_PAY_STAGES].map((s) => {
               const st = ctStats[s.key] || { count: 0, amount: 0 };
               const on = ctStageTab === s.key;
-              /* 네 장 모두 같은 구조·같은 크기·같은 여백으로 그린다(§2).
-                 제목 11px bold / 금액 18px extrabold / 건수 11px semibold, 안쪽 여백 14px.
-                 선택 표시는 글자색이 아니라 테두리 링으로만 한다 — 글자는 항상 같은 색이라 늘 읽힌다. */
               return (
                 <button key={s.key} type="button" onClick={() => setCtStageTab(s.key)} title={`${s.desc} — ${s.amountHint}`}
-                  style={{ background: s.cardBg, borderColor: s.cardBorder }}
-                  className={"text-left rounded-xl border px-3.5 py-3 transition-all hover:shadow-md" +
-                    (on ? " ring-2 ring-offset-1 ring-slate-500 shadow-sm" : "")}>
-                  <div className="flex items-center gap-1 text-[11px] font-bold whitespace-nowrap overflow-hidden"
-                    style={{ color: s.cardTitle }}>
+                  className={"text-left rounded-xl border px-3.5 py-3 transition-all hover:shadow-md " + s.chip +
+                    (on ? " ring-2 ring-offset-1 ring-slate-400 shadow-sm" : "")}>
+                  <div className={"flex items-center gap-1 text-[11px] font-bold whitespace-nowrap overflow-hidden " + s.labelCls}>
                     <span>{s.emoji}</span><span className="truncate">{s.cardLabel || s.label}</span>
                   </div>
-                  {/* 금액은 굵게, 건수는 같은 줄 오른쪽에 일정하게 정렬(§2) */}
-                  <div className="flex items-end justify-between gap-2 mt-1.5">
-                    <span className="text-lg font-extrabold tabular-nums whitespace-nowrap overflow-hidden text-ellipsis leading-none"
-                      style={{ color: s.cardAmount }}>{won(st.amount)}</span>
-                    <span className="text-[11px] font-semibold whitespace-nowrap shrink-0 leading-none"
-                      style={{ color: s.cardSub }}>{st.count}건</span>
+                  <div className={"text-base font-extrabold mt-1 tabular-nums whitespace-nowrap overflow-hidden text-ellipsis " + s.amountCls}>
+                    {won(st.amount)}
+                  </div>
+                  <div className="flex items-center justify-between mt-0.5 gap-1">
+                    <span className={"text-[10px] truncate " + s.subCls}>{s.amountHint}</span>
+                    {/* 카드의 건수와 위 탭 뱃지의 건수는 같은 ctStats에서 나오므로 항상 1:1로 일치한다 */}
+                    <span className={"text-[11px] font-bold whitespace-nowrap " + s.amountCls}>{st.count}건</span>
                   </div>
                 </button>
               );
             })}
           </div>
-          {/* 청구·입금·미수는 뜻이 달라 카드에 섞지 않고 여기 한 줄로 따로 보여준다(§7 마지막 문단) */}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 mb-3 px-1">
+          {/* 청구·입금·미수는 뜻이 달라 카드에 섞지 않고 여기 한 줄로 따로 보여준다(§8).
+              본품 인보이스의 단계 안내문(text-[11px] text-slate-500 mb-3 -mt-1)과 같은 자리·같은 크기다. */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 mb-3 -mt-1">
             <span>총 청구 <b className="text-slate-700 tabular-nums">{won(ctStats.totals.billed)}</b></span>
             <span>총 입금 <b className="text-emerald-700 tabular-nums">{won(ctStats.totals.paid)}</b></span>
             <span>총 미수금 <b className="text-amber-700 tabular-nums">{won(ctStats.totals.due)}</b></span>
@@ -14286,27 +14307,35 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
               </span>
             )}
           </div>
-          {/* 🔍 검색 — 드롭다운 필터 대신 가로폭을 넓게 쓴다(§8) */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[260px]">
+          {/* 🔍 검색 + 관리 버튼 — 본품 인보이스의 검색 영역과 **같은 줄 구성·같은 클래스**다(§7).
+              input: flex-1 min-w-[240px] px-3 py-2 rounded-lg border ... / 모아보기: px-3 py-1.5 rounded-xl
+              CT에만 있는 [한국샘플재고]·[신규 CT샘플 등록]은 역할이 다르므로 색은 구분하되 높이·모서리를 맞춘다. */}
+          <div className="flex flex-wrap items-center gap-2 mb-4">
+            <div className="relative flex-1 min-w-[240px]">
               <input value={ctSearch} onChange={(e) => setCtSearch(e.target.value)}
-                placeholder="🔍 고객사명, 제품명, 관리번호로 검색"
+                placeholder="🔍 고객사명, 제품명, 관리번호 검색"
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#1E3A8A]" />
               {ctSearch && (
                 <button onClick={() => setCtSearch("")} title="검색어 지우기"
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-sm">✕</button>
               )}
             </div>
-            <button onClick={() => setCtGroupByClient((v) => !v)}
-              className={"text-xs px-3 py-2 rounded-lg font-medium whitespace-nowrap " +
-                (ctGroupByClient ? "bg-[#1E3A8A] text-white" : "border border-slate-200 text-slate-600 hover:bg-slate-50")}>
+            <button onClick={() => setCtGroupByClient(!ctGroupByClient)}
+              className={"flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap " +
+                (ctGroupByClient ? "bg-indigo-50 border-indigo-300 text-indigo-700" : "bg-white border-slate-200 text-slate-700")}>
               🏢 업체별 모아보기
             </button>
-            <button onClick={() => setShowStockManage(true)} className="px-4 py-2 rounded-lg border border-[#1E3A8A]/30 text-[#1E3A8A] text-sm font-medium hover:bg-[#1E3A8A]/5 whitespace-nowrap">📦 한국샘플재고</button>
-            <button onClick={() => setShowCreate(true)} className="px-4 py-2 rounded-lg bg-purple-600 text-white text-sm font-medium hover:opacity-90 whitespace-nowrap">➕ 신규 CT샘플 등록</button>
+            <button onClick={() => setShowStockManage(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#1E3A8A]/30 bg-white text-[#1E3A8A] text-xs font-semibold whitespace-nowrap hover:bg-[#1E3A8A]/5">
+              📦 한국샘플재고
+            </button>
+            <button onClick={() => setShowCreate(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-purple-600 bg-purple-600 text-white text-xs font-semibold whitespace-nowrap hover:opacity-90">
+              ➕ 신규 CT샘플 등록
+            </button>
           </div>
           {ctSearch.trim() && (
-            <p className="text-[11px] text-slate-400 mt-2 px-1">
+            <p className="text-[11px] text-slate-500 mb-3 -mt-2">
               검색결과 {filtered.length}건 · 지금 보고 있는 단계({(CT_PAY_STAGE_MAP[ctStageTab] || CT_PAY_ALL_CHIP).label}) 안에서 찾습니다.
             </p>
           )}
