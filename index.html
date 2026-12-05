@@ -3773,7 +3773,7 @@ const TASK_CHANNEL_OPTIONS = ["카카오톡", "카카오채널", "이메일", "�
 const SAMPLE_STATUS_OPTIONS = ["요청", "발주", "입고", "발송", "수령"];
 /* 진행단계 라벨 — 이모지 없이 순수 텍스트.
    필터 탭 버튼 / 목록 배지 / 드롭다운 옵션 / 툴팁이 전부 이 상수를 참조하므로 여기만 고치면 전 구간 반영된다. */
-const SAMPLE_STATUS_LABELS = { "요청": "고객요청", "발주": "주문발주", "입고": "입고완료", "발송": "발송완료", "수령": "고객수령" };
+const SAMPLE_STATUS_LABELS = { "요청": "고객요청", "준비중": "준비중", "발주": "주문발주", "입고": "입고완료", "발송": "발송완료", "수령": "고객수령" };
 // 좁은 스텝바 전용으로 만들었던 별칭 — 이제 본 라벨과 동일하지만 기존 참조를 살리기 위해 유지
 const SAMPLE_STATUS_LABELS_PLAIN = SAMPLE_STATUS_LABELS;
 const SAMPLE_STATUS_COLORS = {
@@ -3801,15 +3801,21 @@ const SAMPLE_STATUS_COLORS = {
      (신규)             사양확정 / 제작중 / 검품완료
      (신규)   종료              종료
    매핑이 없는 값(옛 자유입력 등)은 원본을 그대로 보여주고 '확인필요'로 표시한다. */
+/* 🔁 1차 일반샘플은 4단계로 줄였다 (목록 개편 지시서 §4)
+     고객요청 → 준비중 → 발송완료 → 고객수령
+   ⚠️ **저장된 값은 하나도 바꾸지 않는다**(§4 "일괄 변경하지 말고 읽기 화면에서 호환 처리").
+      샘플준비·주문발주·입고완료로 저장된 건은 화면에서만 "준비중"으로 보인다.
+      과거 진행일(orderDate·stockInDate)·확인직원·statusLogs는 그대로 남아 있고,
+      진행관리 팝업의 준비중 줄에 "이전 기록"으로 그대로 보여 준다.
+   ⚠️ 2차 CT샘플 흐름은 손대지 않는다(§1). */
+const GENERAL_STAGE_ALIAS = { "샘플준비": "준비중", "발주": "준비중", "입고": "준비중" };
+const GENERAL_LEGACY_LABEL = { "종료": "종료" };   // 4단계 밖이지만 옛 정상값이므로 "확인필요"로 보지 않는다
 const SAMPLE_FLOW = {
   general: [
     { key: "요청", label: "고객요청" },
-    { key: "샘플준비", label: "샘플준비" },
-    { key: "발주", label: "주문발주" },
-    { key: "입고", label: "입고완료" },
+    { key: "준비중", label: "준비중" },
     { key: "발송", label: "발송완료" },
     { key: "수령", label: "고객수령" },
-    { key: "종료", label: "종료" },
   ],
   ct: [
     { key: "요청", label: "고객요청" },
@@ -3828,12 +3834,30 @@ function sampleFlow(s) { return SAMPLE_FLOW[getSampleType(s) === "ct" ? "ct" : "
 function sampleStageInfo(s) {
   const raw = (s && s.status) || "";
   const flow = sampleFlow(s);
-  const hit = flow.find((x) => x.key === raw);
-  if (hit) return { key: hit.key, label: hit.label, index: flow.indexOf(hit), unknown: false };
-  return { key: raw, label: raw || "-", index: -1, unknown: !!raw };
+  const isGeneral = getSampleType(s) !== "ct";
+  /* 옛 단계값을 새 단계로 **표시만** 옮긴다. raw(저장값)는 그대로 들고 다닌다. */
+  const shown = (isGeneral && GENERAL_STAGE_ALIAS[raw]) || raw;
+  const hit = flow.find((x) => x.key === shown);
+  if (hit) return { key: hit.key, label: hit.label, index: flow.indexOf(hit), unknown: false, raw: raw, legacy: shown !== raw };
+  if (isGeneral && GENERAL_LEGACY_LABEL[raw])
+    return { key: raw, label: GENERAL_LEGACY_LABEL[raw], index: flow.length, unknown: false, raw: raw, legacy: false };
+  return { key: raw, label: raw || "-", index: -1, unknown: !!raw, raw: raw, legacy: false };
+}
+/* 준비중으로 합쳐진 옛 단계들의 기록 — 삭제하지 않았다는 것을 화면에서 보여 주기 위한 읽기 전용 모음(§4) */
+function generalMergedStageLogs(sample) {
+  const out = [];
+  ["샘플준비", "발주", "입고"].forEach((k) => {
+    const logKey = SAMPLE_STATUS_LOG_KEY[k];
+    const log = (sample && sample.statusLogs && logKey && sample.statusLogs[logKey]) || null;
+    const date = (log && log.date) || (sample && sample[SAMPLE_STATUS_DATE_FIELD[k]]) || "";
+    const worker = (log && log.worker) || (sample && sample[SAMPLE_STATUS_CONFIRMER_FIELD[k]]) || "";
+    if (date || worker) out.push({ key: k, label: SAMPLE_STATUS_LABELS[k] || k, date: String(date).slice(0, 10), worker: worker });
+  });
+  return out;
 }
 const SAMPLE_STAGE_COLORS = {
   "요청": "bg-rose-100 text-rose-700",
+  "준비중": "bg-orange-100 text-orange-800",
   "샘플준비": "bg-orange-100 text-orange-800",
   "사양확정": "bg-orange-100 text-orange-800",
   "발주": "bg-amber-100 text-amber-800",
@@ -3845,10 +3869,11 @@ const SAMPLE_STAGE_COLORS = {
   "종료": "bg-slate-200 text-slate-600",
 };
 
-const SAMPLE_STATUS_DATE_FIELD = { "요청": "requestDate", "발주": "orderDate", "입고": "stockInDate", "발송": "dispatchDate", "수령": "deliveredDate" };
-const SAMPLE_STATUS_CONFIRMER_FIELD = { "요청": "requestConfirmedBy", "발주": "orderConfirmedBy", "입고": "stockInConfirmedBy", "발송": "dispatchConfirmedBy", "수령": "deliveredConfirmedBy" };
+/* ⚠️ 준비중은 새 칸(prepareDate·prepareConfirmedBy)에 적는다 — 옛 orderDate·stockInDate를 덮어쓰지 않기 위함(§4) */
+const SAMPLE_STATUS_DATE_FIELD = { "요청": "requestDate", "준비중": "prepareDate", "발주": "orderDate", "입고": "stockInDate", "발송": "dispatchDate", "수령": "deliveredDate" };
+const SAMPLE_STATUS_CONFIRMER_FIELD = { "요청": "requestConfirmedBy", "준비중": "prepareConfirmedBy", "발주": "orderConfirmedBy", "입고": "stockInConfirmedBy", "발송": "dispatchConfirmedBy", "수령": "deliveredConfirmedBy" };
 // statusLogs 객체의 키 — 한글 상태값을 영문 키로 매핑해 저장한다(요청받은 데이터 모델 그대로)
-const SAMPLE_STATUS_LOG_KEY = { "요청": "request", "샘플준비": "prepare", "사양확정": "specFixed", "발주": "order", "제작중": "producing", "검품완료": "inspected", "입고": "received", "발송": "shipped", "수령": "delivered", "종료": "closed" };
+const SAMPLE_STATUS_LOG_KEY = { "요청": "request", "준비중": "prepare", "샘플준비": "prepare", "사양확정": "specFixed", "발주": "order", "제작중": "producing", "검품완료": "inspected", "입고": "received", "발송": "shipped", "수령": "delivered", "종료": "closed" };
 
 /* 단계 전환시 항상 이 헬퍼로 patch를 만든다 — 어느 화면(목록 select / 상세모달 타임라인 / 인보이스 발송완료)에서
    바꾸든 담당직원+처리일시가 동일한 규칙으로 statusLogs에 남도록 한 곳에 모아둔 것.
@@ -12913,8 +12938,9 @@ function SampleInvoiceModal({ sample, products, proposals, sampleStock, onDecrem
           {!publicView && (
           <fieldset disabled={readOnly} className="p-5 border-r border-slate-100 space-y-2.5 overflow-y-auto" style={{ border: 0 }}>
             <Field label="진행상태">
-              <select className={inputCls} value={sample.status} title={sampleLastStatusText(sample)} onChange={(e) => onUpdate && onUpdate(sample, buildSampleStatusPatch(sample, e.target.value, sample.assignee || ""))}>
-                {SAMPLE_STATUS_OPTIONS.map((s) => <option key={s} value={s}>{SAMPLE_STATUS_LABELS[s]}</option>)}
+              <select className={inputCls} value={sampleStageInfo(sample).unknown ? sample.status : sampleStageInfo(sample).key} title={sampleLastStatusText(sample)} onChange={(e) => onUpdate && onUpdate(sample, buildSampleStatusPatch(sample, e.target.value, sample.assignee || ""))}>
+                {sampleStageInfo(sample).unknown && <option value={sample.status}>{sample.status} (확인필요)</option>}
+                {sampleFlow(sample).map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
               </select>
             </Field>
             <Field label="발송 출처">
@@ -13485,7 +13511,11 @@ function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecr
     setMemoText("");
   };
   const fees = shippingFees || DEFAULT_SAMPLE_SHIPPING_FEES;
-  const stepIndex = SAMPLE_STATUS_OPTIONS.indexOf(sample.status);
+  /* 진행단계는 유형별 흐름을 따른다 — 1차 일반샘플은 4단계(§4), CT는 종전 그대로. */
+  const cardFlow = sampleFlow(sample);
+  const stageNow = sampleStageInfo(sample);
+  const stepIndex = stageNow.index;
+  const mergedLogs = getSampleType(sample) === "ct" ? [] : generalMergedStageLogs(sample);
   // 단계 버튼 클릭 → 상태 전환 + 처리일시/담당직원(로그인 사용자) 자동 기록
   const setStatus = (status) => {
     onUpdate(sample, buildSampleStatusPatch(sample, status, currentUserName));
@@ -13497,8 +13527,13 @@ function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecr
   const stepLog = (s) => {
     const logKey = SAMPLE_STATUS_LOG_KEY[s];
     const log = (sample.statusLogs && logKey && sample.statusLogs[logKey]) || null;
-    const rawDate = (log && log.date) || sample[SAMPLE_STATUS_DATE_FIELD[s]] || "";
-    const worker = (log && log.worker) || sample[SAMPLE_STATUS_CONFIRMER_FIELD[s]] || "";
+    let rawDate = (log && log.date) || sample[SAMPLE_STATUS_DATE_FIELD[s]] || "";
+    let worker = (log && log.worker) || sample[SAMPLE_STATUS_CONFIRMER_FIELD[s]] || "";
+    /* 준비중 칸이 비어 있으면 옛 주문발주·입고완료 기록을 대신 보여 준다 — 과거 이력이 사라진 것처럼 보이지 않게(§4) */
+    if (!rawDate && !worker && s === "준비중" && mergedLogs.length) {
+      const last = mergedLogs[mergedLogs.length - 1];
+      rawDate = last.date; worker = last.worker;
+    }
     if (!rawDate && !worker) return null;
     return { date: String(rawDate).slice(0, 10), worker };
   };
@@ -13532,17 +13567,18 @@ function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecr
           단계 변경은 아래 [단계|진행일|확인직원|확인] 표의 [확인] 버튼으로만 이뤄진다.
           예전엔 이 배너를 클릭하면 즉시 단계가 바뀌어, 진행일·확인직원이 빈 채로 단계만 앞서가는 일이 있었다. */}
       <div className="whitespace-nowrap flex items-start justify-between gap-1.5 w-full mb-3">
-        {SAMPLE_STATUS_OPTIONS.map((s, i) => {
+        {cardFlow.map((step, i) => {
+          const s = step.key;
           const caption = stepLog(s);
-          const isCurrent = sample.status === s;
+          const isCurrent = stageNow.key === s;
           return (
             <React.Fragment key={s}>
               <div className="flex-1 min-w-0">
-                <div title={`${SAMPLE_STATUS_LABELS[s]} — 단계 변경은 아래 표의 [확인] 버튼으로만 가능합니다`}
+                <div title={`${step.label} — 단계 변경은 아래 표의 [확인] 버튼으로만 가능합니다`}
                   className={"px-2.5 py-1.5 text-xs font-semibold rounded-lg text-center transition whitespace-nowrap select-none overflow-hidden text-ellipsis " +
                     (isCurrent ? "bg-indigo-600 text-white shadow-sm font-bold" : "bg-slate-100 text-slate-500")}
                   style={{ paddingLeft: "0.35rem", paddingRight: "0.35rem" }}>
-                  {SAMPLE_STATUS_LABELS_PLAIN[s]}
+                  {step.label}
                 </div>
                 {/* 진행일·담당자 캡션 — 뱃지 아래 중앙 정렬. 날짜/담당자를 두 줄로 나눠 좁은 칸에서도 안 겹친다 */}
                 <div className={"text-center mt-1.5 leading-tight " + (caption ? (isCurrent ? "text-indigo-600" : "text-slate-400") : "text-transparent")}>
@@ -13550,14 +13586,16 @@ function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecr
                   {caption && caption.worker && <div className="text-[10px] truncate" title={caption.worker}>{caption.worker}</div>}
                 </div>
               </div>
-              {i < SAMPLE_STATUS_OPTIONS.length - 1 && (
+              {i < cardFlow.length - 1 && (
                 <div className={"shrink-0 text-[11px] leading-none mt-2 select-none " + (i < stepIndex ? "text-indigo-500" : "text-slate-300")}>›</div>
               )}
             </React.Fragment>
           );
         })}
       </div>
-      <div className="text-[11px] text-center text-slate-500 mb-3">현재 단계: <b className="text-[#1E3A8A]">{SAMPLE_STATUS_LABELS[sample.status]}</b></div>
+      <div className="text-[11px] text-center text-slate-500 mb-3">현재 단계: <b className="text-[#1E3A8A]">{stageNow.label}</b>
+        {stageNow.legacy && <span className="ml-1 text-slate-400">(저장된 값: {SAMPLE_STATUS_LABELS[stageNow.raw] || stageNow.raw} — 기록은 그대로 보관)</span>}
+      </div>
 
       <div className="border border-slate-200 rounded-lg overflow-hidden mb-3">
         <table className="w-full text-[11px]">
@@ -13568,17 +13606,25 @@ function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecr
             <th className="px-2 py-1.5 w-14"></th>
           </tr></thead>
           <tbody>
-            {SAMPLE_STATUS_OPTIONS.map((s) => {
+            {cardFlow.map((step) => {
+              const s = step.key;
               const dateField = SAMPLE_STATUS_DATE_FIELD[s];
               const confirmerField = SAMPLE_STATUS_CONFIRMER_FIELD[s];
-              const isCurrent = sample.status === s;
-              const isDone = sample[confirmerField]; // 이 단계에서 [확인]을 한번이라도 눌렀는지
+              const isCurrent = stageNow.key === s;
+              /* 준비중은 옛 단계에서 이미 [확인]을 눌렀다면 그것도 완료로 인정한다(§4) */
+              const isDone = sample[confirmerField] || (s === "준비중" && mergedLogs.some((m) => m.worker));
               return (
                 <tr key={s} className={"border-t border-slate-100 " + (isCurrent ? "bg-[#1E3A8A]/5" : "")}>
                   <td className="px-2 py-1.5 whitespace-nowrap">
                     {isDone && <span className="text-emerald-500 mr-1">✓</span>}
-                    {SAMPLE_STATUS_LABELS[s]}
+                    {step.label}
                     {isCurrent && <span className="ml-1 text-[9px] px-1.5 py-0.5 rounded-full bg-[#1E3A8A] text-white">현재</span>}
+                    {/* 합쳐진 옛 단계의 기록을 그대로 보여 준다 — 지워지지 않았다는 증거(§4) */}
+                    {s === "준비중" && mergedLogs.length > 0 && (
+                      <div className="text-[9px] text-slate-400 mt-0.5 leading-tight">
+                        이전 기록 {mergedLogs.map((m) => `${m.label} ${m.date || "-"}${m.worker ? `(${m.worker})` : ""}`).join(" · ")}
+                      </div>
+                    )}
                   </td>
                   <td className="px-2 py-1.5">
                     <input type="date" value={getDate(dateField)} onChange={(e) => setPendingDates((prev) => ({ ...prev, [dateField]: e.target.value }))} className="w-full px-1.5 py-1 rounded border border-slate-200 outline-none focus:border-[#1E3A8A]" />
@@ -13586,7 +13632,7 @@ function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecr
                   <td className="px-2 py-1.5">
                     {isDone ? (
                       <span className="inline-flex items-center gap-1 w-full px-1.5 py-1 rounded border border-slate-100 bg-slate-50 text-slate-600" title="확인 완료 — 이후 변경 불가">
-                        🔒 {sample[confirmerField]}
+                        🔒 {sample[confirmerField] || (mergedLogs.filter((m) => m.worker).slice(-1)[0] || {}).worker || ""}
                       </span>
                     ) : (
                       <select value={getConfirmer(confirmerField)} onChange={(e) => setPendingConfirmers((prev) => ({ ...prev, [confirmerField]: e.target.value }))} className="w-full px-1.5 py-1 rounded border border-slate-200 outline-none focus:border-[#1E3A8A]">
@@ -13596,7 +13642,7 @@ function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecr
                     )}
                   </td>
                   <td className="px-2 py-1.5 text-center whitespace-nowrap">
-                    {sample.status === s && <span className="text-[10px] px-2 py-1 rounded-full bg-emerald-100 text-emerald-700 font-bold mr-1">현재</span>}
+                    {isCurrent && <span className="text-[10px] px-2 py-1 rounded-full bg-emerald-100 text-emerald-700 font-bold mr-1">현재</span>}
                     <button onClick={() => confirmStep(s)} className="text-[10px] px-2 py-1 rounded-lg bg-[#1E3A8A] text-white font-medium hover:opacity-90 whitespace-nowrap">확인</button>
                   </td>
                 </tr>
@@ -14323,37 +14369,44 @@ function DropDiagnosis({ result, onPaste }) {
   );
 }
 
-function WaybillModal({ sample, currentUserName, onClose, onUpdate }) {
-  const cur = getWaybill(sample);
-  const [date, setDate] = useState(cur.date || "");
-  const [no, setNo] = useState(cur.no || "");
-  const [image, setImage] = useState(cur.image || "");
-  const [imgErr, setImgErr] = useState("");
-  const [uploading, setUploading] = useState(false);
-  const [busy, setBusy] = useState(false);
+/* ===================== 📷 사진 한 장을 받는 공통 장치 =====================
+   송장등록과 샘플사진이 **같은 코드**를 쓴다(목록 개편 지시서 §5 "기존 이미지 업로드 기능을 최대한 재사용").
+   파일 선택 · 끌어다 놓기 · Ctrl+V 세 길, 메신저 가상 파일 처리, 실패 진단까지 전부 여기 한 곳에 있다.
+   두 곳에 따로 두면 한쪽만 고쳐져 어긋난다 — 실제로 그렇게 어긋났던 적이 있어서 합쳐 둔다. */
+const PICKER_MAX_FILE = 20 * 1024 * 1024;   // 원본 20MB까지 받아서 압축한다(휴대폰 사진이 보통 3~8MB)
+function useImagePicker(opts) {
+  const o = opts || {};
+  const maxBytes = o.maxBytes || 600 * 1024;
+  const maxDim = o.maxDim || 1600;
   const fileRef = useRef(null);
+  const [uploading, setUploading] = useState(false);
+  const [imgErr, setImgErr] = useState("");
+  const [dragOver, setDragOver] = useState(false);
+  const [dropDiag, setDropDiag] = useState(null);
+  const [multiNote, setMultiNote] = useState("");
+  /* ⚠️ 붙여넣기 리스너는 한 번만 달고 끝까지 유지한다. 그래서 최신 콜백을 ref로 들고 간다
+        (의존성에 넣고 매번 다시 달면 입력 중에 리스너가 붙었다 떨어졌다 한다). */
+  const onImageRef = useRef(o.onImage);
+  onImageRef.current = o.onImage;
 
-  /* 📥 사진 한 장을 받아 처리하는 **공통 함수** — 파일 선택 · 드래그앤드롭 · Ctrl+V가 모두 이걸 쓴다(§2).
-     세 길에서 각각 압축·검사를 따로 구현하면 한쪽만 고쳐져 어긋난다. */
-  const WAYBILL_MAX_FILE = 20 * 1024 * 1024;   // 원본 20MB까지 받아서 압축한다(휴대폰 사진이 보통 3~8MB)
   const acceptImageFile = async (file) => {
-    if (!file) return;
-    if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type || "")) {
-      setImgErr("JPG · PNG · WEBP 파일만 올릴 수 있습니다."); return;
+    if (!file) return false;
+    if (!/^image\//i.test(file.type || "") && !DROP_IMAGE_EXT.test(String(file.name || ""))) {
+      setImgErr("JPG · PNG · WEBP 파일만 올릴 수 있습니다."); return false;
     }
-    if (file.size > WAYBILL_MAX_FILE) {
-      setImgErr(`파일이 너무 큽니다(${Math.round(file.size / 1024 / 1024)}MB). 20MB 이하로 올려 주세요.`); return;
+    if (file.size > PICKER_MAX_FILE) {
+      setImgErr(`파일이 너무 큽니다(${Math.round(file.size / 1024 / 1024)}MB). 20MB 이하로 올려 주세요.`); return false;
     }
     setImgErr(""); setUploading(true);
     try {
-      /* 1600px·600KB — 송장번호와 바코드가 읽혀야 하므로 제품사진(640px)보다 크게 남긴다(§5·§7) */
-      const out = await compressImageFile(file, 600 * 1024, 1600);
+      const out = await compressImageFile(file, maxBytes, maxDim);
       if (!out || out.length < 100) throw new Error("빈 이미지");
-      setImage(out);
+      if (onImageRef.current) onImageRef.current(out);
+      return true;
     } catch (err) {
-      console.error("송장 이미지 처리 실패:", err);
-      setImage("");                               // ⚠️ 실패를 성공처럼 남기지 않는다
-      setImgErr("이미지를 처리하지 못했습니다. 다른 파일로 다시 시도해 주세요.");
+      console.error("이미지 처리 실패:", err);
+      setImgErr("이미지를 처리하지 못했습니다. 다른 파일로 다시 시도해 주세요.");  // ⚠️ 실패를 성공처럼 남기지 않는다
+      return false;
     } finally { setUploading(false); }
   };
 
@@ -14363,13 +14416,11 @@ function WaybillModal({ sample, currentUserName, onClose, onUpdate }) {
     if (e.target) e.target.value = "";          // 같은 파일을 다시 골라도 onChange가 울리게
     acceptImageFile(file);
   };
+  const openPicker = () => { if (fileRef.current) fileRef.current.click(); };
 
-  /* ② 드래그 앤 드롭 (§3)
+  /* ② 끌어다 놓기
      ⚠️ dragover에서 preventDefault를 하지 않으면 브라우저가 "놓기"를 허용하지 않고,
-        drop에서 막지 않으면 **브라우저가 그 이미지 파일을 새 창처럼 열어 화면을 벗어난다**. */
-  const [dragOver, setDragOver] = useState(false);
-  const [dropDiag, setDropDiag] = useState(null);   // 끌어다 놓기가 실패했을 때 "무엇이 왔는지" 그대로 보관
-  const [multiNote, setMultiNote] = useState("");
+        drop에서 막지 않으면 **브라우저가 그 이미지 파일을 열어 화면을 벗어난다**. */
   const onDragOver = (e) => { e.preventDefault(); e.stopPropagation(); if (!dragOver) setDragOver(true); };
   const onDragLeave = (e) => { e.preventDefault(); e.stopPropagation(); setDragOver(false); };
   const onDrop = async (e) => {
@@ -14383,18 +14434,18 @@ function WaybillModal({ sample, currentUserName, onClose, onUpdate }) {
     catch (err) { console.error("드롭 처리 실패:", err); }
     finally { setUploading(false); }
     if (!r || !r.file) {
-      /* ⚠️ "안 됩니다"로 끝내지 않는다 — 무엇이 왔는지 화면에 남겨야 원인을 알 수 있다(§5) */
+      /* ⚠️ "안 됩니다"로 끝내지 않는다 — 무엇이 왔는지 화면에 남겨야 원인을 알 수 있다 */
       setDropDiag(r || { diag: { types: [] }, tried: [] });
       setImgErr("");
       return;
     }
-    if (r.count > 1) setMultiNote(`사진 ${r.count}장 중 **첫 번째 한 장**만 등록했습니다. 나머지는 한 장씩 올려 주세요.`);
+    if (r.count > 1) setMultiNote(String(r.count));
     acceptImageFile(r.file);
   };
 
-  /* ③ Ctrl+V 붙여넣기 (§4)
+  /* ③ Ctrl+V 붙여넣기
      ⚠️ 이미지가 들어 있을 때만 가로챈다. 클립보드에 글자만 있으면 손대지 않아
-        송장번호 칸의 일반 붙여넣기가 그대로 동작한다.
+        옆 입력칸의 일반 붙여넣기가 그대로 동작한다.
      ⚠️ 팝업이 닫히면 리스너를 반드시 걷는다 — 안 그러면 다른 화면에서도 붙여넣기가 가로채진다. */
   useEffect(() => {
     const onPaste = (e) => {
@@ -14411,6 +14462,212 @@ function WaybillModal({ sample, currentUserName, onClose, onUpdate }) {
     return () => document.removeEventListener("paste", onPaste);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  return { fileRef, uploading, imgErr, setImgErr, dragOver, dropDiag, setDropDiag, multiNote, setMultiNote,
+    pickFile, openPicker, acceptImageFile,
+    dropProps: { onDragEnter: onDragOver, onDragOver: onDragOver, onDragLeave: onDragLeave, onDrop: onDrop } };
+}
+
+/* 📎 사진 칸의 공통 껍데기 — 안내문·오류·여러장 알림·진단 패널·숨은 file input을 한 벌로 묶는다 */
+function ImagePickerFrame({ picker, children, hint }) {
+  return (
+    <div data-image-drop="1" {...picker.dropProps}
+      className={"rounded-lg transition-colors " + (picker.dragOver
+        ? "border-2 border-dashed border-[#1E3A8A] bg-[#1E3A8A]/5 p-2"
+        : "border-2 border-dashed border-transparent p-2")}>
+      {children}
+      <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
+        {hint || "눌러서 고르거나"} · 사진을 <b>이 칸으로 끌어다 놓거나</b> · 복사한 사진을 <b>Ctrl+V</b>로 붙여넣을 수 있습니다
+        <span className="text-slate-300"> (위챗 · 카카오톡 · 캡처 프로그램의 복사 모두 가능)</span>
+      </p>
+      {picker.uploading && <p className="text-[11px] text-[#1E3A8A] font-semibold mt-1">사진을 처리하는 중입니다… 저장은 끝난 뒤에 눌러 주세요.</p>}
+      <input ref={picker.fileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={picker.pickFile} />
+      {picker.imgErr && <p className="text-[11px] text-rose-600 font-semibold mt-1">⚠️ {picker.imgErr}</p>}
+      {picker.multiNote && <p className="text-[11px] text-amber-700 font-semibold mt-1">ℹ️ 사진 {picker.multiNote}장 중 첫 번째 한 장만 등록했습니다.</p>}
+      {picker.dropDiag && <DropDiagnosis result={picker.dropDiag} onPaste={picker.openPicker} />}
+    </div>
+  );
+}
+
+/* ===================== 🚚 발송유형 (목록 개편 지시서 §6) =====================
+   고를 수 있는 값은 정확히 둘 — 항공특송 · 한국택배.
+
+   ⚠️ **저장값은 기존 그대로 "항공" / "일반"을 쓴다.** 새 글자를 저장하면 안 된다.
+      배송비 설정(shippingFees)·상세모달의 배송방식 select·샘플비 인보이스의 배송비 단가가
+      전부 이 두 키로 금액을 찾기 때문에, "항공특송"이라는 문자열을 넣으면 금액이 0원이 되고
+      select는 "미선택"으로 떨어진다(§6 "배송비 계산 로직을 임의로 수정하지 마세요").
+      즉 화면에 보이는 이름만 바꾸고, 돈이 걸린 값은 건드리지 않는다. */
+const SHIP_TYPE_OPTIONS = [
+  { key: "항공", label: "항공특송", cls: "bg-sky-100 text-sky-800" },
+  { key: "일반", label: "한국택배", cls: "bg-slate-100 text-slate-600" },
+];
+/* 과거에 쓰이던 다른 명칭들 — 저장값은 그대로 두고 화면에서만 새 이름으로 읽는다(§6) */
+const SHIP_TYPE_ALIAS = {
+  "항공": "항공", "항공특송": "항공", "특송": "항공", "EMS": "항공", "ems": "항공",
+  "일반": "일반", "한국택배": "일반", "국내택배": "일반", "택배": "일반", "일반배송": "일반",
+};
+function shipTypeOf(s) {
+  const raw = String((s && s.shippingMethod) || "").trim();
+  const key = SHIP_TYPE_ALIAS[raw] || "";
+  const hit = SHIP_TYPE_OPTIONS.find((x) => x.key === key);
+  if (hit) return { key: hit.key, label: hit.label, cls: hit.cls, raw: raw, unknown: false, empty: false };
+  if (!raw) return { key: "", label: "미지정", cls: "bg-slate-50 text-slate-400", raw: "", unknown: false, empty: true };
+  return { key: "", label: raw, cls: "bg-amber-50 text-amber-700", raw: raw, unknown: true, empty: false };
+}
+
+/* ===================== 📸 샘플사진 (목록 개편 지시서 §5) =====================
+   고객에게 보내기 **전에 찍은 실물 샘플 사진**을 보관한다.
+   ⚠️ 제품관리의 대표 제품사진과도, 송장 사진과도 **다른 칸**이다(§5·§7).
+      서로 베끼거나 대체하지 않는다 — 용도가 다르고, 분쟁이 났을 때 증거가 되는 사진이 다르다.
+
+   ⚠️ Firestore 문서 하나는 1MB를 넘을 수 없다. 이 시스템은 사진을 base64로 문서에 직접 넣으므로
+      송장사진(최대 ~800KB) + 샘플사진이 겹치면 **저장이 통째로 거부된다**.
+      그래서 ① 장당 용량을 260KB로 잡고 ② 최대 3장으로 묶고 ③ 저장 직전에 문서 크기를 재서 막는다. */
+const SAMPLE_PHOTO_MAX = 3;
+const SAMPLE_PHOTO_BYTES = 260 * 1024;   // 장당 — 용기의 글자·각인이 읽히는 선
+const SAMPLE_PHOTO_DIM = 1400;
+const SAMPLE_DOC_SAFE_BYTES = 900 * 1024; // 1MB 한도 중 안전여유
+function estimateDocBytes(obj) {
+  try { return new Blob([JSON.stringify(obj || {})]).size; }
+  catch (e) { return JSON.stringify(obj || {}).length; }
+}
+function sampleDocOverflow(sample, patch) {
+  const size = estimateDocBytes({ ...(sample || {}), ...(patch || {}) });
+  return size > SAMPLE_DOC_SAFE_BYTES ? { size: size, limit: SAMPLE_DOC_SAFE_BYTES } : null;
+}
+/* 저장된 모양이 세대마다 다를 수 있어 전부 받아 준다: 문자열 배열 / 객체 배열 / 단일 문자열 */
+function samplePhotoShots(s) {
+  const raw = (s && s.samplePhotos) || [];
+  const arr = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+  return arr.map((x) => (typeof x === "string" ? { src: x, at: "", by: "" } : {
+    src: (x && x.src) || "", at: (x && x.at) || "", by: (x && x.by) || "",
+  })).filter((x) => !!x.src);
+}
+
+/* 목록의 샘플사진 칸 — 작은 썸네일, 없으면 "+ 사진등록" */
+function SamplePhotoCell({ sample, onEdit }) {
+  const shots = samplePhotoShots(sample);
+  if (!shots.length) {
+    return (
+      <button onClick={(e) => { e.stopPropagation(); onEdit(sample); }}
+        className="w-full text-[10px] text-slate-400 hover:text-[#1E3A8A] hover:underline py-2"
+        title="발송 전 촬영한 실물 샘플 사진을 등록합니다">+ 사진등록</button>
+    );
+  }
+  return (
+    <button onClick={(e) => { e.stopPropagation(); onEdit(sample); }}
+      className="w-full flex items-center justify-center gap-1" title={`샘플사진 ${shots.length}장 — 누르면 크게 보거나 바꿀 수 있습니다`}>
+      <img src={shots[0].src} alt="샘플사진" className="w-10 h-10 object-cover rounded border border-slate-200" />
+      {shots.length > 1 && <span className="text-[10px] font-bold text-slate-500">+{shots.length - 1}</span>}
+    </button>
+  );
+}
+
+function SamplePhotoModal({ sample, currentUserName, onClose, onUpdate }) {
+  const [shots, setShots] = useState(() => samplePhotoShots(sample));
+  const [busy, setBusy] = useState(false);
+  const [replaceIdx, setReplaceIdx] = useState(-1);   // -1이면 새로 추가
+  const addImage = (dataUrl) => {
+    setShots((prev) => {
+      const next = prev.slice();
+      const rec = { src: dataUrl, at: nowDateTimeStr(), by: currentUserName || "" };
+      if (replaceIdx >= 0 && replaceIdx < next.length) next[replaceIdx] = rec;
+      else if (next.length < SAMPLE_PHOTO_MAX) next.push(rec);
+      return next;
+    });
+    setReplaceIdx(-1);
+  };
+  const picker = useImagePicker({ onImage: addImage, maxBytes: SAMPLE_PHOTO_BYTES, maxDim: SAMPLE_PHOTO_DIM });
+  const full = shots.length >= SAMPLE_PHOTO_MAX && replaceIdx < 0;
+
+  const save = async () => {
+    if (picker.uploading) { window.alert("사진을 처리하는 중입니다. 잠시 뒤에 저장해 주세요."); return; }
+    if (picker.imgErr) { window.alert("사진에 문제가 있습니다.\n\n" + picker.imgErr); return; }
+    const patch = {
+      samplePhotos: shots.map((x) => ({ src: x.src, at: x.at || "", by: x.by || "" })),
+      samplePhotoUpdatedAt: nowDateTimeStr(),
+      samplePhotoUpdatedBy: currentUserName || "",
+    };
+    /* ⚠️ 보내기 전에 문서 크기를 잰다 — 넘치면 Firestore가 통째로 거부해서 "저장했는데 사라지는" 일이 생긴다 */
+    const over = sampleDocOverflow(sample, patch);
+    if (over) {
+      window.alert(`사진을 더 담을 수 없습니다.\n\n이 건의 저장 용량이 한도(${Math.round(over.limit / 1024)}KB)를 넘습니다(현재 약 ${Math.round(over.size / 1024)}KB).\n사진을 한 장 지운 뒤 다시 저장해 주세요.`);
+      return;
+    }
+    setBusy(true);
+    try {
+      const ok = await onUpdate(sample, patch);
+      if (ok === false) { window.alert("샘플사진을 저장하지 못했습니다.\n통신 상태를 확인한 뒤 다시 시도해 주세요."); return; }
+      onClose();
+    } finally { setBusy(false); }
+  };
+
+  const shotName = (i) => `샘플사진_${sample.clientName || ""}_${i + 1}`;
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[60] p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl w-full max-w-md overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-slate-200">
+          <h3 className="text-sm font-bold text-slate-800">📸 샘플사진</h3>
+          <p className="text-[11px] text-slate-500 mt-0.5">{sample.clientName || "-"} · {sample.productName || "-"}</p>
+        </div>
+        <div className="p-5 space-y-3">
+          <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 leading-relaxed">
+            고객에게 <b>보내기 전에 찍은 실물 사진</b>입니다. 제품관리의 대표 사진이나 송장 사진과는 따로 보관됩니다.
+            최대 {SAMPLE_PHOTO_MAX}장까지 올릴 수 있습니다.
+          </p>
+          {shots.length > 0 && (
+            <div className="grid grid-cols-3 gap-2">
+              {shots.map((x, i) => (
+                <div key={i} className="border border-slate-200 rounded-lg p-1.5">
+                  <ZoomableImage src={x.src} downloadName={shotName(i)} className="w-full h-20 object-cover rounded" />
+                  <div className="flex items-center justify-between gap-1 mt-1">
+                    <button onClick={() => { setReplaceIdx(i); picker.openPicker(); }}
+                      className="text-[10px] text-slate-500 hover:text-[#1E3A8A]" title="이 사진을 다른 사진으로 바꿉니다">교체</button>
+                    <button onClick={() => downloadImageSrc(x.src, shotName(i))}
+                      className="text-[10px] text-slate-500 hover:text-[#1E3A8A]">저장</button>
+                    <button onClick={() => setShots((prev) => prev.filter((_, j) => j !== i))}
+                      className="text-[10px] text-red-400 hover:text-red-600">삭제</button>
+                  </div>
+                  {x.at && <div className="text-[9px] text-slate-300 mt-0.5 truncate" title={`${x.at} ${x.by || ""}`}>{String(x.at).slice(0, 10)}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+          <ImagePickerFrame picker={picker} hint={replaceIdx >= 0 ? `${replaceIdx + 1}번 사진을 바꿉니다 — 눌러서 고르거나` : "눌러서 고르거나"}>
+            <button onClick={picker.openPicker} disabled={picker.uploading || full}
+              className={"w-full px-3 py-4 rounded-lg border-2 border-dashed text-xs disabled:opacity-60 " + (picker.dragOver
+                ? "border-[#1E3A8A] bg-[#1E3A8A]/5 text-[#1E3A8A] font-bold"
+                : "border-slate-200 text-slate-500 hover:bg-slate-50")}>
+              {picker.uploading ? "처리 중…"
+                : full ? `사진은 ${SAMPLE_PHOTO_MAX}장까지입니다 — 바꾸려면 위의 [교체]를 누르세요`
+                : (picker.dragOver ? "여기에 놓으세요" : "📷 샘플사진 올리기 (JPG · PNG · WEBP)")}
+            </button>
+          </ImagePickerFrame>
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            사진을 누르면 확대됩니다. 저장을 눌러야 기록됩니다.
+          </p>
+        </div>
+        <div className="px-5 py-3 border-t border-slate-200 flex justify-end gap-2">
+          <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm">취소</button>
+          <button onClick={save} disabled={busy || picker.uploading}
+            className="px-4 py-2 rounded-lg bg-[#1E3A8A] text-white text-sm font-bold disabled:opacity-50">
+            {busy ? "저장 중…" : "저장"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function WaybillModal({ sample, currentUserName, onClose, onUpdate }) {
+  const cur = getWaybill(sample);
+  const [date, setDate] = useState(cur.date || "");
+  const [no, setNo] = useState(cur.no || "");
+  const [image, setImage] = useState(cur.image || "");
+  const [busy, setBusy] = useState(false);
+  /* 1600px·600KB — 송장번호와 바코드가 읽혀야 하므로 제품사진(640px)보다 크게 남긴다 */
+  const picker = useImagePicker({ onImage: setImage, maxBytes: 600 * 1024, maxDim: 1600 });
+  const { uploading, imgErr } = picker;
 
   const save = async () => {
     if (uploading) { window.alert("이미지를 처리하는 중입니다. 잠시 뒤에 저장해 주세요."); return; }
@@ -14451,44 +14708,30 @@ function WaybillModal({ sample, currentUserName, onClose, onUpdate }) {
           <div>
             <label className="block text-[11px] text-slate-500 mb-1">송장 사진</label>
             {/* 📥 사진 등록 영역 전체가 "놓는 자리"다 — 사진이 이미 있어도 끌어다 놓으면 교체된다(§3). */}
-            <div data-waybill-drop="1"
-              onDragEnter={onDragOver} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
-              className={"rounded-lg transition-colors " + (dragOver
-                ? "border-2 border-dashed border-[#1E3A8A] bg-[#1E3A8A]/5 p-2"
-                : "border-2 border-dashed border-transparent p-2")}>
+            <ImagePickerFrame picker={picker}>
               {image ? (
                 <div className="flex items-start gap-2">
                   <ZoomableImage src={image} downloadName={`송장_${no || sample.clientName || "사진"}`}
                     className="w-24 h-24 object-cover rounded-lg border border-slate-200" />
                   <div className="flex flex-col gap-1">
-                    <button onClick={() => fileRef.current && fileRef.current.click()}
+                    <button onClick={picker.openPicker}
                       className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs">사진 교체</button>
                     <button onClick={() => downloadImageSrc(image, `송장_${no || sample.clientName || "사진"}`)}
                       className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs">원본 저장</button>
-                    <button onClick={() => { setImage(""); setImgErr(""); }}
+                    <button onClick={() => { setImage(""); picker.setImgErr(""); }}
                       className="px-2.5 py-1.5 rounded-lg border border-red-100 text-red-500 text-xs">사진 삭제</button>
                     <span className="text-[10px] text-slate-400">사진을 누르면 확대됩니다</span>
                   </div>
                 </div>
               ) : (
-                <button onClick={() => fileRef.current && fileRef.current.click()} disabled={uploading}
-                  className={"w-full px-3 py-4 rounded-lg border-2 border-dashed text-xs disabled:opacity-60 " + (dragOver
+                <button onClick={picker.openPicker} disabled={uploading}
+                  className={"w-full px-3 py-4 rounded-lg border-2 border-dashed text-xs disabled:opacity-60 " + (picker.dragOver
                     ? "border-[#1E3A8A] bg-[#1E3A8A]/5 text-[#1E3A8A] font-bold"
                     : "border-slate-200 text-slate-500 hover:bg-slate-50")}>
-                  {uploading ? "처리 중…" : (dragOver ? "여기에 놓으세요" : "📷 송장 사진 올리기 (JPG · PNG · WEBP)")}
+                  {uploading ? "처리 중…" : (picker.dragOver ? "여기에 놓으세요" : "📷 송장 사진 올리기 (JPG · PNG · WEBP)")}
                 </button>
               )}
-              {/* 세 가지 방법을 한 줄로 안내 — 끌어다 놓기와 Ctrl+V는 눌러볼 데가 없어 알려주지 않으면 아무도 모른다(§2) */}
-              <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
-                눌러서 고르거나 · 사진을 <b>이 칸으로 끌어다 놓거나</b> · 복사한 사진을 <b>Ctrl+V</b>로 붙여넣을 수 있습니다
-                <span className="text-slate-300"> (위챗 · 카카오톡 · 캡처 프로그램의 복사 모두 가능)</span>
-              </p>
-              {uploading && <p className="text-[11px] text-[#1E3A8A] font-semibold mt-1">사진을 처리하는 중입니다… 저장은 끝난 뒤에 눌러 주세요.</p>}
-              <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={pickFile} />
-              {imgErr && <p className="text-[11px] text-rose-600 font-semibold mt-1">⚠️ {imgErr}</p>}
-              {multiNote && <p className="text-[11px] text-amber-700 font-semibold mt-1">ℹ️ 사진이 여러 장이어서 첫 번째 한 장만 등록했습니다.</p>}
-              {dropDiag && <DropDiagnosis result={dropDiag} onPaste={() => fileRef.current && fileRef.current.click()} />}
-            </div>
+            </ImagePickerFrame>
           </div>
           <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 leading-relaxed">
             송장등록은 <b>물건의 실제 출고</b> 기록입니다. 인보이스의 고객 발송·승인 상태나
@@ -14703,6 +14946,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
   const [settleSample, setSettleSample] = useState(null);     // 🟢 정산완료 처리 모달
   const [shipSample, setShipSample] = useState(null);         // 🚚 발송 기록 모달(CT 전용)
   const [waybillSample, setWaybillSample] = useState(null);   // 📦 송장등록 모달(일반·CT 공통)
+  const [photoSample, setPhotoSample] = useState(null);       // 📸 샘플사진 모달(1차 일반샘플 전용)
   const [payEditSample, setPayEditSample] = useState(null);   // 💰 입금 기록 모달
   const [mfgEditSample, setMfgEditSample] = useState(null);   // 🏭 제작관리 연결 모달
   const [invoiceSampleId, setInvoiceSampleId] = useState(null); // 객체가 아니라 id만 보관 — samples가 갱신될 때마다 최신 데이터를 다시 찾아 배지 등이 즉시 반영됨
@@ -14754,7 +14998,8 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
       }
       return true;
     }
-    if (filter !== "전체" && s.status !== filter) return false;
+    /* ⚠️ 저장값이 아니라 **화면에 보이는 단계**로 거른다 — 옛 주문발주·입고완료도 준비중으로 잡히게(§4) */
+    if (filter !== "전체" && sampleStageInfo(s).key !== filter) return false;
     if (billFilter !== "청구상태 전체" && getSampleBillingState(s, docVersions).key !== billFilter) return false;
     if (apprFilter !== "승인상태 전체" && getSampleApprovalState(s, docVersions).key !== apprFilter) return false;
     if (payFilter !== "입금상태 전체" && getSamplePaymentState(s).key !== payFilter) return false;
@@ -15270,18 +15515,23 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
           <table className="w-full divide-y divide-slate-200 text-xs" style={{ tableLayout: "fixed", width: "100%" }}>
             {/* ⚠️ 예전 10열 시절의 픽셀 고정폭 colgroup이 그대로 남아 있어서, th에 퍼센트를 줘도
                 그 값이 이겨 제품정보 칸이 좁아지고 오른쪽에 빈 공간이 생겼다. 비율 기준으로 다시 만든다. */}
-            {/* 📦 송장등록 열이 진행단계와 관리 사이에 들어간다(§2).
-                지시서 권장 비율 9/29/10/8/8/13/14/9 — 제품정보 29%를 지키기 위해
-                요청일(11→9)·청구금액(11→10)·진행단계(14→13)에서 덜어냈다. */}
+            {/* 📋 1차 일반샘플 10열 (목록 개편 지시서 §2·§3).
+                진행단계를 13%→9%로 줄여(4단계가 되어 글자가 짧아졌다) 샘플사진·발송유형 자리를 만들었다.
+                지시서 권장값에서 두 군데만 조정했다:
+                  · 관리 4%→7% … 아이콘 5개(👁️✏️📋🧪🗑️)가 4%에서는 칸 밖으로 잘려 나간다(§3 "관리 아이콘이 겹치지 않도록")
+                  · 제품정보 28%→27%, 청구금액 9%→8%, 샘플사진 9%→8% … 위 3%를 만들어 내기 위해
+                1440px·1024px에서 실제로 재서 겹침 0 · 가로 스크롤 없음을 확인했다. */}
             <colgroup>
-              <col style={{ width: "9%" }} />{/* 요청일 */}
-              <col style={{ width: "29%" }} />{/* 제품정보 — 사진·고객사·제품명·수량·제작관리 */}
-              <col style={{ width: "10%" }} />{/* 청구금액 */}
+              <col style={{ width: "8%" }} />{/* 요청일 */}
+              <col style={{ width: "27%" }} />{/* 제품정보 — 사진·고객사·제품명·수량·제작관리 */}
+              <col style={{ width: "8%" }} />{/* 청구금액 */}
               <col style={{ width: "8%" }} />{/* 고객승인 */}
               <col style={{ width: "8%" }} />{/* 입금상태 */}
-              <col style={{ width: "13%" }} />{/* 진행단계 */}
-              <col style={{ width: "14%" }} />{/* 송장등록 */}
-              <col style={{ width: "9%" }} />{/* 관리 */}
+              <col style={{ width: "9%" }} />{/* 진행단계 — 4단계가 되어 좁혀도 된다(§3·§4) */}
+              <col style={{ width: "8%" }} />{/* 샘플사진 */}
+              <col style={{ width: "9%" }} />{/* 발송유형 */}
+              <col style={{ width: "8%" }} />{/* 송장등록 */}
+              <col style={{ width: "7%" }} />{/* 관리 — 아이콘 5개가 1440px에서 한 줄에 들어가는 최소값 */}
             </colgroup>
             <thead><tr className="bg-slate-50 text-xs font-semibold" style={{ color: "#1E293B" }}>
               <th className="text-center px-2 py-3 font-medium">요청일</th>
@@ -15290,6 +15540,8 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
               <th className="text-center px-2 py-3 font-medium">고객승인</th>
               <th className="text-center px-2 py-3 font-medium">입금상태</th>
               <th className="text-center px-2 py-3 font-medium">진행단계</th>
+              <th className="text-center px-2 py-3 font-medium">샘플사진</th>
+              <th className="text-center px-2 py-3 font-medium">발송유형</th>
               <th className="text-center px-2 py-3 font-medium">송장등록</th>
               <th className="text-center px-2 py-3 font-medium">관리</th>
             </tr></thead>
@@ -15379,20 +15631,43 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                     {s.orderConverted && <div className="mt-0.5 text-[10px] font-bold text-purple-700" title={`본품계약 전환 완료 (${s.orderConvertedBy || ""}, ${s.orderConvertedAt || ""})`}>📜 계약전환</div>}
                   </td>
 
+                  {/* 📸 샘플사진 — 발송 전 찍은 실물 사진. 송장 사진과 별개 칸이다(§5·§7). */}
+                  <td className="px-1 py-2.5 align-middle text-center" onClick={(e) => e.stopPropagation()}>
+                    <SamplePhotoCell sample={s} onEdit={(r) => setPhotoSample(r)} />
+                  </td>
+
+                  {/* 🚚 발송유형 — 항공특송 · 한국택배 둘뿐(§6).
+                      ⚠️ 저장값은 기존 "항공"/"일반" 그대로다. 여기서 고른다고 발송완료가 되지 않는다(§6). */}
+                  <td className="px-1 py-2.5 align-middle text-center" onClick={(e) => e.stopPropagation()}>
+                    <select value={shipTypeOf(s).key} onChange={(e) => onUpdate(s, { shippingMethod: e.target.value })}
+                      title={shipTypeOf(s).unknown
+                        ? `기존 저장값: ${shipTypeOf(s).raw} — 새 항목으로 다시 골라 주세요`
+                        : "항공특송 · 한국택배 중에서 고릅니다. 고른다고 발송완료가 되지는 않습니다"}
+                      className={"w-full text-[11px] font-bold rounded-full px-1.5 py-1 border-0 outline-none cursor-pointer text-center " + shipTypeOf(s).cls}>
+                      <option value="">미지정</option>
+                      {shipTypeOf(s).unknown && <option value={shipTypeOf(s).raw}>{shipTypeOf(s).raw} (확인필요)</option>}
+                      {SHIP_TYPE_OPTIONS.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+                    </select>
+                  </td>
+
                   {/* 📦 송장등록 — 출고일자 / 송장번호·사진 2단(§3).
-                      ⚠️ 출고일자를 적어도 진행단계는 바뀌지 않는다 — 출고와 인보이스 발송은 다른 업무다(§8). */}
+                      ⚠️ 출고일자를 적어도 진행단계는 바뀌지 않는다 — 출고와 인보이스 발송은 다른 업무다(§8·§7). */}
                   <td className="px-1 py-2.5 align-middle">
                     <WaybillCell sample={s} onEdit={(r) => setWaybillSample(r)} />
                   </td>
 
-                  <td className="px-2 py-2.5 align-middle text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                    <button onClick={() => { setInvoiceViewMode("view"); setInvoiceSampleId(s.id); }} title="상세보기 / 문서·PDF" className="text-slate-400 hover:text-[#1E3A8A] mr-0.5">👁️</button>
-                    <button onClick={() => { setInvoiceViewMode("edit"); setInvoiceSampleId(s.id); }} title="수정 · 승인링크 발송" className="text-slate-400 hover:text-[#1E3A8A] mr-0.5">✏️</button>
-                    <button onClick={() => setDetailSample(s)} title="진행상황 · 발송이력" className="text-slate-400 hover:text-[#1E3A8A] mr-0.5">📋</button>
-                    {!isCt && (
-                      <button onClick={(e) => openCtConversion(e, s)} title="2차 CT맞춤제작 샘플로 전환 등록" className="text-slate-400 hover:text-purple-600 mr-0.5">🧪</button>
-                    )}
-                    {isAdmin && <button onClick={(e) => handleDeleteRow(e, s)} title="삭제" className="text-red-400 hover:text-red-600">🗑️</button>}
+                  {/* 관리 — 열이 좁아졌으므로 아이콘이 **줄바꿈**된다(§3 "아이콘이 겹치지 않도록").
+                      한 줄로 묶어두면 좁은 화면에서 칸 밖으로 삐져나가 잘려 보였다. */}
+                  <td className="px-1 py-2.5 align-middle text-center" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex flex-wrap items-center justify-center gap-x-0.5 gap-y-0.5 leading-none">
+                      <button onClick={() => { setInvoiceViewMode("view"); setInvoiceSampleId(s.id); }} title="상세보기 / 문서·PDF" className="text-slate-400 hover:text-[#1E3A8A]">👁️</button>
+                      <button onClick={() => { setInvoiceViewMode("edit"); setInvoiceSampleId(s.id); }} title="수정 · 승인링크 발송" className="text-slate-400 hover:text-[#1E3A8A]">✏️</button>
+                      <button onClick={() => setDetailSample(s)} title="진행상황 · 발송이력" className="text-slate-400 hover:text-[#1E3A8A]">📋</button>
+                      {!isCt && (
+                        <button onClick={(e) => openCtConversion(e, s)} title="2차 CT맞춤제작 샘플로 전환 등록" className="text-slate-400 hover:text-purple-600">🧪</button>
+                      )}
+                      {isAdmin && <button onClick={(e) => handleDeleteRow(e, s)} title="삭제" className="text-red-400 hover:text-red-600">🗑️</button>}
+                    </div>
                   </td>
                 </tr>
                 );
@@ -15423,6 +15698,8 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
       {payEditSample && <SamplePaymentModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === payEditSample.id) || payEditSample} onClose={() => setPayEditSample(null)} onUpdate={onUpdate} />}
       {/* 📦 송장등록 — 1차 일반샘플과 2차 CT샘플이 같은 모달을 쓴다. 저장은 그 문서 고유 ID에만 들어간다(§9). */}
       {waybillSample && <WaybillModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === waybillSample.id) || waybillSample} onClose={() => setWaybillSample(null)} onUpdate={onUpdate} />}
+      {/* 📸 샘플사진 — 1차 일반샘플 목록에서만 연다(§1 CT는 변경하지 않는다) */}
+      {photoSample && <SamplePhotoModal sample={(samples || []).find((x) => x.id === photoSample.id) || photoSample} currentUserName={currentUserName} onClose={() => setPhotoSample(null)} onUpdate={onUpdate} />}
       {shipSample && <CtShipModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === shipSample.id) || shipSample} onClose={() => setShipSample(null)} onUpdate={onUpdate} />}
       {settleSample && <CtSettleModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === settleSample.id) || settleSample} onClose={() => setSettleSample(null)} onUpdate={onUpdate} />}
       {/* 🏭 제작관리 연결 — 본품 목록과 **같은 모달**을 쓴다(§3 중복 구현 금지).
