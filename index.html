@@ -4579,6 +4579,55 @@ const CT_PAY_ALL_CHIP = {
 };
 const CT_PAY_STAGE_MAP = Object.fromEntries(CT_PAY_STAGES.map((s) => [s.key, s]));
 
+/* ===================== 📊 1차 일반샘플 진행현황 (대시보드 지시서 §4·§5·§7) =====================
+   2차 CT샘플의 "대금관리 3단계" 대시보드와 **같은 마크업·같은 클래스 규칙**을 쓰되,
+   일반샘플은 돈이 아니라 **발송 진행**이 중심이므로 카드에 담는 내용이 다르다(§1).
+
+   ⚠️ 색은 선택 여부와 무관하게 고정이다. 선택은 테두리(ring)로만 표시한다 —
+      예전에 선택될 때만 글자색을 바꿨다가, 선택 안 된 카드의 글자가 배경에 묻힌 적이 있다.
+   ⚠️ 집계는 **검색어·다른 필터와 무관하게** 그 유형 전체로 한다(§7, CT와 같은 방식).
+      검색 중에도 각 단계의 실제 잔량이 그대로 보여야 하기 때문이다. */
+const GEN_STAGE_ALL_CHIP = {
+  key: "전체", label: "전체", cardLabel: "총 건수 / 청구금액", emoji: "📑",
+  chip: "bg-slate-50 text-slate-700 border-slate-200",
+  valueCls: "text-slate-800", labelCls: "text-slate-600", subCls: "text-slate-500",
+  desc: "1차 일반샘플 전체", hint: "전체 일반샘플 청구금액",
+};
+const GEN_STAGE_CARDS = [
+  { key: "요청", label: "고객요청", emoji: "🟥", chip: "bg-rose-50 text-rose-900 border-rose-200",
+    valueCls: "text-rose-900", labelCls: "text-rose-800", subCls: "text-rose-700", hint: "샘플 요청 접수", desc: "고객의 일반샘플 요청 접수" },
+  { key: "준비중", label: "준비중", emoji: "🟨", chip: "bg-amber-50 text-amber-900 border-amber-200",
+    valueCls: "text-amber-900", labelCls: "text-amber-800", subCls: "text-amber-700", hint: "샘플 확보 및 발송 준비", desc: "샘플 확보·발주·입고·검수·포장 (옛 주문발주·입고완료 포함)" },
+  { key: "발송", label: "발송완료", emoji: "🟩", chip: "bg-emerald-50 text-emerald-900 border-emerald-200",
+    valueCls: "text-emerald-900", labelCls: "text-emerald-800", subCls: "text-emerald-700", hint: "샘플 출고 및 배송 중", desc: "샘플이 실제 출고된 상태" },
+  { key: "수령", label: "고객수령", emoji: "🟪", chip: "bg-violet-50 text-violet-900 border-violet-200",
+    valueCls: "text-violet-900", labelCls: "text-violet-800", subCls: "text-violet-700", hint: "고객 수령 완료", desc: "고객이 샘플을 수령한 상태" },
+];
+const GEN_STAGE_CARD_MAP = Object.fromEntries(GEN_STAGE_CARDS.map((x) => [x.key, x]));
+/* 단계별 건수·금액·비율. ⚠️ 단계 판정은 sampleStageInfo 하나만 쓴다 —
+   그래야 옛 주문발주·입고완료가 목록에서도 집계에서도 똑같이 "준비중"으로 잡힌다(§8). */
+function computeGenStageStats(list) {
+  const rows = (list || []).filter(Boolean);
+  const out = { 전체: { count: rows.length, amount: 0, pct: 100 } };
+  GEN_STAGE_CARDS.forEach((c) => { out[c.key] = { count: 0, amount: 0, pct: 0 }; });
+  let other = 0;
+  rows.forEach((s) => {
+    const amt = Number(s.invoiceAmount || 0);
+    out["전체"].amount += amt;
+    const key = sampleStageInfo(s).key;
+    if (out[key]) { out[key].count += 1; out[key].amount += amt; }
+    else other += 1;                       // 옛 "종료" 등 4단계 밖의 값 — 전체에는 들어가되 카드에는 없다
+  });
+  const total = rows.length;
+  GEN_STAGE_CARDS.forEach((c) => {
+    /* ⚠️ 0건일 때 0으로 나누면 NaN이 찍힌다 — 0%로 고정한다(§7) */
+    out[c.key].pct = total > 0 ? Math.round((out[c.key].count / total) * 1000) / 10 : 0;
+  });
+  out.other = other;
+  return out;
+}
+function genPctText(n) { return (Math.round(n * 10) / 10).toFixed(1) + "%"; }
+
 /* 이 건이 "정확히 머물러 있는" 단계 하나를 돌려준다 — 한 건이 두 단계에 겹쳐 집계되지 않는다(§7). */
 function getCtPayStage(s) {
   if (!s) return "billed";
@@ -14941,6 +14990,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
      ⚠️ 1차 일반샘플 화면은 이 값들을 쓰지 않는다. 일반샘플의 기존 필터·진행단계는 그대로다. */
   const [ctStageTab, setCtStageTab] = useState("all");        // all | billed | paid | settled
   const [ctSearch, setCtSearch] = useState("");               // 고객사명·제품명·관리번호
+  const [genSearch, setGenSearch] = useState("");             // 1차 일반샘플 검색(대시보드 지시서 §10)
   const [ctGroupByClient, setCtGroupByClient] = useState(false);
   const [ctOpenClient, setCtOpenClient] = useState(null);
   const [settleSample, setSettleSample] = useState(null);     // 🟢 정산완료 처리 모달
@@ -14980,6 +15030,8 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
     () => (samples || []).filter((s) => s && getSampleType(s) === typeFilter),
     [samples, typeFilter]);
   const ctStats = useMemo(() => computeCtPayStats(typeScoped), [typeScoped]);
+  /* 1차 일반샘플 진행현황 — CT와 **같은 기준**으로 typeScoped(검색·필터 이전 전체)에서 집계한다(§7) */
+  const genStats = useMemo(() => computeGenStageStats(typeScoped), [typeScoped]);
 
   /* 네 가지 상태축을 각각 따로 거른다 — 진행단계 하나로는 "청구했는데 입금이 안 된 건"을 뽑을 수 없었다.
      ⚠️ CT 탭에서는 이 드롭다운 필터들을 화면에서 없앴으므로(§4) 적용하지 않는다.
@@ -14998,8 +15050,17 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
       }
       return true;
     }
-    /* ⚠️ 저장값이 아니라 **화면에 보이는 단계**로 거른다 — 옛 주문발주·입고완료도 준비중으로 잡히게(§4) */
+    /* ⚠️ 저장값이 아니라 **화면에 보이는 단계**로 거른다 — 옛 주문발주·입고완료도 준비중으로 잡히게(§4·§8) */
     if (filter !== "전체" && sampleStageInfo(s).key !== filter) return false;
+    {
+      /* 검색 — CT와 같은 대상(고객사명·제품명·관리번호). 잘라내기 전 전체에서 찾는다(§10) */
+      const q = genSearch.trim().toLowerCase();
+      if (q) {
+        const hay = [s.clientName, s.productName, ctSampleRefNo(s), String(s.id || "")]
+          .map((x) => String(x || "").toLowerCase()).join(" ");
+        if (hay.indexOf(q) < 0) return false;
+      }
+    }
     if (billFilter !== "청구상태 전체" && getSampleBillingState(s, docVersions).key !== billFilter) return false;
     if (apprFilter !== "승인상태 전체" && getSampleApprovalState(s, docVersions).key !== apprFilter) return false;
     if (payFilter !== "입금상태 전체" && getSamplePaymentState(s).key !== payFilter) return false;
@@ -15022,7 +15083,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
   }, [filtered]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pagedFiltered = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  useEffect(() => { setPage(1); }, [filter, typeFilter, billFilter, apprFilter, payFilter, mfgFilter, ctStageTab, ctSearch]);
+  useEffect(() => { setPage(1); }, [filter, typeFilter, billFilter, apprFilter, payFilter, mfgFilter, ctStageTab, ctSearch, genSearch]);
   /* 유형을 바꾸면 그 유형에 없는 단계가 걸려 있을 수 있다(예: CT의 '제작중'으로 거른 채 일반 탭으로 이동).
      그대로 두면 "결과 없음"만 보여 혼란스러우므로 단계 필터를 푼다. */
   useEffect(() => {
@@ -15442,7 +15503,101 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
         </div>
       )}
 
-      {/* ── 1차 일반샘플 전용 필터 바 — 기존 그대로 유지한다(§3·§4 "1차 일반샘플은 작업 대상 아님") ── */}
+      {/* ===================== 📊 1차 일반샘플 진행현황 대시보드 (대시보드 지시서 §3~§10) =====================
+          2차 CT샘플 대시보드와 **같은 구조·같은 클래스**를 쓴다. 다른 것은 담는 내용뿐이다(§1).
+          ⚠️ 탭과 카드는 **기존 단계 필터(filter) 하나**를 함께 쓴다 — 새 필터를 따로 만들지 않는다(§9).
+             그래서 어느 쪽을 눌러도, 심지어 아래 [진행단계] 드롭다운을 바꿔도 셋의 선택 표시가 함께 움직인다. */}
+      {!isCtView && (
+        <div className="mb-4">
+          {/* 📑 단계 선택 탭 — CT 탭과 같은 마크업(px-3.5 py-2 rounded-xl … ring-2) */}
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            {[GEN_STAGE_ALL_CHIP, ...GEN_STAGE_CARDS].map((c) => {
+              const on = filter === c.key;
+              const n = (genStats[c.key] || {}).count || 0;
+              return (
+                <button key={c.key} onClick={() => setFilter(c.key)} title={c.desc}
+                  className={"flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-all " +
+                    (on ? c.chip + " shadow-sm ring-2 ring-offset-1 ring-slate-400" : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50")}>
+                  <span>{c.emoji} {c.label}</span>
+                  <span className={"px-1.5 py-0.5 rounded-full text-[10px] font-bold " + (on ? "bg-white/70 text-slate-700" : "bg-slate-100 text-slate-600")}>{n}</span>
+                </button>
+              );
+            })}
+          </div>
+          {/* 📊 요약 카드 5개 — PC에서 한 줄(lg:grid-cols-5), 좁아지면 줄바꿈(§6).
+              ⚠️ 카드마다 담는 숫자가 다르다: 전체는 **금액**, 단계는 **건수**가 주인공이다(§5). */}
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 mb-4 items-stretch">
+            {[GEN_STAGE_ALL_CHIP, ...GEN_STAGE_CARDS].map((c) => {
+              const st = genStats[c.key] || { count: 0, amount: 0, pct: 0 };
+              const on = filter === c.key;
+              const isAll = c.key === "전체";
+              return (
+                <button key={c.key} type="button" onClick={() => setFilter(c.key)} title={`${c.desc}${isAll ? "" : ` — 전체 ${genStats["전체"].count}건 중 ${st.count}건`}`}
+                  className={"h-full text-left rounded-xl border px-3.5 py-3 transition-all hover:shadow-md " + c.chip +
+                    (on ? " ring-2 ring-offset-1 ring-slate-400 shadow-sm" : "")}>
+                  <div className={"flex items-center gap-1 text-[11px] font-bold whitespace-nowrap overflow-hidden " + c.labelCls}>
+                    <span>{c.emoji}</span><span className="truncate">{c.cardLabel || c.label}</span>
+                  </div>
+                  <div className={"text-base font-extrabold mt-1 tabular-nums whitespace-nowrap overflow-hidden text-ellipsis " + c.valueCls}>
+                    {isAll ? won(st.amount) : `${st.count}건`}
+                  </div>
+                  <div className="flex items-center justify-between mt-0.5 gap-1">
+                    <span className={"text-[10px] truncate " + c.subCls}>{c.hint}</span>
+                    <span className={"text-[11px] font-bold whitespace-nowrap " + c.valueCls}>
+                      {isAll ? `${st.count}건` : genPctText(st.pct)}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          {/* 전체 건수·금액 한 줄 요약 — CT의 같은 자리·같은 크기(§3-5) */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 mb-3 -mt-1">
+            <span>전체 <b className="text-slate-700 tabular-nums">{genStats["전체"].count}건</b></span>
+            <span>총 청구 <b className="text-slate-700 tabular-nums">{won(genStats["전체"].amount)}</b></span>
+            <span>지금 보는 단계 <b className="text-slate-700">{(GEN_STAGE_CARD_MAP[filter] || GEN_STAGE_ALL_CHIP).label}</b> · 목록 {filtered.length}건</span>
+            {genStats.other > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-bold border border-slate-200"
+                title="옛 '종료' 등 4단계에 속하지 않는 값으로 저장된 건입니다. 전체 건수에는 포함되지만 단계 카드에는 잡히지 않습니다.">
+                4단계 밖 {genStats.other}건
+              </span>
+            )}
+          </div>
+          {/* 🔍 검색 + 관리 버튼 — CT 검색 영역과 같은 줄 구성·같은 클래스(§10).
+              버튼의 동작은 하나도 바꾸지 않았다. 자리만 이 줄로 옮겼다. */}
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            <div className="relative flex-1 min-w-[240px]">
+              <input value={genSearch} onChange={(e) => setGenSearch(e.target.value)}
+                placeholder="🔍 고객사명, 제품명, 관리번호 검색"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#1E3A8A]" />
+              {genSearch && (
+                <button onClick={() => setGenSearch("")} title="검색어 지우기"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-sm">✕</button>
+              )}
+            </div>
+            <button onClick={() => setShowStockManage(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#1E3A8A]/30 bg-white text-[#1E3A8A] text-xs font-semibold whitespace-nowrap hover:bg-[#1E3A8A]/5">
+              📦 한국샘플재고
+            </button>
+            <button onClick={() => setShowFeeSettings(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#1E3A8A]/30 bg-white text-[#1E3A8A] text-xs font-semibold whitespace-nowrap hover:bg-[#1E3A8A]/5">
+              ⚙️ 배송비 설정
+            </button>
+            <button onClick={() => { setCreateType("general"); setShowCreate(true); }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#1E3A8A] bg-[#1E3A8A] text-white text-xs font-semibold whitespace-nowrap hover:opacity-90">
+              ➕ 신규 일반샘플 등록
+            </button>
+          </div>
+          {genSearch.trim() && (
+            <p className="text-[11px] text-slate-500 mb-3 -mt-2">
+              검색결과 {filtered.length}건 · 지금 보고 있는 단계({(GEN_STAGE_CARD_MAP[filter] || GEN_STAGE_ALL_CHIP).label}) 안에서 찾습니다.
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* ── 1차 일반샘플 상태 필터 — 기존 드롭다운 그대로 유지한다(§9 "기존 청구·승인·입금 필터 정상 유지").
+             [진행단계] 드롭다운도 위 탭·카드와 **같은 filter 상태**를 보므로 셋이 항상 같은 값을 가리킨다. ── */}
       {!isCtView && (
       <div className="flex items-start justify-between gap-3 mb-4 flex-wrap">
         <div className="flex gap-1.5 flex-wrap items-center flex-1 min-w-[320px]">
@@ -15469,17 +15624,16 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
           {/* 제작관리 필터는 CT 전용이었고, CT 화면에서 §4에 따라 제거되었다.
               일반샘플에는 제작관리 개념이 없으므로 여기에는 띄우지 않는다. */}
         </div>
-        <div className="flex gap-2">
-          <button onClick={() => setShowStockManage(true)} className="px-4 py-2 rounded-lg border border-[#1E3A8A]/30 text-[#1E3A8A] text-sm font-medium hover:bg-[#1E3A8A]/5 whitespace-nowrap">📦 한국샘플재고</button>
-          <button onClick={() => setShowFeeSettings(true)} className="px-4 py-2 rounded-lg border border-[#1E3A8A]/30 text-[#1E3A8A] text-sm font-medium hover:bg-[#1E3A8A]/5 whitespace-nowrap">⚙️ 배송비 설정</button>
-          <button onClick={() => { setCreateType("general"); setShowCreate(true); }} className="px-4 py-2 rounded-lg bg-[#1E3A8A] text-white text-sm font-medium hover:opacity-90 whitespace-nowrap">➕ 신규 일반샘플 등록</button>
-        </div>
+        {/* 한국샘플재고 · 배송비 설정 · 신규 등록 버튼은 위 검색줄로 옮겼다(§10).
+            버튼의 동작·권한·기능은 그대로이며, 자리만 CT 화면과 같은 위치로 맞췄다. */}
       </div>
       )}
 
       {filtered.length === 0 ? (
         <div className="bg-white rounded-xl border-2 border-dashed border-slate-200 p-10 text-center text-slate-400 text-sm">
-          {!isCtView ? "해당하는 샘플 진행 건이 없습니다."
+          {!isCtView ? (genSearch.trim() ? `"${genSearch.trim()}"에 해당하는 일반샘플이 없습니다.`
+              : filter === "전체" ? "등록된 1차 일반샘플이 없습니다."
+              : `${(GEN_STAGE_CARD_MAP[filter] || {}).label || filter} 단계에 해당하는 일반샘플이 없습니다.`)
             : ctSearch.trim() ? `"${ctSearch.trim()}"에 해당하는 CT샘플이 없습니다.`
             : ctStageTab === "all" ? "등록된 2차 CT샘플이 없습니다."
             : `${(CT_PAY_STAGE_MAP[ctStageTab] || {}).label} 단계에 해당하는 CT샘플이 없습니다.`}
