@@ -4688,6 +4688,132 @@ function getWaybill(s) {
   };
 }
 
+/* ===================== 📥 끌어다 놓은 사진 꺼내기 (메신저 드래그 지시서 §3) =====================
+   위챗·카카오톡 같은 메신저가 크롬으로 사진을 넘기는 길은 **한 가지가 아니다**.
+   그래서 한 길(dataTransfer.files)만 보면 "아무 일도 일어나지 않는" 것처럼 보인다.
+
+   실제로 확인된 사정:
+   • 윈도우 탐색기·바탕화면의 사진 → CF_HDROP(실제 파일 경로) → dataTransfer.files 에 들어온다. ✅
+   • 위챗 4.x 대화창의 사진 → 디스크에 파일이 없는 **가상 파일**(FileDescriptor/FileContents, 지연 전달)로 넘긴다.
+     받는 쪽이 OLE 규약대로 꺼내야 하므로, 브라우저가 꺼내 주지 않으면 웹 코드로는 손댈 수 없다.
+     크롬 버전에 따라 items[].getAsFile() 이나 webkitGetAsEntry() 로는 나오는 경우가 있다.
+   • 어떤 앱은 파일 대신 <img src="…"> HTML 조각이나 주소만 넘긴다.
+
+   그래서 **나올 수 있는 길을 전부 순서대로 두드린다.**
+   ⚠️ dataTransfer는 drop 핸들러가 끝나면(= await 한 번만 해도) 비어버린다.
+      그래서 비동기 작업을 하기 전에 필요한 것을 **먼저 전부 동기로 붙잡아 둔다**. */
+const DROP_IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i;
+function isDroppedImage(f) {
+  if (!f) return false;
+  if (/^image\//i.test(f.type || "")) return true;
+  return DROP_IMAGE_EXT.test(String(f.name || ""));   // 타입이 비어 와도 확장자로 건진다
+}
+function dtGet(dt, type) { try { return dt.getData(type) || ""; } catch (e) { return ""; } }
+/* 무엇이 왔는지 그대로 적어 둔다 — 실패했을 때 사용자가 이 내용을 보내 주면 원인을 바로 안다(§5) */
+function describeDataTransfer(dt) {
+  const d = { types: [], files: [], items: [], htmlLen: 0, uri: "", text: "" };
+  if (!dt) return d;
+  try { d.types = Array.prototype.slice.call(dt.types || []); } catch (e) {}
+  try { d.files = Array.prototype.map.call(dt.files || [], function (f) { return { name: f.name, type: f.type, size: f.size }; }); } catch (e) {}
+  try { d.items = Array.prototype.map.call(dt.items || [], function (it) { return { kind: it.kind, type: it.type }; }); } catch (e) {}
+  d.htmlLen = dtGet(dt, "text/html").length;
+  d.uri = dtGet(dt, "text/uri-list").slice(0, 300);
+  d.text = dtGet(dt, "text/plain").slice(0, 300);
+  return d;
+}
+function htmlImgSrc(html) {
+  const m = String(html || "").match(/<img[^>]+src\s*=\s*["']([^"']+)["']/i);
+  return m ? m[1] : "";
+}
+async function urlToImageFile(url, name) {
+  /* data: 는 네트워크를 타지 않는다. http(s) 는 상대 서버가 허용해야만 읽힌다(CORS). */
+  const res = await fetch(url);
+  const blob = await res.blob();
+  if (!/^image\//i.test(blob.type || "")) throw new Error("이미지가 아님");
+  return new File([blob], name || "dropped.png", { type: blob.type });
+}
+async function extractDropImage(dt) {
+  const diag = describeDataTransfer(dt);
+  const tried = [];
+  if (!dt) return { file: null, via: "", count: 0, tried: tried, diag: diag };
+
+  /* ── ① 동기 수확: 여기서 붙잡지 않으면 await 뒤에는 모두 사라진다 ── */
+  const files = [];
+  try { Array.prototype.forEach.call(dt.files || [], function (f) { files.push(f); }); } catch (e) {}
+  const fileItems = [];
+  try { Array.prototype.forEach.call(dt.items || [], function (it) { if (it.kind === "file") fileItems.push(it); }); } catch (e) {}
+  const asFiles = fileItems.map(function (it) { try { return it.getAsFile(); } catch (e) { return null; } });
+  const entries = fileItems.map(function (it) { try { return it.webkitGetAsEntry ? it.webkitGetAsEntry() : null; } catch (e) { return null; } });
+  const handles = fileItems.map(function (it) { try { return it.getAsFileSystemHandle ? it.getAsFileSystemHandle() : null; } catch (e) { return null; } });
+  const html = dtGet(dt, "text/html");
+  const uri = dtGet(dt, "text/uri-list") || dtGet(dt, "text/plain");
+  const count = Math.max(files.length, asFiles.filter(Boolean).length);
+
+  const done = (file, via) => ({ file: file, via: via, count: count, tried: tried, diag: diag });
+
+  /* ── ② 탐색기·바탕화면에서 끌어온 보통 파일 ── */
+  tried.push("dataTransfer.files");
+  const direct = files.filter(isDroppedImage)[0];
+  if (direct) return done(direct, "files");
+
+  /* ── ③ 항목에서 직접 꺼내기 (가상 파일이 여기서 나오는 크롬 버전이 있다) ── */
+  tried.push("items.getAsFile");
+  const fromItem = asFiles.filter(isDroppedImage)[0];
+  if (fromItem) return done(fromItem, "items.getAsFile");
+
+  /* ── ④ 파일시스템 엔트리 ── */
+  tried.push("webkitGetAsEntry");
+  for (const en of entries) {
+    if (!en || !en.isFile) continue;
+    try {
+      const f = await new Promise((ok, no) => en.file(ok, no));
+      if (isDroppedImage(f)) return done(f, "webkitGetAsEntry");
+    } catch (e) { /* 다음 길로 */ }
+  }
+
+  /* ── ⑤ 파일시스템 핸들 (크롬 버전에 따라 SecurityError로 막히기도 한다) ── */
+  tried.push("getAsFileSystemHandle");
+  for (const hp of handles) {
+    if (!hp) continue;
+    try {
+      const h = await hp;
+      if (!h || h.kind !== "file") continue;
+      const f = await h.getFile();
+      if (isDroppedImage(f)) return done(f, "getAsFileSystemHandle");
+    } catch (e) { /* 다음 길로 */ }
+  }
+
+  /* ── ⑥ 파일이 아니라 <img> 조각이나 주소만 온 경우 ── */
+  const src = htmlImgSrc(html) || (/^(data:image\/|https?:\/\/)/i.test(uri.trim()) ? uri.trim().split(/\s*\n/)[0] : "");
+  if (src) {
+    tried.push(/^data:/i.test(src) ? "text/html(data:)" : "text/html(url)");
+    try { return done(await urlToImageFile(src, "dropped.png"), "html"); } catch (e) { /* 아래 실패 처리 */ }
+  }
+
+  return done(null, "");
+}
+/* 왜 실패했는지를 사람 말로 — 추측하지 않고, 실제로 온 것만 근거로 말한다(§5) */
+function dropFailReason(r) {
+  const d = (r && r.diag) || {};
+  const t = d.types || [];
+  const files = d.files || [];
+  const fileItems = (d.items || []).filter((i) => i.kind === "file");
+  const has = (x) => t.indexOf(x) >= 0;
+  /* ⚠️ "사진이 아닌 파일"과 "꺼내지 못한 사진"은 원인이 다르다. 섞어서 말하면 엉뚱한 곳을 고치게 된다. */
+  const looksImage = (x) => /^image\//i.test(x.type || "") || DROP_IMAGE_EXT.test(String(x.name || ""));
+  if (files.length && files.every((f) => !looksImage(f)))
+    return "사진이 아닌 파일입니다. JPG · PNG · WEBP 사진만 등록할 수 있습니다.";
+  if (!files.length && fileItems.length && fileItems.every((i) => i.type && !/^image\//i.test(i.type)))
+    return "사진이 아닌 파일입니다. JPG · PNG · WEBP 사진만 등록할 수 있습니다.";
+  if (has("Files") || fileItems.length)
+    return "파일이 넘어왔지만 브라우저가 그 내용을 열지 못했습니다. 메신저가 디스크에 없는 사진(가상 파일)을 넘길 때 생기는 증상입니다.";
+  if (/^file:\/\//i.test((r.diag.uri || "") + (r.diag.text || "")))
+    return "사진의 위치(경로)만 넘어왔습니다. 브라우저는 보안상 경로만으로는 파일을 읽을 수 없습니다.";
+  if (r.diag.htmlLen > 0 || r.diag.uri || r.diag.text)
+    return "사진이 아니라 글자·주소만 넘어왔습니다.";
+  return "이 프로그램은 브라우저로 사진 데이터를 넘기지 않습니다.";
+}
+
 /* ===================== 🚚✅ CT샘플 발송·승인 통합 상태 (통합 지시서 §1~§5) =====================
    목록에서 발송상태와 고객승인을 한 칸으로 합친다: 발송대기 → 발송완료 → 고객승인.
 
@@ -14148,6 +14274,55 @@ function WaybillCell({ sample, onEdit }) {
 /* 📦 송장등록·수정 팝업 (§4).
    ⚠️ 저장은 송장 칸 3개 + 기록자뿐이다. 진행단계·대금관리·발송상태·승인·청구금액은 건드리지 않는다(§8·§9).
    ⚠️ 이미지 저장에 실패하면 등록된 것처럼 보이게 하지 않는다(§7) — 저장 자체를 막는다. */
+/* 🔎 끌어다 놓기가 실패했을 때 보여주는 안내.
+   ⚠️ "지원하지 않습니다"로 끝내지 않는다. 브라우저가 **실제로 받은 것**을 그대로 보여 주고,
+      그 내용을 복사해 보낼 수 있게 한다. 메신저·크롬 버전마다 결과가 달라서, 이 기록이 없으면
+      원인을 짐작으로밖에 말할 수 없다(§5). */
+function DropDiagnosis({ result, onPaste }) {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const d = (result && result.diag) || { types: [] };
+  const text = JSON.stringify({ tried: result.tried || [], types: d.types || [],
+    files: d.files || [], items: d.items || [], htmlLen: d.htmlLen || 0,
+    uri: d.uri || "", text: d.text || "", ua: (navigator && navigator.userAgent) || "" }, null, 2);
+  return (
+    <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+      <p className="text-[11px] text-amber-900 font-bold">이 사진은 끌어다 놓기로 등록되지 않았습니다.</p>
+      <p className="text-[11px] text-amber-800 mt-0.5 leading-relaxed">{dropFailReason(result)}</p>
+      <p className="text-[11px] text-amber-900 mt-1.5 leading-relaxed">
+        <b>지금 바로 되는 방법:</b> 메신저에서 사진을 <b>오른쪽 클릭 → 복사</b>한 뒤, 이 창에서 <b>Ctrl+V</b>를 누르세요.
+        (위챗 <b>复制</b> / 카카오톡 <b>복사</b>) — 컴퓨터에 저장하지 않아도 됩니다.
+      </p>
+      <div className="flex items-center gap-2 mt-2">
+        <button onClick={() => setOpen(!open)} className="px-2 py-1 rounded border border-amber-300 text-amber-900 text-[11px]">
+          {open ? "진단 정보 접기" : "진단 정보 보기"}
+        </button>
+        <button onClick={() => {
+          /* 클립보드가 막힌 브라우저에서도 복사되도록 예비 수단을 둔다 */
+          const fallback = () => {
+            try {
+              const ta = document.createElement("textarea");
+              ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+              document.body.appendChild(ta); ta.select(); document.execCommand("copy");
+              document.body.removeChild(ta); setCopied(true); setTimeout(() => setCopied(false), 2000);
+            } catch (e) { setOpen(true); }   // 그래도 안 되면 펼쳐서 직접 복사하게 한다
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text)
+              .then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); })
+              .catch(fallback);
+          } else fallback();
+        }} className="px-2 py-1 rounded border border-amber-300 text-amber-900 text-[11px]">
+          {copied ? "복사됨 ✓" : "진단 정보 복사"}</button>
+        <button onClick={onPaste} className="px-2 py-1 rounded border border-amber-300 text-amber-900 text-[11px]">파일로 고르기</button>
+      </div>
+      {open && (
+        <pre className="mt-2 text-[10px] text-amber-900 bg-white border border-amber-200 rounded p-2 overflow-auto max-h-40 whitespace-pre-wrap">{text}</pre>
+      )}
+    </div>
+  );
+}
+
 function WaybillModal({ sample, currentUserName, onClose, onUpdate }) {
   const cur = getWaybill(sample);
   const [date, setDate] = useState(cur.date || "");
@@ -14193,16 +14368,28 @@ function WaybillModal({ sample, currentUserName, onClose, onUpdate }) {
      ⚠️ dragover에서 preventDefault를 하지 않으면 브라우저가 "놓기"를 허용하지 않고,
         drop에서 막지 않으면 **브라우저가 그 이미지 파일을 새 창처럼 열어 화면을 벗어난다**. */
   const [dragOver, setDragOver] = useState(false);
+  const [dropDiag, setDropDiag] = useState(null);   // 끌어다 놓기가 실패했을 때 "무엇이 왔는지" 그대로 보관
+  const [multiNote, setMultiNote] = useState("");
   const onDragOver = (e) => { e.preventDefault(); e.stopPropagation(); if (!dragOver) setDragOver(true); };
   const onDragLeave = (e) => { e.preventDefault(); e.stopPropagation(); setDragOver(false); };
-  const onDrop = (e) => {
+  const onDrop = async (e) => {
     e.preventDefault(); e.stopPropagation(); setDragOver(false);
+    setDropDiag(null); setMultiNote("");
     const dt = e.dataTransfer;
     if (!dt) return;
-    const file = (dt.files && dt.files[0]) ||
-      (dt.items && [...dt.items].filter((it) => it.kind === "file").map((it) => it.getAsFile())[0]);
-    if (!file) { setImgErr("이미지 파일만 끌어다 놓을 수 있습니다."); return; }
-    acceptImageFile(file);
+    setUploading(true);                              // 가상 파일은 꺼내는 데 시간이 걸릴 수 있다
+    let r = null;
+    try { r = await extractDropImage(dt); }
+    catch (err) { console.error("드롭 처리 실패:", err); }
+    finally { setUploading(false); }
+    if (!r || !r.file) {
+      /* ⚠️ "안 됩니다"로 끝내지 않는다 — 무엇이 왔는지 화면에 남겨야 원인을 알 수 있다(§5) */
+      setDropDiag(r || { diag: { types: [] }, tried: [] });
+      setImgErr("");
+      return;
+    }
+    if (r.count > 1) setMultiNote(`사진 ${r.count}장 중 **첫 번째 한 장**만 등록했습니다. 나머지는 한 장씩 올려 주세요.`);
+    acceptImageFile(r.file);
   };
 
   /* ③ Ctrl+V 붙여넣기 (§4)
@@ -14299,6 +14486,8 @@ function WaybillModal({ sample, currentUserName, onClose, onUpdate }) {
               {uploading && <p className="text-[11px] text-[#1E3A8A] font-semibold mt-1">사진을 처리하는 중입니다… 저장은 끝난 뒤에 눌러 주세요.</p>}
               <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={pickFile} />
               {imgErr && <p className="text-[11px] text-rose-600 font-semibold mt-1">⚠️ {imgErr}</p>}
+              {multiNote && <p className="text-[11px] text-amber-700 font-semibold mt-1">ℹ️ 사진이 여러 장이어서 첫 번째 한 장만 등록했습니다.</p>}
+              {dropDiag && <DropDiagnosis result={dropDiag} onPaste={() => fileRef.current && fileRef.current.click()} />}
             </div>
           </div>
           <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 leading-relaxed">
