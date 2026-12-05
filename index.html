@@ -4656,12 +4656,60 @@ function getSampleShipState(s) {
   return { key: "발송대기", label: "발송대기", cls: "bg-slate-100 text-slate-500", date: "", by: "", method: r.shippingMethod || "" };
 }
 
-/* CT샘플에는 인보이스번호 필드가 없다 — 없는 번호를 지어내지 않고 문서 ID 뒷자리를 관리번호로 보여준다.
-   ⚠️ 이것은 표시용 식별자일 뿐이며, 저장되거나 고객에게 나가는 번호가 아니다. */
+/* 문서 ID 뒷자리를 쓰는 **임시 관리번호**. 정식 인보이스번호(ctInvoiceNo)가 아직 없는 건에만 보인다.
+   ⚠️ 저장되지 않는 표시용 값이다 — 고객에게 나가는 번호는 아래 ctInvoiceNoOf()가 돌려주는 값이다. */
 function ctSampleRefNo(s) {
   const id = String((s && s.id) || "").trim();
   if (!id) return "";
   return id.length > 6 ? id.slice(-6).toUpperCase() : id.toUpperCase();
+}
+
+/* ===================== 📄 CT샘플 인보이스번호 (번호 수정 지시서) =====================
+   ⚠️ 번호 체계는 본품 인보이스와 **따로 간다**. 확인한 사실:
+        • 본품 인보이스 … invoices 컬렉션, code = "INV-YYYYMMDD-NNN"
+        • CT샘플        … samples  컬렉션, 번호 자체가 없었음(이번에 신설)
+        • 1차 일반샘플  … 번호 없음
+      서로 다른 컬렉션이라 번호가 겹쳐도 데이터가 섞이지 않는다. 그래도 사람이 장부에서
+      헷갈리지 않도록 접두어를 "CTS-"로 나눴다. 본품의 채번 규칙은 건드리지 않았다.
+      → 그래서 중복 검사 범위도 **CT샘플끼리만**이다(§4).
+
+   ⚠️ 번호는 **표시용 업무번호**일 뿐이다. 건을 찾는 열쇠는 언제까지나 Firestore 문서 ID(sample.id)다.
+      고객 승인링크(/agree?type=ct&id=<문서ID>)와 발송본 링크(?type=sent&id=<버전ID>)는 모두
+      ID로 찾으므로, 번호를 바꿔도 이미 보낸 링크는 그대로 열린다(§5). */
+const CT_INVOICE_NO_PREFIX = "CTS-";
+function ctInvoiceNoOf(s) { return String((s && s.ctInvoiceNo) || "").trim(); }
+
+/* 화면에 쓸 식별자 — 정식 번호가 있으면 그것, 없으면 "#문서ID뒷자리"로 폴백한다.
+   (번호를 붙이기 전의 기존 600여 건도 목록에서 식별할 수 있어야 하므로) */
+function ctDisplayNo(s) {
+  const no = ctInvoiceNoOf(s);
+  return no || ("#" + ctSampleRefNo(s));
+}
+
+/* 같은 번호를 쓰는 **다른** CT샘플을 찾는다. 대소문자·앞뒤 공백 차이는 같은 번호로 본다
+   (CTS-0001 과 cts-0001 을 다른 번호로 두면 장부에서 섞인다). 본품의 codeOwner와 같은 방식. */
+function findCtInvoiceNoOwner(samples, selfId, no) {
+  const q = String(no || "").trim().toLowerCase();
+  if (!q || !Array.isArray(samples)) return null;
+  return samples.find((x) => x && String(x.id) !== String(selfId) &&
+    getSampleType(x) === "ct" && ctInvoiceNoOf(x).toLowerCase() === q) || null;
+}
+
+/* 다음 번호 — CTS-YYYYMMDD-NNN. NNN은 **같은 날 이미 발번된 CT 건수 + 1**이다.
+   ⚠️ 전체 건수가 아니라 그날 건수로 세는 이유: 과거 건에 번호를 소급해 붙이거나 건을 지워도
+      오늘 번호가 튀지 않는다. 이미 쓰인 번호면 비어 있는 다음 번호까지 밀어 올린다. */
+function nextCtInvoiceNo(samples, todayYmd) {
+  const day = String(todayYmd || "").replace(/[^0-9]/g, "").slice(0, 8);
+  const head = CT_INVOICE_NO_PREFIX + day + "-";
+  const used = new Set((Array.isArray(samples) ? samples : [])
+    .filter((x) => x && getSampleType(x) === "ct")
+    .map((x) => ctInvoiceNoOf(x).toLowerCase())
+    .filter(Boolean));
+  for (let n = 1; n <= 999; n++) {
+    const cand = head + String(n).padStart(3, "0");
+    if (!used.has(cand.toLowerCase())) return cand;
+  }
+  return head + "999";
 }
 
 /* ④ 제작관리 연결 (CT 전용).
