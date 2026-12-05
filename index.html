@@ -518,7 +518,10 @@ function compressDataUrl(dataUrl, maxBytes) {
 // 제품 사진을 압축해서 Firestore 문서 안에 base64로 저장한다. 목록/카드에서는 대부분 작은 썸네일로만 보이므로
 // 압축 목표치를 낮게(기본 120KB, 최대 640px) 잡아서 문서 크기와 전체 로딩 페이로드를 줄인다.
 // (Firestore 실시간 구독은 컬렉션 전체를 가져오는 구조라, 문서 하나하나의 크기가 곧 전체 로딩 속도에 직결됨)
-function compressImageFile(file, maxBytes) {
+/* ⚠️ startDim은 **나중에 붙인 선택 인자**다. 넘기지 않으면 예전과 똑같이 640px로 줄인다
+      (제품사진·로고 등 기존 호출부의 동작이 바뀌지 않도록).
+      송장 사진만 1600px로 넘긴다 — 640px로 줄이면 운송장번호와 바코드가 뭉개져 읽히지 않는다(송장 지시서 §7). */
+function compressImageFile(file, maxBytes, startDim) {
   maxBytes = maxBytes || 120 * 1024;
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -527,7 +530,7 @@ function compressImageFile(file, maxBytes) {
       const img = new Image();
       img.onerror = reject;
       img.onload = () => {
-        let maxDim = 640;
+        let maxDim = startDim || 640;
         const attempt = (dim, quality) => {
           const scale = Math.min(1, dim / Math.max(img.width, img.height));
           const w = Math.max(1, Math.round(img.width * scale));
@@ -4659,6 +4662,30 @@ function getSampleShipState(s) {
     };
   }
   return { key: "발송대기", label: "발송대기", cls: "bg-slate-100 text-slate-500", date: "", by: "", method: r.shippingMethod || "" };
+}
+
+/* ===================== 📦 송장등록 (송장 지시서) =====================
+   ⚠️ **출고와 인보이스 발송은 다른 업무다**(§8). 물건을 택배로 부친 것과,
+      고객에게 인보이스를 보내 승인받는 것은 별개다. 그래서
+        • 출고일자는 waybillShipDate 라는 **새 칸**에 적는다.
+        • dispatchDate(= 인보이스 발송완료 판정에 쓰는 칸)는 **절대 건드리지 않는다**.
+      예전처럼 dispatchDate에 적으면 송장만 넣어도 목록이 '발송완료'로 바뀐다.
+
+   ⚠️ 일반샘플과 CT샘플은 서로 다른 Firestore 문서라 송장정보가 섞일 일이 없다.
+      같은 칸 이름을 쓰되 문서 고유 ID로만 저장한다(§9).
+
+   저장 칸: waybillShipDate(출고일자) · waybillNo(송장번호) · waybillImage(이미지) */
+function getWaybill(s) {
+  const r = s || {};
+  const date = String(r.waybillShipDate || "").slice(0, 10);
+  const no = String(r.waybillNo || "").trim();
+  const img = r.waybillImage || "";
+  return {
+    date: date, no: no, image: img,
+    has: !!(date || no || img),
+    hasInfo: !!(no || img),           // 둘째 줄에 보여줄 내용이 있는가
+    at: r.waybillUpdatedAt || "", by: r.waybillUpdatedBy || "",
+  };
 }
 
 /* ===================== 🚚✅ CT샘플 발송·승인 통합 상태 (통합 지시서 §1~§5) =====================
@@ -14082,6 +14109,153 @@ function MfgLinkModal({ record, kind, title, onClose, onUpdate, extra }) {
   );
 }
 
+/* 📦 송장등록 칸 — 1차 일반샘플 목록과 2차 CT샘플 목록이 **같은 컴포넌트**를 쓴다(§3).
+   2단 구성: 첫 줄 출고일자 / 둘째 줄 송장번호 + 이미지.
+   ⚠️ 목록에는 간결하게만 보여주고 상세 입력은 팝업에서 한다. */
+function WaybillCell({ sample, onEdit }) {
+  const w = getWaybill(sample);
+  return (
+    <div className="text-center leading-tight cursor-pointer" onClick={(e) => { e.stopPropagation(); onEdit(sample); }}
+      title={w.has
+        ? `출고 ${w.date || "미등록"}${w.no ? ` · 송장 ${w.no}` : ""}${w.image ? " · 사진 있음" : ""}` +
+          (w.at ? `\n기록 ${w.at}${w.by ? ` (${w.by})` : ""}` : "") + "\n\n클릭하면 고칠 수 있습니다"
+        : "클릭하면 출고일자·송장번호·송장사진을 등록할 수 있습니다"}>
+      {/* 첫 줄 — 출고일자 */}
+      <div className={"text-[11px] whitespace-nowrap " + (w.date ? "text-slate-700 font-medium" : "text-slate-300")}>
+        {w.date || "출고일 미등록"}
+      </div>
+      {/* 둘째 줄 — 송장번호 · 이미지 */}
+      <div className="mt-0.5 flex items-center justify-center gap-1">
+        {w.hasInfo ? (
+          <React.Fragment>
+            {w.no && <span className="text-[10px] text-slate-600 font-mono truncate max-w-[88px]" title={w.no}>{w.no}</span>}
+            {w.image && (
+              <span onClick={(e) => e.stopPropagation()} className="inline-flex">
+                {/* 확대·다운로드는 기존 ZoomableImage를 그대로 쓴다(§4·§7) */}
+                <ZoomableImage src={w.image} downloadName={`송장_${w.no || (sample && sample.clientName) || "사진"}`}
+                  className="w-6 h-6 object-cover rounded border border-slate-200" />
+              </span>
+            )}
+          </React.Fragment>
+        ) : (
+          <span className="text-[10px] text-[#1E3A8A] font-semibold">+ 송장등록</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* 📦 송장등록·수정 팝업 (§4).
+   ⚠️ 저장은 송장 칸 3개 + 기록자뿐이다. 진행단계·대금관리·발송상태·승인·청구금액은 건드리지 않는다(§8·§9).
+   ⚠️ 이미지 저장에 실패하면 등록된 것처럼 보이게 하지 않는다(§7) — 저장 자체를 막는다. */
+function WaybillModal({ sample, currentUserName, onClose, onUpdate }) {
+  const cur = getWaybill(sample);
+  const [date, setDate] = useState(cur.date || "");
+  const [no, setNo] = useState(cur.no || "");
+  const [image, setImage] = useState(cur.image || "");
+  const [imgErr, setImgErr] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef(null);
+
+  const pickFile = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (e.target) e.target.value = "";          // 같은 파일을 다시 골라도 onChange가 울리게
+    if (!file) return;
+    if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
+      setImgErr("JPG · PNG · WEBP 파일만 올릴 수 있습니다."); return;
+    }
+    setImgErr(""); setUploading(true);
+    try {
+      /* 1600px·600KB — 송장번호와 바코드가 읽혀야 하므로 제품사진(640px)보다 크게 남긴다(§7) */
+      const out = await compressImageFile(file, 600 * 1024, 1600);
+      if (!out || out.length < 100) throw new Error("빈 이미지");
+      setImage(out);
+    } catch (err) {
+      console.error("송장 이미지 처리 실패:", err);
+      setImage("");                               // ⚠️ 실패를 성공처럼 남기지 않는다
+      setImgErr("이미지를 처리하지 못했습니다. 다른 파일로 다시 시도해 주세요.");
+    } finally { setUploading(false); }
+  };
+
+  const save = async () => {
+    if (uploading) { window.alert("이미지를 처리하는 중입니다. 잠시 뒤에 저장해 주세요."); return; }
+    if (imgErr) { window.alert("송장 이미지에 문제가 있습니다.\n\n" + imgErr); return; }
+    setBusy(true);
+    try {
+      /* ⚠️ Firestore는 undefined를 거부하므로 빈 값은 ""로 넣는다. 문서를 통째로 덮어쓰지 않고 이 칸들만 보낸다(§9). */
+      const ok = await onUpdate(sample, {
+        waybillShipDate: date || "",
+        waybillNo: no.trim(),
+        waybillImage: image || "",
+        waybillUpdatedAt: nowDateTimeStr(),
+        waybillUpdatedBy: currentUserName || "",
+      });
+      if (ok === false) { window.alert("송장정보를 저장하지 못했습니다.\n통신 상태를 확인한 뒤 다시 시도해 주세요."); return; }
+      onClose();
+    } finally { setBusy(false); }
+  };
+
+  const inputCls = "w-full text-sm px-2.5 py-2 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]";
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[60] p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl w-full max-w-md overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-slate-200">
+          <h3 className="text-sm font-bold text-slate-800">📦 송장등록</h3>
+          <p className="text-[11px] text-slate-500 mt-0.5">{sample.clientName || "-"} · {sample.productName || "-"}</p>
+        </div>
+        <div className="p-5 space-y-3">
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">출고일자</label>
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={inputCls} />
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">송장번호</label>
+            <input value={no} onChange={(e) => setNo(e.target.value)} placeholder="예: 1234-5678-9012" className={inputCls} />
+            <p className="text-[10px] text-slate-400 mt-1">송장번호와 사진 중 하나만 넣어도 됩니다.</p>
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">송장 사진</label>
+            {image ? (
+              <div className="flex items-start gap-2">
+                <ZoomableImage src={image} downloadName={`송장_${no || sample.clientName || "사진"}`}
+                  className="w-24 h-24 object-cover rounded-lg border border-slate-200" />
+                <div className="flex flex-col gap-1">
+                  <button onClick={() => fileRef.current && fileRef.current.click()}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs">사진 교체</button>
+                  <button onClick={() => downloadImageSrc(image, `송장_${no || sample.clientName || "사진"}`)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs">원본 저장</button>
+                  <button onClick={() => { setImage(""); setImgErr(""); }}
+                    className="px-2.5 py-1.5 rounded-lg border border-red-100 text-red-500 text-xs">사진 삭제</button>
+                  <span className="text-[10px] text-slate-400">사진을 누르면 확대됩니다</span>
+                </div>
+              </div>
+            ) : (
+              <button onClick={() => fileRef.current && fileRef.current.click()} disabled={uploading}
+                className="w-full px-3 py-3 rounded-lg border-2 border-dashed border-slate-200 text-slate-500 text-xs hover:bg-slate-50 disabled:opacity-60">
+                {uploading ? "처리 중…" : "📷 송장 사진 올리기 (JPG · PNG · WEBP)"}
+              </button>
+            )}
+            <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={pickFile} />
+            {imgErr && <p className="text-[11px] text-rose-600 font-semibold mt-1">⚠️ {imgErr}</p>}
+          </div>
+          <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 leading-relaxed">
+            송장등록은 <b>물건의 실제 출고</b> 기록입니다. 인보이스의 고객 발송·승인 상태나
+            진행단계·대금관리는 이 창에서 바뀌지 않습니다.
+          </p>
+        </div>
+        <div className="px-5 py-3 border-t border-slate-200 flex justify-end gap-2">
+          <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm">취소</button>
+          <button onClick={save} disabled={busy || uploading}
+            className="px-4 py-2 rounded-lg bg-[#1E3A8A] text-white text-sm font-bold disabled:opacity-50">
+            {busy ? "저장 중…" : "저장"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* 🚚 CT샘플 발송 기록 모달.
    ⚠️ 새 필드를 만들지 않는다 — 1차 일반샘플의 단계 변경이 쓰는 helper(buildSampleStatusPatch)를
       그대로 불러서 dispatchDate · status · statusLogs.shipped · dispatchConfirmedBy에 똑같이 쓴다.
@@ -14277,6 +14451,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
   const [ctOpenClient, setCtOpenClient] = useState(null);
   const [settleSample, setSettleSample] = useState(null);     // 🟢 정산완료 처리 모달
   const [shipSample, setShipSample] = useState(null);         // 🚚 발송 기록 모달(CT 전용)
+  const [waybillSample, setWaybillSample] = useState(null);   // 📦 송장등록 모달(일반·CT 공통)
   const [payEditSample, setPayEditSample] = useState(null);   // 💰 입금 기록 모달
   const [mfgEditSample, setMfgEditSample] = useState(null);   // 🏭 제작관리 연결 모달
   const [invoiceSampleId, setInvoiceSampleId] = useState(null); // 객체가 아니라 id만 보관 — samples가 갱신될 때마다 최신 데이터를 다시 찾아 배지 등이 즉시 반영됨
@@ -14418,14 +14593,19 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
         {/* ⚠️ 발송상태와 고객승인을 한 칸으로 합쳤다(통합 지시서 §6).
                비워진 9%는 **제품정보에 몰아준다** — 제품명이 더 잘 보이게 하라는 지시.
                29% → 35%, 통합 상태칸은 "고객승인"과 날짜가 들어가므로 9% → 12%. */}
+        {/* 📦 송장등록 열이 대금관리와 작업 사이에 들어간다(§2).
+            지시서 권장 비율 9/29/10/12/11/11/12/6 — 다만 작업 6%는 아이콘 3~4개가 들어가기엔
+            1024px에서 61px뿐이라 겹친다. 작업을 10%로 두고 그만큼 요청일·제품정보에서 덜었다.
+            지시서도 "버튼이 겹치지 않도록 최종 조정"하라고 했다(§5). */}
         <colgroup>
-          <col style={{ width: "10%" }} />{/* 요청일 / 관리번호 */}
-          <col style={{ width: "35%" }} />{/* 제품 사진 / 고객사 / 제품명 */}
+          <col style={{ width: "9%" }} />{/* 요청일 / 관리번호 */}
+          <col style={{ width: "27%" }} />{/* 제품 사진 / 고객사 / 제품명 */}
           <col style={{ width: "10%" }} />{/* 청구금액 */}
           <col style={{ width: "12%" }} />{/* 입금액 / 미수금 */}
-          <col style={{ width: "12%" }} />{/* 발송·승인상태 */}
-          <col style={{ width: "9%" }} />{/* 대금관리 단계 */}
-          <col style={{ width: "12%" }} />{/* 작업 */}
+          <col style={{ width: "11%" }} />{/* 발송·승인상태 */}
+          <col style={{ width: "11%" }} />{/* 대금관리 단계 */}
+          <col style={{ width: "10%" }} />{/* 송장등록 */}
+          <col style={{ width: "10%" }} />{/* 작업 */}
         </colgroup>
         <thead><tr className="bg-slate-50 text-xs font-semibold" style={{ color: "#1E293B" }}>
           <th className="text-center px-2 py-3 font-medium">요청일</th>
@@ -14434,6 +14614,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
           <th className="text-right px-2 py-3 font-medium">입금 / 미수금</th>
           <th className="text-center px-2 py-3 font-medium">발송·승인상태</th>
           <th className="text-center px-2 py-3 font-medium">대금관리</th>
+          <th className="text-center px-2 py-3 font-medium">송장등록</th>
           <th className="text-center px-2 py-3 font-medium">작업</th>
         </tr></thead>
         <tbody className="divide-y divide-slate-100">
@@ -14543,7 +14724,13 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                   {pay.partial && <div className="text-[10px] text-amber-700 font-bold mt-0.5">부분입금</div>}
                 </td>
 
-                {/* ⑦ 작업 — 단계 변경 버튼 + 기존 아이콘(§10). 버튼 크기를 일정하게 맞춘다 */}
+                {/* ⑦ 송장등록 — 출고일자 / 송장번호·사진 2단(§3).
+                    ⚠️ 여기 기록해도 대금관리·발송·승인상태는 바뀌지 않는다(§8). */}
+                <td className="px-1 py-2.5 align-middle">
+                  <WaybillCell sample={s} onEdit={(r) => setWaybillSample(r)} />
+                </td>
+
+                {/* ⑧ 작업 — 단계 변경 버튼 + 기존 아이콘(§10). 버튼 크기를 일정하게 맞춘다 */}
                 <td className="px-2 py-2.5 align-middle" onClick={(e) => e.stopPropagation()}>
                   <div className="flex flex-col items-center gap-1.5">
                     {pay.stage === "billed" && (
@@ -14832,14 +15019,18 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
           <table className="w-full divide-y divide-slate-200 text-xs" style={{ tableLayout: "fixed", width: "100%" }}>
             {/* ⚠️ 예전 10열 시절의 픽셀 고정폭 colgroup이 그대로 남아 있어서, th에 퍼센트를 줘도
                 그 값이 이겨 제품정보 칸이 좁아지고 오른쪽에 빈 공간이 생겼다. 비율 기준으로 다시 만든다. */}
+            {/* 📦 송장등록 열이 진행단계와 관리 사이에 들어간다(§2).
+                지시서 권장 비율 9/29/10/8/8/13/14/9 — 제품정보 29%를 지키기 위해
+                요청일(11→9)·청구금액(11→10)·진행단계(14→13)에서 덜어냈다. */}
             <colgroup>
-              <col style={{ width: "11%" }} />{/* 요청일 */}
-              <col style={{ width: "39%" }} />{/* 제품정보 — 사진·고객사·제품명·수량·제작관리 */}
-              <col style={{ width: "11%" }} />{/* 청구금액 */}
+              <col style={{ width: "9%" }} />{/* 요청일 */}
+              <col style={{ width: "29%" }} />{/* 제품정보 — 사진·고객사·제품명·수량·제작관리 */}
+              <col style={{ width: "10%" }} />{/* 청구금액 */}
               <col style={{ width: "8%" }} />{/* 고객승인 */}
-              <col style={{ width: "9%" }} />{/* 입금상태 */}
-              <col style={{ width: "14%" }} />{/* 진행단계 */}
-              <col style={{ width: "8%" }} />{/* 관리 */}
+              <col style={{ width: "8%" }} />{/* 입금상태 */}
+              <col style={{ width: "13%" }} />{/* 진행단계 */}
+              <col style={{ width: "14%" }} />{/* 송장등록 */}
+              <col style={{ width: "9%" }} />{/* 관리 */}
             </colgroup>
             <thead><tr className="bg-slate-50 text-xs font-semibold" style={{ color: "#1E293B" }}>
               <th className="text-center px-2 py-3 font-medium">요청일</th>
@@ -14848,6 +15039,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
               <th className="text-center px-2 py-3 font-medium">고객승인</th>
               <th className="text-center px-2 py-3 font-medium">입금상태</th>
               <th className="text-center px-2 py-3 font-medium">진행단계</th>
+              <th className="text-center px-2 py-3 font-medium">송장등록</th>
               <th className="text-center px-2 py-3 font-medium">관리</th>
             </tr></thead>
             <tbody className="divide-y divide-slate-100">
@@ -14936,6 +15128,12 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                     {s.orderConverted && <div className="mt-0.5 text-[10px] font-bold text-purple-700" title={`본품계약 전환 완료 (${s.orderConvertedBy || ""}, ${s.orderConvertedAt || ""})`}>📜 계약전환</div>}
                   </td>
 
+                  {/* 📦 송장등록 — 출고일자 / 송장번호·사진 2단(§3).
+                      ⚠️ 출고일자를 적어도 진행단계는 바뀌지 않는다 — 출고와 인보이스 발송은 다른 업무다(§8). */}
+                  <td className="px-1 py-2.5 align-middle">
+                    <WaybillCell sample={s} onEdit={(r) => setWaybillSample(r)} />
+                  </td>
+
                   <td className="px-2 py-2.5 align-middle text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                     <button onClick={() => { setInvoiceViewMode("view"); setInvoiceSampleId(s.id); }} title="상세보기 / 문서·PDF" className="text-slate-400 hover:text-[#1E3A8A] mr-0.5">👁️</button>
                     <button onClick={() => { setInvoiceViewMode("edit"); setInvoiceSampleId(s.id); }} title="수정 · 승인링크 발송" className="text-slate-400 hover:text-[#1E3A8A] mr-0.5">✏️</button>
@@ -14972,6 +15170,8 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
         )
       )}
       {payEditSample && <SamplePaymentModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === payEditSample.id) || payEditSample} onClose={() => setPayEditSample(null)} onUpdate={onUpdate} />}
+      {/* 📦 송장등록 — 1차 일반샘플과 2차 CT샘플이 같은 모달을 쓴다. 저장은 그 문서 고유 ID에만 들어간다(§9). */}
+      {waybillSample && <WaybillModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === waybillSample.id) || waybillSample} onClose={() => setWaybillSample(null)} onUpdate={onUpdate} />}
       {shipSample && <CtShipModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === shipSample.id) || shipSample} onClose={() => setShipSample(null)} onUpdate={onUpdate} />}
       {settleSample && <CtSettleModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === settleSample.id) || settleSample} onClose={() => setSettleSample(null)} onUpdate={onUpdate} />}
       {/* 🏭 제작관리 연결 — 본품 목록과 **같은 모달**을 쓴다(§3 중복 구현 금지).
