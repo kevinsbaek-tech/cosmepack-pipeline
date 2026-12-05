@@ -4647,12 +4647,14 @@ const SAMPLE_SHIPPED_STATUSES = ["발송", "수령", "종료"];
 function getSampleShipState(s) {
   const r = s || {};
   const log = (r.statusLogs && r.statusLogs.shipped) || null;
-  const date = String(r.dispatchDate || (log && log.date) || "").slice(0, 10);
+  /* sentAt — "④ 실제 발송했습니다" 버튼이 남기는 발송일시(통합 지시서 §3).
+     그 버튼은 status도 "발송"으로 올리지만, 둘 중 하나만 남은 기록도 발송으로 인정한다. */
+  const date = String(r.dispatchDate || (log && log.date) || r.sentAt || "").slice(0, 10);
   const byStatus = SAMPLE_SHIPPED_STATUSES.indexOf(r.status) >= 0;
   if (date || byStatus) {
     return {
       key: "발송완료", label: "발송완료", cls: "bg-sky-100 text-sky-800",
-      date: date, by: r.dispatchConfirmedBy || (log && log.worker) || "",
+      date: date, by: r.dispatchConfirmedBy || (log && log.worker) || r.sentBy || "",
       method: r.shippingMethod || "",
     };
   }
@@ -4767,6 +4769,69 @@ function nextCtInvoiceNo(samples, todayYmd) {
    여기서는 프로젝트 번호·상태를 기록하고 바로가기만 제공한다. 프로젝트 자동 생성은 하지 않는다. */
 const MFG_APP_URL = "https://cosmepack.up.railway.app";
 const MFG_STATES = ["미연결", "프로젝트 생성 전", "연결됨", "제작중", "완료/발송대기"];
+
+/* ===================== 🏭 제작관리 프로젝트 연결 (연동 지시서) =====================
+   ⚠️ 두 시스템을 잇는 **API가 없다**. 그래서 "진짜 그 프로젝트가 살아 있는지"를 이 프로그램이
+      직접 조회할 수 없다. 여기서 할 수 있는 것은 두 가지뿐이다:
+        ① 담당자가 적어 넣은 **프로젝트 고유 ID를 그대로 보관**하고
+        ② 그 ID로 상세 화면 바로가기를 만든다.
+      따라서 고객사명·제품명·날짜가 비슷하다고 연결로 치지 않는다(§5). 저장된 ID만 본다.
+
+   ⚠️ 상세 URL 구조는 사용자 확인값이다: /projects/<ID> (본품) · /samples/<ID> (CT샘플).
+      제작관리 쪽 주소가 바뀌면 **아래 두 줄만** 고치면 된다.
+
+   ⚠️ 유형 검증(§4) — 담당자가 주소를 통째로 붙여넣는 일이 잦다.
+      본품 칸에 .../samples/42 가 들어오면 CT 프로젝트를 잘못 연결한 것이므로
+      '연결됨'이 아니라 '연결 확인 필요'로 표시한다. */
+const MFG_LINK_KINDS = {
+  project: { seg: "projects", label: "제작관리", onLabel: "제작관리 연결됨", offLabel: "제작관리 미연결" },
+  sample:  { seg: "samples",  label: "샘플제작", onLabel: "샘플제작 연결됨", offLabel: "샘플제작 미연결" },
+};
+function mfgProjectUrl(kind, id) {
+  const k = MFG_LINK_KINDS[kind] || MFG_LINK_KINDS.project;
+  return `${MFG_APP_URL}/${k.seg}/${encodeURIComponent(String(id || "").trim())}`;
+}
+
+/* 적어 넣은 값에서 실제 ID를 뽑는다. 번호만 적었으면 그대로, 주소를 붙여넣었으면 마지막 칸을 쓴다.
+   돌려주는 wrongKind는 "다른 종류의 주소를 붙여넣었다"는 뜻이다. */
+function parseMfgLinkInput(raw, kind) {
+  const v = String(raw || "").trim();
+  if (!v) return { id: "", wrongKind: false, fromUrl: false };
+  const m = v.match(/\/(projects|samples)\/([^/?#\s]+)/i);
+  if (m) {
+    const want = (MFG_LINK_KINDS[kind] || MFG_LINK_KINDS.project).seg;
+    return { id: decodeURIComponent(m[2]), wrongKind: m[1].toLowerCase() !== want, fromUrl: true };
+  }
+  /* 주소는 아닌데 슬래시·공백이 섞여 있으면 ID로 보기 어렵다 → 확인 대상 */
+  return { id: v, wrongKind: false, fromUrl: false, odd: /[\s/]/.test(v) };
+}
+
+/* 목록 배지에 쓸 연결 상태.
+     연결됨        … 저장된 ID가 있고 모양에 문제가 없다
+     연결 확인 필요 … ID는 있는데 다른 종류의 주소이거나 모양이 이상하다
+     미연결        … 저장된 ID가 없다
+   ⚠️ 조회 오류와 미연결을 섞지 않는다(§5). API가 없으므로 "조회 실패"는 아예 발생하지 않고,
+      대신 **검증할 수 없다는 사실**을 배지 설명(title)에 적어 담당자가 알 수 있게 한다. */
+function getMfgLinkState(rec, kind) {
+  const k = MFG_LINK_KINDS[kind] || MFG_LINK_KINDS.project;
+  const raw = (rec && rec.mfgProjectCode) || "";
+  const p = parseMfgLinkInput(raw, kind);
+  if (!p.id) {
+    return { key: "미연결", label: k.offLabel, cls: "bg-slate-100 text-slate-400",
+             id: "", url: "", kind: kind,
+             hint: `${k.label} 프로젝트가 아직 연결되지 않았습니다. 클릭해서 프로젝트 번호를 적어 주세요.` };
+  }
+  if (p.wrongKind || p.odd) {
+    return { key: "확인필요", label: "연결 확인 필요", cls: "bg-amber-100 text-amber-800",
+             id: p.id, url: "", kind: kind,
+             hint: p.wrongKind
+               ? `다른 종류의 프로젝트 주소가 적혀 있습니다(${k.label} 프로젝트가 아닙니다). 클릭해서 확인해 주세요.`
+               : "적어 넣은 값이 프로젝트 번호 형식이 아닙니다. 클릭해서 확인해 주세요." };
+  }
+  return { key: "연결됨", label: k.onLabel, cls: "bg-indigo-100 text-indigo-800",
+           id: p.id, url: mfgProjectUrl(kind, p.id), kind: kind,
+           hint: `${k.label} 프로젝트 ${p.id} — 클릭하면 새 탭에서 상세 화면이 열립니다.\n(제작관리 로그인이 필요하면 로그인 후 같은 화면으로 이동합니다)` };
+}
 function getSampleMfgState(s) {
   if (!s || getSampleType(s) !== "ct") return null;
   const code = (s.mfgProjectCode || "").trim();
@@ -5691,11 +5756,12 @@ function PaymentConfirmModal({ invoice, stageKey, onConfirm, onClose }) {
   );
 }
 
-function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicate, isAdmin, onNewInvoice, onStageAction, onRollbackStage, products}) {
+function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicate, isAdmin, onNewInvoice, onStageAction, onRollbackStage, products, onUpdateInvoice}) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   // all | deposit_request | deposit_paid | interim_request | interim_paid | balance_request | balance_paid | completed
   const [stageTab, setStageTab] = useState("all");
+  const [mfgEditInvoice, setMfgEditInvoice] = useState(null); // 🏭 제작관리 프로젝트 연결 모달(본품)
   const PAGE_SIZE = 20;
 
   /* 🏢 업체별 모아보기 state.
@@ -5784,6 +5850,10 @@ function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicat
                             {((Array.isArray(iv.items) ? iv.items : []).map((it) => (it && it.productName) || "").filter(Boolean)[0]) || "-"}
                           </span>
                         } />
+                      {/* 🏭 제작관리 연결 배지 — 제품정보 칸 안에 작게. 열 구성은 그대로다(연동 §2) */}
+                      <div className="mt-1" onClick={(e) => e.stopPropagation()}>
+                        <MfgLinkBadge record={iv} kind="project" onEdit={(r) => setMfgEditInvoice(r)} />
+                      </div>
                     </td>
                     {/* 총 금액 아래에 "지금 받아야 할 금액"을 함께 보여줘, 목록만 보고도 청구 액수를 알 수 있게 한다 */}
                     <td className="px-3 py-3 text-right whitespace-nowrap">
@@ -6001,6 +6071,15 @@ function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicat
         renderInvoiceTable(pagedList)
       )}
       {filtered.length > 0 && <Pagination page={page} totalPages={totalPages} onChange={setPage} totalItems={filtered.length} />}
+      {/* 🏭 제작관리 연결 — CT샘플 목록과 같은 모달. 본품은 kind="project"라 /projects/<ID>로 연결된다.
+          ⚠️ 저장하는 값은 mfgProjectCode 하나뿐이다. 금액·수금단계·승인·발송본은 건드리지 않는다(§7). */}
+      {mfgEditInvoice && (() => {
+        const rec = (invoices || []).find((x) => x && x.id === mfgEditInvoice.id) || mfgEditInvoice;
+        return <MfgLinkModal record={rec} kind="project"
+          title={`${rec.code || "-"} · ${rec.clientName || "-"}`}
+          onClose={() => setMfgEditInvoice(null)}
+          onUpdate={(r, patch) => (onUpdateInvoice ? onUpdateInvoice(r, patch) : false)} />;
+      })()}
     </main>
   );
 }
@@ -12975,7 +13054,10 @@ function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpd
       sentBy: sample.assignee || "",
       sentAt: nowDateTimeStr(),
       sentChannel: channel,
-      customerConfirmed: true, // 발송완료시 목록의 "고객확인"도 자동 체크(일반 인보이스와 동일 동작)
+      /* ⚠️ 예전에는 여기서 customerConfirmed: true 를 함께 썼다 — 발송만 해도 "고객확인"이 켜졌다.
+         통합 지시서 §4·§7은 **발송완료가 고객승인으로 자동 전환되면 안 된다**고 못박았으므로 뺐다.
+         고객승인은 고객이 승인 페이지에서 직접 눌러 ctConsentStatus가 저장될 때만 켜진다.
+         ⚠️ 1차 일반샘플(SampleInvoiceModal)의 발송완료는 기존 동작 그대로 두었다. */
     });
     setShowSendModal(false);
   };
@@ -12995,10 +13077,13 @@ function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpd
           ) : (
             <span className="text-xs px-3 py-1 rounded-md bg-slate-100 text-slate-500 font-semibold whitespace-nowrap">[미발송]</span>
           )}
-          {/* 고객이 승인링크에서 최종 승인하면 발송 배지 옆에 승인일시가 함께 뜬다 */}
-          {getSampleApproval(sample).approved && (
+          {/* 고객이 승인링크에서 최종 승인하면 발송 배지 옆에 승인일시가 함께 뜬다.
+              ⚠️ 여기도 CT 전용 승인 칸으로 판정한다 — 레거시 getSampleApproval()은
+                 발송완료 시 켜지던 customerConfirmed까지 승인으로 쳐서, 발송만 해도
+                 "✅ 고객승인" 배지가 떴다(통합 지시서 §4). */}
+          {isSampleConsented(sample, "ct") && (
             <span className="bg-blue-600 text-white text-xs px-3 py-1 rounded-md font-semibold whitespace-nowrap">
-              ✅ 고객승인 ({getSampleApproval(sample).at || "승인일시"})
+              ✅ 고객승인 ({sample.ctApprovedAt || sample.ctConsentAt || sample.approvedAt || sample.consentAt || "승인일시"})
             </span>
           )}
           <button onClick={onClose} className="bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap">닫기</button>
@@ -13088,9 +13173,14 @@ function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpd
                   {/* 인보이스번호 — 인쇄물·PDF·고객 승인화면(publicView)에 모두 같은 값이 찍힌다(§3) */}
                   {invoiceNo && <div>INVOICE NO. : {invoiceNo}</div>}
                   {sample.sentAt && <div>발송일자 : {sample.sentAt}</div>}
-                  {/* 고객이 승인한 건만 인쇄물에도 승인일자가 함께 찍힌다 */}
-                  {getSampleApproval(sample).approved && (
-                    <div className="font-semibold" style={{ color: "#1D4ED8" }}>고객승인일자 : {getSampleApproval(sample).at || "-"}</div>
+                  {/* 고객이 **실제로 승인한** 건만 인쇄물에 승인일자가 찍힌다.
+                      ⚠️ 레거시 getSampleApproval()은 customerConfirmed(발송완료 시 자동 체크)까지
+                         승인으로 쳐서, 발송만 해도 A4에 고객승인일자가 찍히는 문제가 있었다.
+                         CT는 고객 승인 칸만 보는 isSampleConsented(…, "ct")로 판정한다(통합 지시서 §4). */}
+                  {isSampleConsented(sample, "ct") && (
+                    <div className="font-semibold" style={{ color: "#1D4ED8" }}>
+                      고객승인일자 : {sample.ctApprovedAt || sample.ctConsentAt || sample.approvedAt || sample.consentAt || "-"}
+                    </div>
                   )}
                 </div>
                 <div>
@@ -13884,21 +13974,46 @@ function SamplePaymentModal({ sample, onClose, onUpdate, currentUserName }) {
   );
 }
 
-/* 🏭 제작관리 연결 (CT 전용) — 제작관리는 별도 프로그램이라 **번호와 상태를 받아 적는** 방식이다.
-   여기서 프로젝트를 자동 생성하지는 않는다(두 시스템을 잇는 API가 없다). */
-function SampleMfgLinkModal({ sample, onClose, onUpdate }) {
-  const [code, setCode] = useState(sample.mfgProjectCode || "");
-  const [status, setStatus] = useState(sample.mfgStatus || "연결됨");
-  const [due, setDue] = useState(sample.mfgDueDate || "");
+/* 🏭 제작관리 연결 배지 — 본품 인보이스 목록과 2차 CT샘플 목록이 **같은 컴포넌트**를 쓴다(§2).
+   제품정보 칸 안에 작게 들어가므로 열을 늘리거나 새 열을 만들지 않는다.
+   ⚠️ 연결된 건만 링크가 되고, 미연결·확인필요는 클릭해도 아무 프로젝트로도 가지 않는다(추가 지시 §4). */
+function MfgLinkBadge({ record, kind, onEdit }) {
+  const st = getMfgLinkState(record, kind);
+  const cls = "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap " + st.cls;
+  if (st.key === "연결됨") {
+    return (
+      <a href={st.url} target="_blank" rel="noopener noreferrer" title={st.hint}
+        onClick={(e) => e.stopPropagation()} className={cls + " hover:brightness-95"}>
+        🏭 {st.label} ↗
+      </a>
+    );
+  }
+  return (
+    <span title={st.hint} onClick={(e) => { e.stopPropagation(); if (onEdit) onEdit(record, kind); }}
+      className={cls + (onEdit ? " cursor-pointer hover:brightness-95" : "")}>
+      {st.key === "확인필요" ? "⚠️ " : "🏭 "}{st.label}
+    </span>
+  );
+}
+
+/* 🏭 제작관리 연결 입력 — 본품 인보이스와 CT샘플이 **같은 모달**을 쓴다(§3 "중복 구현하지 않고 재사용").
+   ⚠️ 여기서 프로젝트를 자동 생성하지 않는다. 담당자가 제작관리에서 만든 프로젝트의 ID를 적어 넣을 뿐이다.
+   ⚠️ 주소를 통째로 붙여넣어도 받아준다 — 마지막 칸을 ID로 쓰고, 종류가 다르면 저장 전에 막는다(§4). */
+function MfgLinkModal({ record, kind, title, onClose, onUpdate, extra }) {
+  const k = MFG_LINK_KINDS[kind] || MFG_LINK_KINDS.project;
+  const [raw, setRaw] = useState((record && record.mfgProjectCode) || "");
   const [busy, setBusy] = useState(false);
-  const pay = getSamplePaymentState(sample);
+  const parsed = parseMfgLinkInput(raw, kind);
   const save = async () => {
+    if (parsed.wrongKind) {
+      window.alert(`${k.label} 프로젝트가 아닙니다.\n\n적어 넣은 주소는 다른 종류의 프로젝트를 가리킵니다.\n제작관리에서 ${k.label} 프로젝트를 열고 그 주소나 번호를 적어 주세요.`);
+      return;
+    }
     setBusy(true);
     try {
-      await onUpdate(sample, {
-        mfgProjectCode: code.trim(), mfgStatus: code.trim() ? status : "",
-        mfgDueDate: due || "", mfgLinkedAt: code.trim() ? nowDateTimeStr() : "",
-      });
+      /* ⚠️ 저장은 ID 하나뿐이다. 다른 칸(금액·승인·수금)은 건드리지 않는다(§7). */
+      const ok = await onUpdate(record, { mfgProjectCode: parsed.id, mfgLinkedAt: parsed.id ? nowDateTimeStr() : "" });
+      if (ok === false) { window.alert("저장하지 못했습니다. 통신 상태를 확인한 뒤 다시 시도해 주세요."); return; }
       onClose();
     } finally { setBusy(false); }
   };
@@ -13906,42 +14021,48 @@ function SampleMfgLinkModal({ sample, onClose, onUpdate }) {
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[60] p-4" onClick={onClose}>
       <div className="bg-white rounded-xl w-full max-w-md overflow-hidden" onClick={(e) => e.stopPropagation()}>
         <div className="px-5 py-4 border-b border-slate-200">
-          <h3 className="text-sm font-bold text-slate-800">🏭 제작관리 연결</h3>
-          <p className="text-[11px] text-slate-500 mt-0.5">{sample.clientName} · {sample.productName}</p>
+          <h3 className="text-sm font-bold text-slate-800">🏭 {k.label} 프로젝트 연결</h3>
+          <p className="text-[11px] text-slate-500 mt-0.5">{title || ""}</p>
         </div>
         <div className="p-5 space-y-3">
-          {pay.key !== "입금완료" && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
-              ⚠️ 아직 <b>{pay.label}</b> 상태입니다. 보통 입금 확인 후에 제작을 투입합니다.
-            </div>
-          )}
+          {extra}
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">제작관리 프로젝트 번호</label>
-            <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="예: CT-20261203-01"
+            <label className="block text-[11px] text-slate-500 mb-1">프로젝트 번호 또는 주소</label>
+            <input value={raw} onChange={(e) => setRaw(e.target.value)}
+              placeholder={`예: 123  또는  ${MFG_APP_URL}/${k.seg}/123`}
               className="w-full text-sm px-2.5 py-2 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]" />
+            {parsed.wrongKind && (
+              <p className="text-[11px] text-rose-600 font-semibold mt-1">
+                ⚠️ {k.label} 프로젝트가 아닙니다 — 다른 종류의 주소입니다
+              </p>
+            )}
+            {parsed.id && !parsed.wrongKind && (
+              <p className="text-[10px] text-slate-500 mt-1">
+                저장될 ID: <b>{parsed.id}</b> · 바로가기 <span className="text-[#1E3A8A]">{mfgProjectUrl(kind, parsed.id)}</span>
+              </p>
+            )}
             <p className="text-[10px] text-slate-400 mt-1">
-              제작관리 프로그램에서 프로젝트를 만든 뒤 그 번호를 여기에 적어 주세요.
-              <a href={MFG_APP_URL} target="_blank" rel="noopener noreferrer" className="ml-1 text-[#1E3A8A] hover:underline">제작관리 열기 ↗</a>
+              제작관리에서 프로젝트를 만든 뒤 그 주소를 복사해 붙여넣으면 됩니다.
+              <a href={`${MFG_APP_URL}/${k.seg}`} target="_blank" rel="noopener noreferrer"
+                className="ml-1 text-[#1E3A8A] hover:underline">{k.label} 열기 ↗</a>
             </p>
           </div>
-          <div>
-            <label className="block text-[11px] text-slate-500 mb-1">제작 상태</label>
-            <select value={status} onChange={(e) => setStatus(e.target.value)}
-              className="w-full text-sm px-2.5 py-2 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]">
-              {MFG_STATES.filter((x) => x !== "미연결" && x !== "프로젝트 생성 전").map((x) => <option key={x} value={x}>{x}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="block text-[11px] text-slate-500 mb-1">예상 완료일</label>
-            <input type="date" value={due} onChange={(e) => setDue(e.target.value)}
-              className="w-full text-sm px-2.5 py-2 rounded-lg border border-slate-200 outline-none focus:border-[#1E3A8A]" />
-          </div>
+          <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 leading-relaxed">
+            이 프로그램은 제작관리와 자동으로 주고받지 않습니다. 여기 적은 번호로 <b>바로가기만</b> 만듭니다.
+            프로젝트가 삭제되었거나 권한이 없으면 링크를 눌렀을 때 제작관리 쪽에서 안내가 뜹니다.
+          </p>
         </div>
-        <div className="px-5 py-3 border-t border-slate-200 flex justify-end gap-2">
-          <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm">취소</button>
-          <button onClick={save} disabled={busy} className="px-4 py-2 rounded-lg bg-[#1E3A8A] text-white text-sm font-bold disabled:opacity-50">
-            {busy ? "저장 중…" : "저장"}
-          </button>
+        <div className="px-5 py-3 border-t border-slate-200 flex justify-between gap-2">
+          {(record && record.mfgProjectCode)
+            ? <button onClick={() => setRaw("")} className="px-3 py-2 rounded-lg border border-slate-200 text-slate-500 text-xs">연결 해제</button>
+            : <span />}
+          <div className="flex gap-2">
+            <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm">취소</button>
+            <button onClick={save} disabled={busy || parsed.wrongKind}
+              className="px-4 py-2 rounded-lg bg-[#1E3A8A] text-white text-sm font-bold disabled:opacity-50">
+              {busy ? "저장 중…" : "저장"}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -14281,16 +14402,15 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
   const renderCtTable = (list) => (
     <div className="bg-white border border-slate-300 shadow-sm rounded-xl overflow-hidden">
       <table className="w-full text-xs" style={{ tableLayout: "fixed", width: "100%" }}>
-        {/* ⚠️ 발송상태 열이 들어가면서 제품정보가 좁아지지 않도록, 좌우 여유가 있던
-               요청일·청구금액·입금/미수금·작업에서 조금씩 덜어 9%를 만들었다.
-               제품정보는 29%로 여전히 가장 넓다(지시: "제품정보 열이 지나치게 좁아지지 않도록"). */}
+        {/* ⚠️ 발송상태와 고객승인을 한 칸으로 합쳤다(통합 지시서 §6).
+               비워진 9%는 **제품정보에 몰아준다** — 제품명이 더 잘 보이게 하라는 지시.
+               29% → 35%, 통합 상태칸은 "고객승인"과 날짜가 들어가므로 9% → 12%. */}
         <colgroup>
           <col style={{ width: "10%" }} />{/* 요청일 / 관리번호 */}
-          <col style={{ width: "29%" }} />{/* 제품 사진 / 고객사 / 제품명 */}
+          <col style={{ width: "35%" }} />{/* 제품 사진 / 고객사 / 제품명 */}
           <col style={{ width: "10%" }} />{/* 청구금액 */}
           <col style={{ width: "12%" }} />{/* 입금액 / 미수금 */}
-          <col style={{ width: "9%" }} />{/* 발송상태 */}
-          <col style={{ width: "9%" }} />{/* 고객승인 */}
+          <col style={{ width: "12%" }} />{/* 발송·승인상태 */}
           <col style={{ width: "9%" }} />{/* 대금관리 단계 */}
           <col style={{ width: "12%" }} />{/* 작업 */}
         </colgroup>
@@ -14299,16 +14419,15 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
           <th className="text-left px-2 py-3 font-medium">제품정보</th>
           <th className="text-right px-2 py-3 font-medium">청구금액</th>
           <th className="text-right px-2 py-3 font-medium">입금 / 미수금</th>
-          <th className="text-center px-2 py-3 font-medium">발송상태</th>
-          <th className="text-center px-2 py-3 font-medium">고객승인</th>
+          <th className="text-center px-2 py-3 font-medium">발송·승인상태</th>
           <th className="text-center px-2 py-3 font-medium">대금관리</th>
           <th className="text-center px-2 py-3 font-medium">작업</th>
         </tr></thead>
         <tbody className="divide-y divide-slate-100">
           {list.map((s, idx) => {
             const pay = getCtPayInfo(s);
-            const appr = getCtApprovalState(s, docVersions);   // ⚠️ CT 전용 승인 칸을 본다(§11)
-            const ship = getSampleShipState(s);                // 🚚 발송 여부 — 대금과 완전히 별개 축
+            const ship = getSampleShipState(s);                // 🚚 발송 기록만 보는 값(발송 기록 모달이 쓴다)
+            const sa = getCtSendApprovalState(s, docVersions); // 🚚✅ 목록에 보여줄 통합 상태
             const bill = getSampleBillingState(s, docVersions);
             const thumb = sampleThumb(s, products);
             const gate = canCtSettle(s);
@@ -14352,6 +14471,10 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                         {s.invoiceQty ? `${s.invoiceQty}개` : ""}
                         {bill.key !== "미청구" && <span className={"ml-1 px-1 py-0.5 rounded font-bold " + bill.cls}>{bill.label}</span>}
                       </div>
+                      {/* 🏭 샘플제작 연결 배지 — 제품정보 칸 안에 작게 넣어 열을 늘리지 않는다(연동 §2) */}
+                      <div className="mt-1">
+                        <MfgLinkBadge record={s} kind="sample" onEdit={(r) => setMfgEditSample(r)} />
+                      </div>
                     </div>
                   </div>
                 </td>
@@ -14377,24 +14500,26 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                   {sampleLastPaidDate(s) && <div className="text-[9px] text-slate-400">{String(sampleLastPaidDate(s)).slice(0, 10)}</div>}
                 </td>
 
-                {/* ⑤ 발송상태 — 물건이 나갔는가. 대금관리(돈)와 섞지 않으려고 열을 따로 둔다.
-                    눌러서 발송 기록을 남길 수 있다 — 1차 일반샘플과 **같은 칸**(dispatchDate·status·statusLogs)에 쓴다. */}
-                <td className="px-2 py-2.5 align-middle text-center cursor-pointer"
-                  onClick={(e) => { e.stopPropagation(); setShipSample(s); }}
-                  title={ship.key === "발송완료"
-                    ? `발송 ${ship.date || "-"}${ship.by ? ` (${ship.by})` : ""}${ship.method ? ` · ${ship.method}` : ""}\n\n클릭하면 발송 기록을 고칠 수 있습니다`
-                    : "아직 발송 기록이 없습니다. 클릭하면 발송일·배송방식을 기록할 수 있습니다"}>
-                  <span className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap " + ship.cls}>{ship.label}</span>
-                  {ship.date && <div className="text-[10px] text-slate-400 mt-0.5 whitespace-nowrap">{ship.date}</div>}
+                {/* ⑤ 발송·승인상태 — 발송대기 → 발송완료 → 고객승인 한 칸(§6).
+                    ⚠️ 고객승인은 고객만 만들 수 있는 기록이라 직원이 여기서 바꿀 수 없다(§4).
+                       아직 승인 전일 때만 눌러서 발송 기록을 남길 수 있다. */}
+                <td className={"px-2 py-2.5 align-middle text-center " + (sa.key === "고객승인" ? "" : "cursor-pointer")}
+                  onClick={(e) => { e.stopPropagation(); if (sa.key !== "고객승인") setShipSample(s); }}
+                  title={sa.key === "고객승인"
+                    ? `고객승인 ${sa.at || "-"}${sa.by ? ` (${sa.by})` : ""}` +
+                      (sa.shipDate ? `\n발송 ${sa.shipDate}${sa.shipBy ? ` (${sa.shipBy})` : ""}` : "") +
+                      (sa.odd ? `\n\n⚠️ ${sa.oddText}` : "") +
+                      "\n\n고객이 남긴 기록이라 여기서 바꿀 수 없습니다"
+                    : sa.key === "발송완료"
+                    ? `발송 ${sa.at || "-"}${sa.by ? ` (${sa.by})` : ""}\n아직 고객 승인 전입니다\n\n클릭하면 발송 기록을 고칠 수 있습니다`
+                    : "아직 발송 기록이 없습니다.\n인보이스 저장·발송본 확정·안내문 복사만으로는 발송완료가 되지 않습니다.\n\n클릭하면 발송일·배송방식을 기록할 수 있습니다"}>
+                  <span className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap " + sa.cls}>{sa.label}</span>
+                  {sa.odd && <span className="ml-1 text-[11px] text-amber-600" title={sa.oddText}>⚠️</span>}
+                  {sa.reapprove && <div className="text-[10px] text-amber-700 font-bold mt-0.5 whitespace-nowrap" title="승인 뒤에 더 새 발송본을 보냈습니다">재승인 필요</div>}
+                  {sa.at && <div className="text-[10px] text-slate-400 mt-0.5 whitespace-nowrap">{String(sa.at).slice(0, 10)}</div>}
                 </td>
 
-                {/* ⑥ 고객승인 — 입금과 완전히 별개 축이다(§11) */}
-                <td className="px-2 py-2.5 align-middle text-center"
-                  title={appr.at ? `승인 ${appr.at}` : "고객이 승인링크에서 승인하면 표시됩니다"}>
-                  <span className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap " + appr.cls}>{appr.label}</span>
-                </td>
-
-                {/* ⑦ 대금관리 단계 */}
+                {/* ⑥ 대금관리 단계 */}
                 <td className="px-2 py-2.5 align-middle text-center">
                   <span className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap border " + pay.info.chip}
                     title={pay.stage === "settled"
@@ -14405,7 +14530,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                   {pay.partial && <div className="text-[10px] text-amber-700 font-bold mt-0.5">부분입금</div>}
                 </td>
 
-                {/* ⑧ 작업 — 단계 변경 버튼 + 기존 아이콘(§10). 버튼 크기를 일정하게 맞춘다 */}
+                {/* ⑦ 작업 — 단계 변경 버튼 + 기존 아이콘(§10). 버튼 크기를 일정하게 맞춘다 */}
                 <td className="px-2 py-2.5 align-middle" onClick={(e) => e.stopPropagation()}>
                   <div className="flex flex-col items-center gap-1.5">
                     {pay.stage === "billed" && (
@@ -14836,7 +14961,20 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
       {payEditSample && <SamplePaymentModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === payEditSample.id) || payEditSample} onClose={() => setPayEditSample(null)} onUpdate={onUpdate} />}
       {shipSample && <CtShipModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === shipSample.id) || shipSample} onClose={() => setShipSample(null)} onUpdate={onUpdate} />}
       {settleSample && <CtSettleModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === settleSample.id) || settleSample} onClose={() => setSettleSample(null)} onUpdate={onUpdate} />}
-      {mfgEditSample && <SampleMfgLinkModal sample={(samples || []).find((x) => x.id === mfgEditSample.id) || mfgEditSample} onClose={() => setMfgEditSample(null)} onUpdate={onUpdate} />}
+      {/* 🏭 제작관리 연결 — 본품 목록과 **같은 모달**을 쓴다(§3 중복 구현 금지).
+          CT는 kind="sample"이라 /samples/<ID>로 연결되고, 본품 주소를 붙여넣으면 저장 전에 막힌다(§4). */}
+      {mfgEditSample && (() => {
+        const rec = (samples || []).find((x) => x.id === mfgEditSample.id) || mfgEditSample;
+        const pay = getSamplePaymentState(rec);
+        return <MfgLinkModal record={rec} kind="sample"
+          title={`${rec.clientName || "-"} · ${rec.productName || "-"}`}
+          extra={pay.key !== "입금완료" ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+              ⚠️ 아직 <b>{pay.label}</b> 상태입니다. 보통 입금 확인 후에 제작을 투입합니다.
+            </div>
+          ) : null}
+          onClose={() => setMfgEditSample(null)} onUpdate={onUpdate} />;
+      })()}
       {/* 📋 진행관리 팝업 — 1차 일반샘플 전용이다.
           ⚠️ 2차 CT샘플에서는 열리지 않는다(가독성 지시서 §3·추가 지시 1).
              목록에서 버튼을 이미 뺐지만, 다른 경로로 열리는 일이 없도록 여기서 한 번 더 막는다.
@@ -15248,6 +15386,25 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
   /* 📑 인보이스 복제 — 기존 건을 그대로 복사해 새 인보이스로 만든다.
      ⚠️ 발송·승인 이력(sentBy, sentAt, consent 계열, emergencyApproved 계열)은 절대 복사하지 않는다.
         복사본이 이미 발송·승인된 것처럼 보이면 상태 배지가 거짓말을 하게 되기 때문. */
+  /* 🏭 인보이스의 몇 칸만 고치는 작은 저장 — 제작관리 프로젝트 연결에 쓴다.
+     ⚠️ 넘겨받은 patch만 쓴다. 금액·수금단계·승인·발송본은 건드리지 않는다(연동 지시서 §7).
+     ⚠️ 저장 실패를 조용히 넘기지 않고 false를 돌려줘, 호출부가 "저장된 척"하지 않게 한다. */
+  const updateInvoiceFields = async (iv, patch) => {
+    if (!iv || !iv.id || !patch) return false;
+    const next = { ...patch, updatedAt: nowDateTimeStr(), updatedBy: currentUserName || "" };
+    setInvoiceList((prev) => prev.map((x) => (x.id === iv.id ? { ...x, ...next } : x)));
+    setInvoiceData((prev) => (prev && prev.id === iv.id ? { ...prev, ...next } : prev));
+    try {
+      if (FIREBASE_ENABLED && typeof iv.id === "string") await fsUpdate(COLLECTIONS.invoices, iv.id, next);
+      return true;
+    } catch (e) {
+      console.error("인보이스 부분 저장 실패:", e);
+      /* 화면을 되돌려 실제 저장값과 어긋나지 않게 한다 */
+      setInvoiceList((prev) => prev.map((x) => (x.id === iv.id ? iv : x)));
+      return false;
+    }
+  };
+
   const duplicateInvoice = async (iv) => {
     if (!iv) return;
     if (!window.confirm(`"${iv.clientName}" 인보이스(${iv.code})를 복제해 새 인보이스로 작성할까요?\n\n금액·품목은 그대로 복사되고, 발송·승인 이력은 초기화됩니다.`)) return;
@@ -18459,6 +18616,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       {view === "invoices" && (
         <InvoiceListView
           invoices={invoiceList} isAdmin={isAdmin} products={productsList}
+          onUpdateInvoice={updateInvoiceFields}
           onOpenInvoice={(iv, mode) => setInvoiceData({ ...iv, readOnly: mode === "view" })} // 👁️=조회전용 / ✏️=편집
           onDuplicate={duplicateInvoice}
           onDelete={deleteInvoiceRecord}
