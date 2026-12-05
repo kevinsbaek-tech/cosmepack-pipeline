@@ -12577,8 +12577,11 @@ function SampleApprovalSendModal({ sample, kind, qty, grandTotal, supplyTotal, e
             onClick={async () => {
               if (!window.confirm("카카오톡으로 실제 전달을 마치셨습니까?\n\n확인을 누르면 발송 이력에 기록됩니다.")) return;
               if (sentVer && onMarkSent) { const ok = await onMarkSent(sentVer, "카카오톡"); if (!ok) return; }
+              /* ⚠️ onSent가 실제 저장까지 끝내고 성공 여부를 돌려준다(통합 지시서 §3).
+                 저장이 실패했는데 "✅ 기록되었습니다"로 바꿔 두면, 직원은 보냈다고 믿는데
+                 목록은 발송대기로 남아 서로 어긋난다. 성공했을 때만 버튼을 잠근다. */
+              if (onSent) { const saved = await onSent(); if (saved === false) return; }
               setRecorded(true);
-              if (onSent) onSent();
             }}
             disabled={recorded}
             className="w-full px-3 py-2.5 rounded-lg bg-amber-400 text-slate-900 text-sm font-bold disabled:opacity-60">
@@ -13048,8 +13051,13 @@ function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpd
   // SAMPLE_STATUS_LABELS["발송"]이 곧 "발송완료"이므로, 진행단계 값으로는 "발송"을 넣는 것이 이 시스템의 정식 표기다.
   const [showApprovalSend, setShowApprovalSend] = useState(false); // 📲 고객 승인링크 발송 모달
   const [showSendModal, setShowSendModal] = useState(false);
-  const sendComplete = (channel) => {
-    if (onUpdate) onUpdate(sample, {
+  /* ⚠️ **서버에 저장된 뒤에만** 발송완료로 친다(통합 지시서 §3).
+     예전에는 저장 결과를 버리고 창부터 닫아서, 통신이 끊긴 상태에서도 화면만 발송완료로
+     보이고 새로고침하면 되돌아갔다. updateSample은 성공 여부를 돌려주므로 그 값을 본다.
+     돌려주는 true/false는 호출부(④ 실제 발송했습니다 버튼)가 쓴다. */
+  const sendComplete = async (channel) => {
+    if (!onUpdate) return false;
+    const ok = await onUpdate(sample, {
       ...buildSampleStatusPatch(sample, "발송", sample.assignee || ""), // status + statusLogs(담당자·일시) 동시 기록
       sentBy: sample.assignee || "",
       sentAt: nowDateTimeStr(),
@@ -13059,7 +13067,12 @@ function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpd
          고객승인은 고객이 승인 페이지에서 직접 눌러 ctConsentStatus가 저장될 때만 켜진다.
          ⚠️ 1차 일반샘플(SampleInvoiceModal)의 발송완료는 기존 동작 그대로 두었다. */
     });
+    if (ok === false) {
+      window.alert("발송완료 기록을 저장하지 못했습니다.\n통신 상태를 확인한 뒤 다시 시도해 주세요.\n\n저장되지 않았으므로 목록은 그대로 '발송대기'로 남습니다.");
+      return false;
+    }
     setShowSendModal(false);
+    return true;
   };
 
   return (
