@@ -310,7 +310,10 @@ function sampleDocForSnapshot(sample, kind) {
   const supply = qty * unit + extra;
   return {
     id: sm.id,
-    code: sm.code || sm.sampleCode || String(sm.id || ""),
+    /* 발송본에 찍히는 번호 — CT는 인보이스번호를 우선 쓴다.
+       ⚠️ 번호를 바꾼 뒤 새로 확정한 발송본만 새 번호를 갖는다. 이미 확정된 발송본은
+          그때 값을 그대로 보존한다(원본을 다시 읽지 않는 구조라 저절로 그렇게 된다 · §5). */
+    code: (isCt && ctInvoiceNoOf(sm)) || sm.code || sm.sampleCode || String(sm.id || ""),
     clientName: d.clientName || sm.clientName || "",
     createdAt: d.writeDate || sm.createdAt || "",
     items: [{
@@ -4654,6 +4657,51 @@ function getSampleShipState(s) {
     };
   }
   return { key: "발송대기", label: "발송대기", cls: "bg-slate-100 text-slate-500", date: "", by: "", method: r.shippingMethod || "" };
+}
+
+/* ===================== 🚚✅ CT샘플 발송·승인 통합 상태 (통합 지시서 §1~§5) =====================
+   목록에서 발송상태와 고객승인을 한 칸으로 합친다: 발송대기 → 발송완료 → 고객승인.
+
+   ⚠️ 상태는 **실제 기록으로만** 판정한다. 저장된 상태 필드를 믿지 않는다(§5).
+      • 고객승인 … isSampleConsented(s,"ct") — 고객이 승인 버튼을 눌러 서버에 남은 기록
+      • 발송완료 … sentAt/sentBy(④ 실제 발송했습니다) 또는 dispatchDate/statusLogs.shipped(발송 기록 모달)
+      • 그 외   … 발송대기
+
+   ⚠️ 발송본 확정·링크 복사·안내문 복사·PDF 다운로드·승인링크 미리보기로는 발송완료가 되지 않는다(§3).
+      그 동작들은 sentAt을 쓰지 않기 때문에 여기서도 자연히 발송대기로 남는다.
+   ⚠️ 고객이 링크를 열어보기만 한 것도 승인이 아니다 — 열람 기록이 아니라 승인 기록만 본다(§4).
+   ⚠️ 대금관리(청구·입금·정산)와 완전히 별개다. 어느 쪽도 상대를 자동으로 바꾸지 않는다(§7). */
+function getCtSendApprovalState(s, versions) {
+  const r = s || {};
+  const ship = getSampleShipState(r);
+  const approved = isSampleConsented(r, "ct");
+  const appr = approved ? getCtApprovalState(r, versions) : null;
+
+  if (approved) {
+    /* §5 — 승인 기록이 있으면 발송 기록이 비어 있어도 승인을 우선한다(기록을 지어내지 않는다).
+       대신 뭔가 어긋났다는 표시를 남겨 담당자가 따로 확인할 수 있게 한다. */
+    const odd = ship.key !== "발송완료";
+    return {
+      key: "고객승인", label: "고객승인", cls: "bg-emerald-100 text-emerald-800",
+      at: (appr && appr.at) || "", by: r.ctConsentSignerName || r.consentSignerName || "",
+      reapprove: !!(appr && appr.key === "재승인필요"),
+      odd: odd,
+      oddText: odd ? "고객 승인 기록은 있으나 발송완료 기록이 없습니다. 확인이 필요합니다." : "",
+      shipDate: ship.date, shipBy: ship.by,
+    };
+  }
+  if (ship.key === "발송완료") {
+    return {
+      key: "발송완료", label: "발송완료", cls: "bg-sky-100 text-sky-800",
+      at: ship.date, by: ship.by, reapprove: false, odd: false, oddText: "",
+      shipDate: ship.date, shipBy: ship.by,
+    };
+  }
+  return {
+    key: "발송대기", label: "발송대기", cls: "bg-slate-100 text-slate-500",
+    at: "", by: "", reapprove: false, odd: false, oddText: "",
+    shipDate: "", shipBy: "",
+  };
 }
 
 /* 문서 ID 뒷자리를 쓰는 **임시 관리번호**. 정식 인보이스번호(ctInvoiceNo)가 아직 없는 건에만 보인다.
@@ -12338,6 +12386,7 @@ function SampleApprovalSendModal({ sample, kind, qty, grandTotal, supplyTotal, e
       `요청하신 CT 맞춤 샘플 제작 인보이스가 발행되었습니다.\n` +
       `아래 전용 링크에서 커스텀 사양과 제작 비용을 확인하실 수 있습니다.\n\n` +
       `─── CT샘플 인보이스 요약 ───\n` +
+      (ctInvoiceNoOf(sample) ? `• 인보이스번호 : ${ctInvoiceNoOf(sample)}\n` : "") +
       `• 제작 품목 : ${shortenForMessage(productName)}\n` +
       `• 청구 금액 : ₩${amount.toLocaleString()} (부가세 별도)\n` +
       `• 열람 기한 : 발행일로부터 30일\n` +
@@ -12814,7 +12863,7 @@ function buildCtSpecText(s) {
   return parts.join("\n");
 }
 
-function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpdate, onClose, readOnly, publicView, clients, docVersions, onCreateVersion, onMarkSent }) {
+function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpdate, onClose, readOnly, publicView, clients, docVersions, onCreateVersion, onMarkSent, allSamples }) {
   // publicView: 고객용 승인 페이지 전용 — 오버레이/툴바/좌측 편집폼 없이 A4 용지만 단독 렌더링
 
   const matchedProduct = (products || []).find((p) => p.name === sample.productName);
@@ -12824,6 +12873,14 @@ function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpd
   const fallbackImage = pickImg(sample) || pickImg(matchedProduct) || pickImg(proposalItem) || pickImg(linkedProposal);
   const draft = sample.ctInvoiceDraft || {}; // 일반 인보이스(invoiceDraft)와 저장 키를 분리 — 서로 덮어쓰지 않게
 
+  /* 📄 인보이스번호 — 저장된 번호가 있으면 그대로 쓰고, 없으면(신규) 채번 규칙으로 자동 생성한다.
+     본품 인보이스의 code 입력과 같은 방식이다: 자동 생성 뒤에도 담당자가 자유롭게 고칠 수 있다.
+     ⚠️ 여기서 만든 번호는 아직 저장되지 않는다 — [저장]을 눌러야 Firestore에 들어간다. */
+  /* ⚠️ 고객 승인화면(publicView)과 조회 모드(readOnly)에서는 **채번하지 않는다**.
+     저장되지 않은 번호를 고객에게 보여주면 나중에 실제 저장된 번호와 달라진다.
+     이 경우 번호가 없으면 빈 값으로 두고, A4에서도 INVOICE NO. 줄이 통째로 빠진다. */
+  const [invoiceNo, setInvoiceNo] = useState(() =>
+    ctInvoiceNoOf(sample) || ((publicView || readOnly) ? "" : nextCtInvoiceNo(allSamples, todayStr())));
   const [clientName, setClientName] = useState(draft.clientName || sample.clientName || "");
   // todayStr()은 "20260815"처럼 대시가 없어 <input type="date">가 값을 못 읽는다 → 대시 형식(todayDisplay)을 써야 달력에 정상 표시됨
   const [writeDate, setWriteDate] = useState(draft.writeDate || todayDisplay());
@@ -12861,6 +12918,10 @@ function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpd
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fallbackImage]);
 
+  /* 같은 번호를 쓰는 다른 CT샘플 — 저장 직전에만 알려준다(타이핑 도중 경고가 뜨면 번호를 못 고친다).
+     본품과 달리 CT는 분할 발행이 없으므로 **중복이면 저장을 막는다**(지시서 §4). */
+  const noOwner = findCtInvoiceNoOwner(allSamples, sample.id, invoiceNo);
+
   const productAmt = Number(unitPrice) || 0; // ⚠️ 수량을 곱하지 않는다(맞춤 제작 실비 총액 그대로)
   // "단가(ea)" 칸에는 총액을 수량으로 나눈 환산 단가를 참고용으로 표기(수량 0/1이면 의미 없으므로 "-")
   const unitConverted = (Number(qty) || 0) > 1 ? productAmt / Number(qty) : null;
@@ -12873,8 +12934,22 @@ function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpd
 
   // 좌측 입력값 + 미리보기에서 고친 문구를 전부 샘플 레코드에 저장 — 인쇄/저장시 자동 호출
   const persistToSample = () => {
-    if (!onUpdate || readOnly) return;
+    if (!onUpdate || readOnly) return false;
+    /* 📄 번호 확정 — 본품 인보이스의 handleSave와 같은 순서로 따진다.
+       ① 비워 두면 기존 번호를 되살린다(번호 없는 인보이스는 목록·발송문구에서 식별이 불가능해진다).
+          기존 번호도 없으면 새로 채번한다 — 빈 번호로 저장되는 일이 없게.
+       ② 중복이면 저장하지 않는다. CT는 분할 발행이 없어 같은 번호를 쓸 이유가 없다(§4). */
+    let finalNo = String(invoiceNo || "").trim();
+    if (!finalNo) {
+      finalNo = ctInvoiceNoOf(sample) || nextCtInvoiceNo(allSamples, todayStr());
+      setInvoiceNo(finalNo); // 입력칸도 되돌려 화면과 저장값이 어긋나지 않게 한다
+    } else if (noOwner) {
+      window.alert(`이미 쓰이고 있는 인보이스번호입니다.\n\n   ${finalNo}\n   → ${noOwner.clientName || "고객사 미지정"}\n\n다른 번호를 입력해 주세요.`);
+      return false;
+    }
+    /* ⚠️ sample.id(Firestore 문서 ID)는 건드리지 않는다. 번호는 표시용 칸(ctInvoiceNo)일 뿐이다(§5). */
     onUpdate(sample, {
+      ctInvoiceNo: finalNo,
       invoiceQty: Number(qty) || 1,
       invoiceAmount: grandTotal, // 목록의 "청구금액" 열에 그대로 반영됨
       ctInvoiceDraft: {
@@ -12883,9 +12958,10 @@ function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpd
         completionDate, customNote, expectedRemark, expressRemark, greetingLines, footerLines,
       },
     });
+    return true;
   };
   const handleSaveClick = () => {
-    persistToSample();
+    if (persistToSample() === false) return;   // 중복번호면 저장하지 않고 머문다
     setSavedFlash(true);
     setTimeout(() => setSavedFlash(false), 2000);
   };
@@ -12953,6 +13029,17 @@ function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpd
           {!publicView && (
           <fieldset disabled={readOnly} className="p-5 border-r border-slate-200 overflow-y-auto max-h-[calc(100vh-120px)] pr-2 no-print" style={{ minHeight: 0 }}>
             <div className="text-sm font-bold text-slate-800 mb-3">🧪 CT 샘플 인보이스 입력</div>
+            {/* 📄 인보이스번호 — 본품 인보이스와 같이 자동 생성된 번호를 그대로 쓰거나 직접 고친다.
+                ⚠️ 번호를 바꿔도 Firestore 문서 ID는 그대로다 — 이미 보낸 고객 승인링크는 계속 열린다(§5). */}
+            <Field label="인보이스번호 (주문번호)" hint="자동 생성됩니다. 고객사 요구에 맞춰 직접 고칠 수 있습니다">
+              <input className={inputCls} value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)}
+                placeholder={`예: ${CT_INVOICE_NO_PREFIX}${todayStr()}-001`} />
+              {noOwner && (
+                <p className="text-[11px] text-rose-600 font-semibold mt-1">
+                  ⚠️ 이미 쓰이고 있는 번호입니다 → {noOwner.clientName || "고객사 미지정"}
+                </p>
+              )}
+            </Field>
             <Field label="고객사명"><ClientNameInput clients={clients} value={clientName} onChange={setClientName} className={inputCls} /></Field>
             <Field label="작성일자"><input type="date" className={inputCls} value={writeDate} onChange={(e) => changeWriteDate(e.target.value)} /></Field>
             <Field label="예상 제작완료일자" hint="작성일자 +15일이 기본값입니다">
@@ -12998,6 +13085,8 @@ function CtSampleInvoiceModal({ sample, products, proposals, supplierLogo, onUpd
                   <div className="mb-1.5">{clientName} <span className="ml-1">貴下</span></div>
                   <div className="mb-1.5">청구금액 : <b>{won(grandTotal)}</b> <span className="text-slate-400">(부가세 포함)</span></div>
                   <div>작성일자 : {writeDate} <span className="text-slate-400">(유효기간:30일)</span></div>
+                  {/* 인보이스번호 — 인쇄물·PDF·고객 승인화면(publicView)에 모두 같은 값이 찍힌다(§3) */}
+                  {invoiceNo && <div>INVOICE NO. : {invoiceNo}</div>}
                   {sample.sentAt && <div>발송일자 : {sample.sentAt}</div>}
                   {/* 고객이 승인한 건만 인쇄물에도 승인일자가 함께 찍힌다 */}
                   {getSampleApproval(sample).approved && (
@@ -13129,7 +13218,7 @@ function ShippingFeeSettingsModal({ shippingFees, shippingFeeNotes, onSave, onCl
   );
 }
 
-function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecrementStock, supplierLogo, shippingFees, shippingFeeNotes, onSaveShippingFees, currentUserName, isAdmin, onUpdate, onDelete, onAddMemo, onDeleteMemo, clients, docVersions, onCreateVersion, onMarkSent}) {
+function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecrementStock, supplierLogo, shippingFees, shippingFeeNotes, onSaveShippingFees, currentUserName, isAdmin, onUpdate, onDelete, onAddMemo, onDeleteMemo, clients, docVersions, onCreateVersion, onMarkSent, allSamples}) {
   const [showInvoice, setShowInvoice] = useState(false);
   const [showAnnounce, setShowAnnounce] = useState(false);
 
@@ -13337,7 +13426,7 @@ function SampleCard({ sample, accounts, products, proposals, sampleStock, onDecr
       {showAnnounce && <SampleAnnounceModal shippingFees={fees} onClose={() => setShowAnnounce(false)} />}
       {showInvoice && (
         getSampleType(sample) === "ct" ? (
-          <CtSampleInvoiceModal docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} sample={sample} products={products} proposals={proposals} supplierLogo={supplierLogo} onUpdate={onUpdate} onClose={() => setShowInvoice(false)} />
+          <CtSampleInvoiceModal allSamples={allSamples} docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} sample={sample} products={products} proposals={proposals} supplierLogo={supplierLogo} onUpdate={onUpdate} onClose={() => setShowInvoice(false)} />
         ) : (
           <SampleInvoiceModal docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} sample={sample} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={fees} shippingFeeNotes={shippingFeeNotes || DEFAULT_SAMPLE_SHIPPING_FEE_NOTES} onUpdate={onUpdate} onClose={() => setShowInvoice(false)} />
         )
@@ -14099,7 +14188,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
       if (q) {
         /* 검색 대상 — 고객사명 · 제품명 · 관리번호(문서 ID 뒷자리와 전체 ID 둘 다).
            ⚠️ 목록을 일부만 불러와 과거 자료가 검색되지 않는 일이 없도록, 잘라내기 전 전체에서 찾는다(§8). */
-        const hay = [s.clientName, s.productName, ctSampleRefNo(s), String(s.id || "")]
+        const hay = [s.clientName, s.productName, ctInvoiceNoOf(s), ctSampleRefNo(s), String(s.id || "")]
           .map((x) => String(x || "").toLowerCase()).join(" ");
         if (hay.indexOf(q) < 0) return false;
       }
@@ -14232,8 +14321,12 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                   <div className="text-slate-500 text-xs">{sampleRequestDate(s)}</div>
                   {/* ⚠️ CT샘플에는 인보이스번호 필드가 없다. 없는 번호를 지어내지 않고
                       문서 ID 뒷자리를 '관리번호'로만 보여준다(검색도 이 값으로 된다). */}
-                  <div className="text-[10px] text-slate-400 mt-0.5" title={`관리번호(문서 ID 뒷자리) · 전체 ID: ${s.id}`}>
-                    #{ctSampleRefNo(s)}
+                  {/* 정식 인보이스번호가 있으면 그것을, 아직 없으면 문서 ID 뒷자리를 임시 관리번호로 보여준다 */}
+                  <div className={"text-[10px] mt-0.5 truncate " + (ctInvoiceNoOf(s) ? "text-slate-500 font-medium" : "text-slate-400")}
+                    title={ctInvoiceNoOf(s)
+                      ? `인보이스번호 ${ctInvoiceNoOf(s)}\n문서 ID: ${s.id}`
+                      : `아직 인보이스번호가 없습니다(문서 ID 뒷자리로 표시)\n전체 ID: ${s.id}`}>
+                    {ctDisplayNo(s)}
                   </div>
                 </td>
 
@@ -14735,7 +14828,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
       )}
       {invoiceSample && (
         getSampleType(invoiceSample) === "ct" ? (
-          <CtSampleInvoiceModal docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} readOnly={invoiceViewMode === "view"} sample={invoiceSample} products={products} proposals={proposals} supplierLogo={supplierLogo} onUpdate={onUpdate} onClose={() => setInvoiceSampleId(null)} />
+          <CtSampleInvoiceModal allSamples={samples} docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} readOnly={invoiceViewMode === "view"} sample={invoiceSample} products={products} proposals={proposals} supplierLogo={supplierLogo} onUpdate={onUpdate} onClose={() => setInvoiceSampleId(null)} />
         ) : (
           <SampleInvoiceModal docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} readOnly={invoiceViewMode === "view"} sample={invoiceSample} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onUpdate={onUpdate} onClose={() => setInvoiceSampleId(null)} />
         )
@@ -14751,7 +14844,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
           ⚠️ 컴포넌트 자체(SampleDetailModal·SampleCard)는 손대지 않았다 — 일반샘플이 그대로 쓴다. */}
       {detailSample && getSampleType(detailSample) !== "ct" && (
         <SampleDetailModal onClose={() => setDetailSample(null)}>
-          <SampleCard docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} sample={detailSample} accounts={accounts} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onSaveShippingFees={onSaveShippingFees} currentUserName={currentUserName} isAdmin={isAdmin} onUpdate={onUpdate} onDelete={(s) => { onDelete(s); setDetailSample(null); }} onAddMemo={onAddMemo} onDeleteMemo={onDeleteMemo} />
+          <SampleCard allSamples={samples} docVersions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent} clients={clients} sample={detailSample} accounts={accounts} products={products} proposals={proposals} sampleStock={sampleStock} onDecrementStock={onDecrementStock} supplierLogo={supplierLogo} shippingFees={shippingFees} shippingFeeNotes={shippingFeeNotes} onSaveShippingFees={onSaveShippingFees} currentUserName={currentUserName} isAdmin={isAdmin} onUpdate={onUpdate} onDelete={(s) => { onDelete(s); setDetailSample(null); }} onAddMemo={onAddMemo} onDeleteMemo={onDeleteMemo} />
         </SampleDetailModal>
       )}
     </main>
