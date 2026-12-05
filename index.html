@@ -4631,6 +4631,31 @@ function getCtApprovalState(s, versions) {
   return { key: "승인완료", label: "승인완료", cls: "bg-emerald-100 text-emerald-800", at: at };
 }
 
+/* 🚚 CT샘플 발송상태 (발송상태 컬럼 지시) — 대금관리와 **완전히 다른 축**이다.
+     발송상태: 물건이 고객에게 나갔는가
+     대금관리: 돈을 받았는가
+   둘을 한 칸에 섞으면 "입금은 됐는데 아직 안 보낸 건"을 찾을 수 없으므로 열을 따로 둔다.
+
+   ⚠️ 새 필드를 만들지 않는다. 1차 일반샘플이 이미 쓰고 있는 칸을 그대로 읽는다:
+        dispatchDate(발송일) · status("발송"/"수령"/"종료") · statusLogs.shipped
+      그래서 과거에 일반샘플로 등록돼 발송까지 끝난 뒤 CT로 넘어온 건도 바로 발송완료로 보인다.
+   ⚠️ CT 인보이스 안의 dispatchDate는 '택배발송 **예정**일자'라 뜻이 다르다. 여기서는 보지 않는다. */
+const SAMPLE_SHIPPED_STATUSES = ["발송", "수령", "종료"];
+function getSampleShipState(s) {
+  const r = s || {};
+  const log = (r.statusLogs && r.statusLogs.shipped) || null;
+  const date = String(r.dispatchDate || (log && log.date) || "").slice(0, 10);
+  const byStatus = SAMPLE_SHIPPED_STATUSES.indexOf(r.status) >= 0;
+  if (date || byStatus) {
+    return {
+      key: "발송완료", label: "발송완료", cls: "bg-sky-100 text-sky-800",
+      date: date, by: r.dispatchConfirmedBy || (log && log.worker) || "",
+      method: r.shippingMethod || "",
+    };
+  }
+  return { key: "발송대기", label: "발송대기", cls: "bg-slate-100 text-slate-500", date: "", by: "", method: r.shippingMethod || "" };
+}
+
 /* CT샘플에는 인보이스번호 필드가 없다 — 없는 번호를 지어내지 않고 문서 ID 뒷자리를 관리번호로 보여준다.
    ⚠️ 이것은 표시용 식별자일 뿐이며, 저장되거나 고객에게 나가는 번호가 아니다. */
 function ctSampleRefNo(s) {
@@ -13786,6 +13811,88 @@ function SampleMfgLinkModal({ sample, onClose, onUpdate }) {
   );
 }
 
+/* 🚚 CT샘플 발송 기록 모달.
+   ⚠️ 새 필드를 만들지 않는다 — 1차 일반샘플의 단계 변경이 쓰는 helper(buildSampleStatusPatch)를
+      그대로 불러서 dispatchDate · status · statusLogs.shipped · dispatchConfirmedBy에 똑같이 쓴다.
+      그래서 나중에 이 건을 일반샘플 화면에서 봐도 발송 이력이 정상으로 보인다.
+   ⚠️ 이것은 '제작 진행단계 관리'가 아니다. 구형 진행관리 팝업(고객요청→주문발주→…)은 CT에서 여전히 열리지 않는다.
+      여기서는 발송 한 가지만 기록한다. */
+function CtShipModal({ sample, currentUserName, onClose, onUpdate }) {
+  const cur = getSampleShipState(sample);
+  const [date, setDate] = useState(cur.date || todayDisplay());
+  const [method, setMethod] = useState(sample.shippingMethod || "항공");
+  const [busy, setBusy] = useState(false);
+  const alreadyShipped = cur.key === "발송완료";
+
+  const save = async () => {
+    if (!date) { window.alert("발송일을 입력해 주세요."); return; }
+    setBusy(true);
+    try {
+      /* 이미 발송완료인 건을 고칠 때는 단계를 되돌리지 않는다(수령·종료까지 간 건을 "발송"으로 끌어내리면 안 된다).
+         처음 기록할 때만 status를 "발송"으로 올린다. */
+      const patch = alreadyShipped
+        ? { dispatchDate: date, shippingMethod: method }
+        : { ...buildSampleStatusPatch(sample, "발송", currentUserName || ""), dispatchDate: date, shippingMethod: method };
+      const ok = await onUpdate(sample, patch);
+      if (ok === false) { window.alert("발송 기록을 저장하지 못했습니다. 통신 상태를 확인한 뒤 다시 시도해 주세요."); return; }
+      onClose();
+    } finally { setBusy(false); }
+  };
+
+  const clear = async () => {
+    if (!window.confirm("발송 기록을 지우고 '발송대기'로 되돌립니다.\n\n입금 기록·고객 승인·발송본은 그대로 유지됩니다.\n계속할까요?")) return;
+    setBusy(true);
+    try {
+      /* ⚠️ 날짜만 비운다("" — Firestore가 undefined를 거부). status·statusLogs는 건드리지 않아
+         과거 진행 이력이 그대로 남는다(기존 진행정보 보존 원칙). */
+      const ok = await onUpdate(sample, { dispatchDate: "" });
+      if (ok === false) { window.alert("저장하지 못했습니다. 다시 시도해 주세요."); return; }
+      onClose();
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[60] p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl w-full max-w-sm overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-slate-200">
+          <h3 className="text-sm font-bold text-slate-800">🚚 발송 기록</h3>
+          <p className="text-[11px] text-slate-500 mt-0.5">{sample.clientName || "-"} · {sample.productName || "-"}</p>
+        </div>
+        <div className="p-5 space-y-3">
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">발송일</label>
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#1E3A8A]" />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">배송방식</label>
+            <select value={method} onChange={(e) => setMethod(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#1E3A8A]">
+              {["항공", "해운", "국내택배", "직접전달", "기타"].map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </div>
+          <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 leading-relaxed">
+            발송상태는 대금관리(청구·입금·정산)와 별개입니다. 여기서 기록해도 입금 상태는 바뀌지 않습니다.
+            {alreadyShipped && cur.by ? ` 최초 기록: ${cur.by}` : ""}
+          </p>
+        </div>
+        <div className="px-5 py-4 border-t border-slate-200 flex justify-between gap-2">
+          {alreadyShipped
+            ? <button onClick={clear} disabled={busy} className="px-3 py-2 rounded-lg border border-slate-200 text-slate-500 text-xs font-medium hover:bg-slate-50 disabled:opacity-60">발송 기록 지우기</button>
+            : <span />}
+          <div className="flex gap-2">
+            <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm font-medium hover:bg-slate-50">취소</button>
+            <button onClick={save} disabled={busy}
+              className="px-5 py-2 rounded-lg bg-sky-600 text-white text-sm font-bold shadow-sm hover:opacity-90 disabled:opacity-60">
+              {busy ? "저장 중…" : "🚚 발송완료로 기록"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* 🟢 CT샘플 정산완료 처리 모달 (CT 재정비 지시서 §5③).
    ⚠️ 미수금이 남아 있으면 아예 열리지 않는다 — 호출부에서 canCtSettle로 먼저 막는다.
    ⚠️ 입금 기록(payments)은 손대지 않는다. 정산완료는 '종결 표시'를 더할 뿐이다. */
@@ -13898,6 +14005,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
   const [ctGroupByClient, setCtGroupByClient] = useState(false);
   const [ctOpenClient, setCtOpenClient] = useState(null);
   const [settleSample, setSettleSample] = useState(null);     // 🟢 정산완료 처리 모달
+  const [shipSample, setShipSample] = useState(null);         // 🚚 발송 기록 모달(CT 전용)
   const [payEditSample, setPayEditSample] = useState(null);   // 💰 입금 기록 모달
   const [mfgEditSample, setMfgEditSample] = useState(null);   // 🏭 제작관리 연결 모달
   const [invoiceSampleId, setInvoiceSampleId] = useState(null); // 객체가 아니라 id만 보관 — samples가 갱신될 때마다 최신 데이터를 다시 찾아 배지 등이 즉시 반영됨
@@ -14036,20 +14144,25 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
   const renderCtTable = (list) => (
     <div className="bg-white border border-slate-300 shadow-sm rounded-xl overflow-hidden">
       <table className="w-full text-xs" style={{ tableLayout: "fixed", width: "100%" }}>
+        {/* ⚠️ 발송상태 열이 들어가면서 제품정보가 좁아지지 않도록, 좌우 여유가 있던
+               요청일·청구금액·입금/미수금·작업에서 조금씩 덜어 9%를 만들었다.
+               제품정보는 29%로 여전히 가장 넓다(지시: "제품정보 열이 지나치게 좁아지지 않도록"). */}
         <colgroup>
-          <col style={{ width: "11%" }} />{/* 요청일 / 관리번호 */}
-          <col style={{ width: "31%" }} />{/* 제품 사진 / 고객사 / 제품명 */}
-          <col style={{ width: "11%" }} />{/* 청구금액 */}
-          <col style={{ width: "13%" }} />{/* 입금액 / 미수금 */}
-          <col style={{ width: "10%" }} />{/* 고객승인 */}
-          <col style={{ width: "10%" }} />{/* 대금관리 단계 */}
-          <col style={{ width: "14%" }} />{/* 작업 */}
+          <col style={{ width: "10%" }} />{/* 요청일 / 관리번호 */}
+          <col style={{ width: "29%" }} />{/* 제품 사진 / 고객사 / 제품명 */}
+          <col style={{ width: "10%" }} />{/* 청구금액 */}
+          <col style={{ width: "12%" }} />{/* 입금액 / 미수금 */}
+          <col style={{ width: "9%" }} />{/* 발송상태 */}
+          <col style={{ width: "9%" }} />{/* 고객승인 */}
+          <col style={{ width: "9%" }} />{/* 대금관리 단계 */}
+          <col style={{ width: "12%" }} />{/* 작업 */}
         </colgroup>
         <thead><tr className="bg-slate-50 text-xs font-semibold" style={{ color: "#1E293B" }}>
           <th className="text-center px-2 py-3 font-medium">요청일</th>
           <th className="text-left px-2 py-3 font-medium">제품정보</th>
           <th className="text-right px-2 py-3 font-medium">청구금액</th>
           <th className="text-right px-2 py-3 font-medium">입금 / 미수금</th>
+          <th className="text-center px-2 py-3 font-medium">발송상태</th>
           <th className="text-center px-2 py-3 font-medium">고객승인</th>
           <th className="text-center px-2 py-3 font-medium">대금관리</th>
           <th className="text-center px-2 py-3 font-medium">작업</th>
@@ -14058,6 +14171,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
           {list.map((s, idx) => {
             const pay = getCtPayInfo(s);
             const appr = getCtApprovalState(s, docVersions);   // ⚠️ CT 전용 승인 칸을 본다(§11)
+            const ship = getSampleShipState(s);                // 🚚 발송 여부 — 대금과 완전히 별개 축
             const bill = getSampleBillingState(s, docVersions);
             const thumb = sampleThumb(s, products);
             const gate = canCtSettle(s);
@@ -14122,13 +14236,24 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                   {sampleLastPaidDate(s) && <div className="text-[9px] text-slate-400">{String(sampleLastPaidDate(s)).slice(0, 10)}</div>}
                 </td>
 
-                {/* ⑤ 고객승인 — 입금과 완전히 별개 축이다(§11) */}
+                {/* ⑤ 발송상태 — 물건이 나갔는가. 대금관리(돈)와 섞지 않으려고 열을 따로 둔다.
+                    눌러서 발송 기록을 남길 수 있다 — 1차 일반샘플과 **같은 칸**(dispatchDate·status·statusLogs)에 쓴다. */}
+                <td className="px-2 py-2.5 align-middle text-center cursor-pointer"
+                  onClick={(e) => { e.stopPropagation(); setShipSample(s); }}
+                  title={ship.key === "발송완료"
+                    ? `발송 ${ship.date || "-"}${ship.by ? ` (${ship.by})` : ""}${ship.method ? ` · ${ship.method}` : ""}\n\n클릭하면 발송 기록을 고칠 수 있습니다`
+                    : "아직 발송 기록이 없습니다. 클릭하면 발송일·배송방식을 기록할 수 있습니다"}>
+                  <span className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap " + ship.cls}>{ship.label}</span>
+                  {ship.date && <div className="text-[10px] text-slate-400 mt-0.5 whitespace-nowrap">{ship.date}</div>}
+                </td>
+
+                {/* ⑥ 고객승인 — 입금과 완전히 별개 축이다(§11) */}
                 <td className="px-2 py-2.5 align-middle text-center"
                   title={appr.at ? `승인 ${appr.at}` : "고객이 승인링크에서 승인하면 표시됩니다"}>
                   <span className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap " + appr.cls}>{appr.label}</span>
                 </td>
 
-                {/* ⑥ 대금관리 단계 */}
+                {/* ⑦ 대금관리 단계 */}
                 <td className="px-2 py-2.5 align-middle text-center">
                   <span className={"inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold rounded-full whitespace-nowrap border " + pay.info.chip}
                     title={pay.stage === "settled"
@@ -14139,7 +14264,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                   {pay.partial && <div className="text-[10px] text-amber-700 font-bold mt-0.5">부분입금</div>}
                 </td>
 
-                {/* ⑦ 작업 — 단계 변경 버튼 + 기존 아이콘(§10). 버튼 크기를 일정하게 맞춘다 */}
+                {/* ⑧ 작업 — 단계 변경 버튼 + 기존 아이콘(§10). 버튼 크기를 일정하게 맞춘다 */}
                 <td className="px-2 py-2.5 align-middle" onClick={(e) => e.stopPropagation()}>
                   <div className="flex flex-col items-center gap-1.5">
                     {pay.stage === "billed" && (
@@ -14568,6 +14693,7 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
         )
       )}
       {payEditSample && <SamplePaymentModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === payEditSample.id) || payEditSample} onClose={() => setPayEditSample(null)} onUpdate={onUpdate} />}
+      {shipSample && <CtShipModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === shipSample.id) || shipSample} onClose={() => setShipSample(null)} onUpdate={onUpdate} />}
       {settleSample && <CtSettleModal currentUserName={currentUserName} sample={(samples || []).find((x) => x.id === settleSample.id) || settleSample} onClose={() => setSettleSample(null)} onUpdate={onUpdate} />}
       {mfgEditSample && <SampleMfgLinkModal sample={(samples || []).find((x) => x.id === mfgEditSample.id) || mfgEditSample} onClose={() => setMfgEditSample(null)} onUpdate={onUpdate} />}
       {/* 📋 진행관리 팝업 — 1차 일반샘플 전용이다.
