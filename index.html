@@ -4997,6 +4997,280 @@ function nextCtInvoiceNo(samples, todayYmd) {
 const MFG_APP_URL = "https://cosmepack.up.railway.app";
 const MFG_STATES = ["미연결", "프로젝트 생성 전", "연결됨", "제작중", "완료/발송대기"];
 
+/* ===================== 🔗 제작관리 연결상태 읽기 (2단계 지시서) =====================
+   제작관리(Railway)가 **별도 데이터베이스 `mfg-links`** 의 `mfgLinks` 모음에 연결 상태를 적는다.
+   파이프라인은 그것을 **읽기만** 한다. 쓰기는 절대 하지 않는다(§3).
+
+   ⚠️ 왜 REST인가 — compat SDK 10.12.2로는 이름 있는 데이터베이스를 열 수 없다.
+      compat은 Firestore를 `getProvider('firestore').getImmediate()` 로 등록하는데 데이터베이스
+      이름을 넘길 자리가 없고(firestore-compat/src/config.ts), 공개 서명도 `firebase.firestore(app?)`
+      뿐이다. 이름 있는 DB는 모듈 API `getFirestore(app, databaseId)` 에만 있다.
+      → 그래서 Firestore **REST 읽기**를 쓴다. 공개 API이고, 인증은 지금 쓰는 로그인 토큰을
+        그대로 보내므로 로그인 코드도 SDK도 배포 방식도 건드리지 않는다.
+
+   ⚠️ 모음 전체를 구독하지 않는다(§3). 화면에 **보이는 줄의 문서만** batchGet으로 한 번에 읽는다.
+      12월 5일 할당량 장애가 전체 구독 때문이었다. */
+const MFG_LINKS_DB = "mfg-links";
+const MFG_LINKS_COLLECTION = "mfgLinks";
+const MFG_LINKS_META_ID = "_meta";
+const MFG_HEALTHY_WINDOW_MS = 48 * 60 * 60 * 1000;  // 대조가 48시간 이내면 건강
+const MFG_FRESH_DOC_MS = 60 * 60 * 1000;            // 문서 자신이 1시간 이내면 대조와 무관하게 믿는다
+const MFG_CACHE_MS = 5 * 60 * 1000;                 // 같은 줄을 5분 안에 다시 읽지 않는다
+const MFG_BATCH_MAX = 60;                           // 한 번에 묶어 읽는 최대 문서 수
+
+/* 파이프라인 문서 → mfgLinks 문서 이름. 본품과 CT샘플은 다른 모음이라 같은 ID가 있을 수 있어 유형을 앞에 붙인다(§지시서) */
+function mfgLinkDocId(type, docId) {
+  const t = type === "sample" ? "sample" : "invoice";
+  return `${t}_${String(docId || "").trim()}`;
+}
+function mfgRestBase() {
+  const pid = (typeof firebaseConfig !== "undefined" && firebaseConfig.projectId) || "";
+  return `https://firestore.googleapis.com/v1/projects/${pid}/databases/${MFG_LINKS_DB}/documents`;
+}
+
+/* Firestore REST는 값마다 타입 껍데기를 씌워 보낸다({stringValue:"..."}). 그걸 평범한 값으로 벗긴다. */
+function mfgDecodeValue(v) {
+  if (!v || typeof v !== "object") return null;
+  if ("stringValue" in v) return v.stringValue;
+  if ("integerValue" in v) return Number(v.integerValue);
+  if ("doubleValue" in v) return Number(v.doubleValue);
+  if ("booleanValue" in v) return !!v.booleanValue;
+  if ("timestampValue" in v) return v.timestampValue;
+  if ("nullValue" in v) return null;
+  if ("arrayValue" in v) return ((v.arrayValue && v.arrayValue.values) || []).map(mfgDecodeValue);
+  if ("mapValue" in v) return mfgDecodeFields((v.mapValue && v.mapValue.fields) || {});
+  return null;
+}
+function mfgDecodeFields(fields) {
+  const out = {};
+  Object.keys(fields || {}).forEach((k) => { out[k] = mfgDecodeValue(fields[k]); });
+  return out;
+}
+/* 문서 하나를 화면이 쓰기 좋은 모양으로 */
+function mfgNormalizeDoc(raw) {
+  const f = mfgDecodeFields((raw && raw.fields) || {});
+  const list = Array.isArray(f.projects) ? f.projects : [];
+  return {
+    exists: true,
+    type: f.type || "",
+    docId: f.docId || "",
+    projects: list.filter((x) => x && (x.id || x.url)).map((x) => ({
+      id: String(x.id || ""), url: String(x.url || ""), stage: String(x.stage || ""),
+    })),
+    updatedAt: f.updatedAt || "",
+    sourceReadAt: f.sourceReadAt || "",
+  };
+}
+function mfgNormalizeMeta(raw) {
+  const f = mfgDecodeFields((raw && raw.fields) || {});
+  return {
+    initialSyncedAt: f.initialSyncedAt || "",
+    reconciledAt: f.reconciledAt || "",
+    reconcileStatus: f.reconcileStatus || "",
+    reconcileError: f.reconcileError || "",
+    checkedCount: f.checkedCount, expectedCount: f.expectedCount, linkCount: f.linkCount,
+  };
+}
+const mfgTime = (v) => { const t = Date.parse(v || ""); return isNaN(t) ? 0 : t; };
+
+/* 동기화가 살아 있는가 — 초기 이관이 끝났고, 마지막 **성공한** 대조가 48시간 이내(§2) */
+function isMfgSyncHealthy(meta, now) {
+  if (!meta || !meta.initialSyncedAt) return false;
+  if (meta.reconcileStatus !== "ok") return false;
+  const t = mfgTime(meta.reconciledAt);
+  return t > 0 && (now || Date.now()) - t <= MFG_HEALTHY_WINDOW_MS;
+}
+
+/* 지시서 §2의 판정표 그대로.
+   ⚠️ 문서가 없다는 이유만으로 '미연결'로 확정하지 않는다 — 동기화가 멈춰 있을 수 있다. */
+function getMfgLinkStatus(entry, meta, now) {
+  const t = now || Date.now();
+  const healthy = isMfgSyncHealthy(meta, t);
+  if (entry && entry.error) {
+    return { key: "확인필요", label: "연결 확인 필요", cls: "bg-amber-100 text-amber-800", projects: [],
+             hint: `제작관리 연결정보를 읽지 못했습니다(${entry.error}). 잠시 뒤 다시 확인해 주세요.` };
+  }
+  if (!entry || entry.loading) {
+    return { key: "확인중", label: "연결 확인 중", cls: "bg-slate-50 text-slate-400", projects: [],
+             hint: "제작관리 연결정보를 불러오는 중입니다." };
+  }
+  /* 예외: 문서 자신이 1시간 이내에 갱신됐으면 대조가 쉬었어도 그 문서는 믿는다(§2) */
+  const fresh = entry.exists && mfgTime(entry.updatedAt) > 0 && t - mfgTime(entry.updatedAt) <= MFG_FRESH_DOC_MS;
+  const trust = healthy || fresh;
+  const projects = (entry.exists && entry.projects) || [];
+
+  if (entry.exists && projects.length > 0) {
+    return trust
+      ? { key: "연결됨", label: "제작관리 연결됨", cls: "bg-emerald-100 text-emerald-800", projects: projects,
+          hint: `제작관리 프로젝트 ${projects.length}건과 연결돼 있습니다.` }
+      : { key: "연결됨확인필요", label: "제작관리 연결됨", cls: "bg-emerald-100 text-emerald-800", warn: true, projects: projects,
+          hint: `제작관리 프로젝트 ${projects.length}건과 연결돼 있습니다.\n다만 제작관리 쪽 대조가 한동안 성공하지 않아 최신이 아닐 수 있습니다.` };
+  }
+  if (trust) {
+    return { key: "미연결", label: "제작관리 미연결", cls: "bg-slate-100 text-slate-400", projects: [],
+             hint: entry.exists
+               ? "제작관리에 연결된 프로젝트가 없습니다."
+               : "제작관리에 연결된 프로젝트가 없습니다. (동기화는 정상입니다)" };
+  }
+  return { key: "확인필요", label: "연결 확인 필요", cls: "bg-amber-100 text-amber-800", projects: [],
+           hint: "제작관리 쪽 동기화가 멈춰 있어 연결 여부를 확정할 수 없습니다.\n미연결이 아니라 '확인 필요'입니다." };
+}
+
+/* 📥 읽어 온 것을 담아두는 곳. 모듈 수준에 두어 화면을 옮겨다녀도 다시 읽지 않는다.
+   ⚠️ 구독이 아니라 **요청**이다. 보이는 줄이 바뀔 때만 모자란 것을 채운다. */
+const mfgStore = {
+  docs: new Map(),            // mfgLinkDocId -> { exists, projects, updatedAt, at, error }
+  meta: null, metaAt: 0, metaError: "",
+  inflight: new Set(),
+  listeners: new Set(),
+  notify() { this.listeners.forEach((fn) => { try { fn(); } catch (e) {} }); },
+};
+async function mfgAuthHeaders() {
+  /* 지금 로그인한 사용자의 토큰을 그대로 쓴다 — 새 인증을 만들지 않는다 */
+  try {
+    const u = (typeof auth !== "undefined" && auth && auth.currentUser) || null;
+    if (!u) return null;
+    const token = await u.getIdToken();
+    return { "Content-Type": "application/json", Authorization: "Bearer " + token };
+  } catch (e) { return null; }
+}
+/* 보이는 줄의 문서 + _meta 를 한 번에 읽는다(batchGet). 실패는 '확인 필요'로 이어진다 — 미연결이 아니다. */
+async function mfgFetchDocs(ids) {
+  const want = ids.filter((id) => id && !mfgStore.inflight.has(id));
+  if (!want.length) return;
+  want.forEach((id) => mfgStore.inflight.add(id));
+  const base = mfgRestBase();
+  const names = want.map((id) => `${base.replace("https://firestore.googleapis.com/v1/", "")}/${MFG_LINKS_COLLECTION}/${encodeURIComponent(id)}`);
+  const now = Date.now();
+  try {
+    const headers = await mfgAuthHeaders();
+    if (!headers) throw new Error("로그인 확인 전");
+    const res = await fetch(`${base}:batchGet`, {
+      method: "POST", headers: headers, body: JSON.stringify({ documents: names }),
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const rows = await res.json();
+    const seen = new Set();
+    (Array.isArray(rows) ? rows : []).forEach((r) => {
+      const name = (r.found && r.found.name) || r.missing || "";
+      const id = decodeURIComponent(String(name).split("/").pop() || "");
+      if (!id) return;
+      seen.add(id);
+      if (id === MFG_LINKS_META_ID) {
+        mfgStore.meta = r.found ? mfgNormalizeMeta(r.found) : null;
+        mfgStore.metaAt = now; mfgStore.metaError = "";
+        return;
+      }
+      mfgStore.docs.set(id, r.found
+        ? { ...mfgNormalizeDoc(r.found), at: now }
+        : { exists: false, projects: [], updatedAt: "", at: now });
+    });
+    /* 응답에 아예 안 들어온 것도 '읽었다'로 남긴다 — 영원히 '확인 중'에 머물지 않도록 */
+    want.forEach((id) => { if (!seen.has(id) && id !== MFG_LINKS_META_ID) mfgStore.docs.set(id, { exists: false, projects: [], updatedAt: "", at: now }); });
+  } catch (err) {
+    console.error("제작관리 연결정보 읽기 실패:", err);
+    const msg = (err && err.message) || "통신 오류";
+    want.forEach((id) => {
+      if (id === MFG_LINKS_META_ID) { mfgStore.metaError = msg; mfgStore.metaAt = now; return; }
+      mfgStore.docs.set(id, { exists: false, projects: [], updatedAt: "", at: now, error: msg });
+    });
+  } finally {
+    want.forEach((id) => mfgStore.inflight.delete(id));
+    mfgStore.notify();
+  }
+}
+
+/* 화면에 보이는 줄만 넘겨 받아 필요한 것을 채운다. rows = [{ type, docId }] */
+function useMfgLinks(rows) {
+  const [, force] = useState(0);
+  useEffect(() => {
+    const fn = () => force((n) => n + 1);
+    mfgStore.listeners.add(fn);
+    return () => mfgStore.listeners.delete(fn);
+  }, []);
+  const ids = useMemo(() => {
+    const out = [];
+    (rows || []).forEach((r) => {
+      if (!r || !r.docId) return;
+      const id = mfgLinkDocId(r.type, r.docId);
+      if (out.indexOf(id) < 0) out.push(id);
+    });
+    return out;
+  }, [JSON.stringify((rows || []).map((r) => (r ? `${r.type}:${r.docId}` : "")))]);
+
+  useEffect(() => {
+    if (!FIREBASE_ENABLED) return;
+    const now = Date.now();
+    const stale = ids.filter((id) => {
+      const d = mfgStore.docs.get(id);
+      return !d || now - d.at > MFG_CACHE_MS;
+    });
+    if (!mfgStore.metaAt || now - mfgStore.metaAt > MFG_CACHE_MS) stale.push(MFG_LINKS_META_ID);
+    if (!stale.length) return;
+    /* 한 번에 너무 많이 묶지 않는다 — 한 쪽(20줄)이면 한 번으로 끝난다 */
+    for (let i = 0; i < stale.length; i += MFG_BATCH_MAX) mfgFetchDocs(stale.slice(i, i + MFG_BATCH_MAX));
+  }, [ids.join("|")]);
+
+  return useMemo(() => {
+    const now = Date.now();
+    const map = {};
+    ids.forEach((id) => {
+      const d = mfgStore.docs.get(id);
+      map[id] = getMfgLinkStatus(d ? d : { loading: true }, mfgStore.meta, now);
+    });
+    map._meta = mfgStore.meta;
+    map._metaError = mfgStore.metaError;
+    return map;
+  }, [ids.join("|"), mfgStore.docs.size, mfgStore.metaAt, mfgStore.meta]);
+}
+
+/* 🏷️ 목록 한 줄의 연결상태 배지. 자리는 기존 배지와 똑같다(제품정보 칸 안). */
+function MfgSyncBadge({ status, kind, onEdit, record }) {
+  const [open, setOpen] = useState(false);
+  const k = MFG_LINK_KINDS[kind] || MFG_LINK_KINDS.project;
+  const st = status || { key: "확인중", label: "연결 확인 중", cls: "bg-slate-50 text-slate-400", projects: [] };
+  const cls = "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap " + st.cls;
+  const label = st.key === "연결됨" || st.key === "연결됨확인필요" ? k.onLabel
+    : st.key === "미연결" ? k.offLabel : st.label;
+  const ps = st.projects || [];
+
+  if (ps.length === 1) {
+    return (
+      <a href={ps[0].url} target="_blank" rel="noopener noreferrer" title={st.hint}
+        onClick={(e) => e.stopPropagation()} className={cls + " hover:brightness-95"}>
+        {st.warn ? "⚠️ " : "🏭 "}{label} ↗
+      </a>
+    );
+  }
+  if (ps.length > 1) {
+    return (
+      <span className="relative inline-block" onClick={(e) => e.stopPropagation()}>
+        <button onClick={() => setOpen(!open)} title={st.hint} className={cls + " hover:brightness-95"}>
+          {st.warn ? "⚠️ " : "🏭 "}{label} <span className="px-1 rounded-full bg-white/70 text-emerald-900">{ps.length}</span> ↗
+        </button>
+        {open && (
+          <span className="absolute z-30 left-0 top-full mt-1 w-56 bg-white border border-slate-200 rounded-lg shadow-lg p-1.5 block">
+            {ps.map((p, i) => (
+              <a key={i} href={p.url} target="_blank" rel="noopener noreferrer"
+                className="block px-2 py-1.5 rounded hover:bg-slate-50 text-[11px] text-slate-700">
+                <span className="font-bold text-[#1E3A8A]">#{p.id.slice(-6)}</span>
+                {p.stage && <span className="ml-1 text-slate-500">{p.stage}</span>}
+                <span className="float-right text-slate-400">↗</span>
+              </a>
+            ))}
+          </span>
+        )}
+      </span>
+    );
+  }
+  return (
+    <span title={st.hint} onClick={(e) => { e.stopPropagation(); if (onEdit && st.key === "미연결") onEdit(record, kind); }}
+      className={cls + (onEdit && st.key === "미연결" ? " cursor-pointer hover:brightness-95" : "")}>
+      {st.key === "확인필요" ? "⚠️ " : "🏭 "}{label}
+    </span>
+  );
+}
+
 /* ===================== 🏭 제작관리 프로젝트 연결 (연동 지시서) =====================
    ⚠️ 두 시스템을 잇는 **API가 없다**. 그래서 "진짜 그 프로젝트가 살아 있는지"를 이 프로그램이
       직접 조회할 수 없다. 여기서 할 수 있는 것은 두 가지뿐이다:
@@ -6021,6 +6295,12 @@ function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicat
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pagedList = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   useEffect(() => { setPage(1); }, [search, isGroupByCompany, stageTab]);
+  /* 🔗 제작관리 연결상태 — **화면에 보이는 줄만** 읽는다(2단계 지시서 §3).
+     업체별 모아보기일 때는 모든 그룹이 펼쳐지므로 filtered 전체가 화면에 있는 줄이다. */
+  const mfgRows = useMemo(
+    () => (isGroupByCompany ? filtered : pagedList).map((iv) => ({ type: "invoice", docId: iv && iv.id })),
+    [isGroupByCompany, filtered, pagedList]);
+  const mfgLinks = useMfgLinks(mfgRows);
 
   const renderInvoiceTable = (list) => (
         <div className="bg-white border border-slate-300 rounded-xl overflow-hidden shadow-sm overflow-x-auto">
@@ -6077,9 +6357,11 @@ function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicat
                             {((Array.isArray(iv.items) ? iv.items : []).map((it) => (it && it.productName) || "").filter(Boolean)[0]) || "-"}
                           </span>
                         } />
-                      {/* 🏭 제작관리 연결 배지 — 제품정보 칸 안에 작게. 열 구성은 그대로다(연동 §2) */}
+                      {/* 🏭 제작관리 연결 배지 — 제품정보 칸 안에 작게. 열 구성은 그대로다.
+                          2단계부터는 제작관리가 적어 둔 mfgLinks를 읽어 표시한다(수기 입력값이 아니다). */}
                       <div className="mt-1" onClick={(e) => e.stopPropagation()}>
-                        <MfgLinkBadge record={iv} kind="project" onEdit={(r) => setMfgEditInvoice(r)} />
+                        <MfgSyncBadge status={mfgLinks[mfgLinkDocId("invoice", iv.id)]} kind="project"
+                          record={iv} onEdit={(r) => setMfgEditInvoice(r)} />
                       </div>
                     </td>
                     {/* 총 금액 아래에 "지금 받아야 할 금액"을 함께 보여줘, 목록만 보고도 청구 액수를 알 수 있게 한다 */}
@@ -15083,6 +15365,11 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
   }, [filtered]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pagedFiltered = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  /* 🔗 제작관리 연결상태 — 보이는 줄만. CT샘플은 samples 문서 ID로 읽는다(본품과 섞이지 않는다) */
+  const mfgRows = useMemo(
+    () => pagedFiltered.filter((s) => getSampleType(s) === "ct").map((s) => ({ type: "sample", docId: s && s.id })),
+    [pagedFiltered]);
+  const mfgLinks = useMfgLinks(mfgRows);
   useEffect(() => { setPage(1); }, [filter, typeFilter, billFilter, apprFilter, payFilter, mfgFilter, ctStageTab, ctSearch, genSearch]);
   /* 유형을 바꾸면 그 유형에 없는 단계가 걸려 있을 수 있다(예: CT의 '제작중'으로 거른 채 일반 탭으로 이동).
      그대로 두면 "결과 없음"만 보여 혼란스러우므로 단계 필터를 푼다. */
@@ -15224,7 +15511,8 @@ function SampleStageView({ samples, accounts, proposals, products, sampleStock, 
                       </div>
                       {/* 🏭 샘플제작 연결 배지 — 제품정보 칸 안에 작게 넣어 열을 늘리지 않는다(연동 §2) */}
                       <div className="mt-1">
-                        <MfgLinkBadge record={s} kind="sample" onEdit={(r) => setMfgEditSample(r)} />
+                        <MfgSyncBadge status={mfgLinks[mfgLinkDocId("sample", s.id)]} kind="sample"
+                          record={s} onEdit={(r) => setMfgEditSample(r)} />
                       </div>
                     </div>
                   </div>
