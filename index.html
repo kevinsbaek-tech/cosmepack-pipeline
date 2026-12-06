@@ -5167,6 +5167,9 @@ async function mfgFetchDocs(ids) {
     });
     /* 응답에 아예 안 들어온 것도 '읽었다'로 남긴다 — 영원히 '확인 중'에 머물지 않도록 */
     want.forEach((id) => { if (!seen.has(id) && id !== MFG_LINKS_META_ID) mfgStore.docs.set(id, { exists: false, projects: [], updatedAt: "", at: now }); });
+    /* ⚠️ _meta가 아직 없을 수도 있다(제작관리가 쓰기 전). 그래도 "읽어는 봤다"를 남겨야
+          한다 — 안 그러면 읽을 때마다 _meta가 다시 목록에 올라 매번 요청이 나간다. */
+    if (want.indexOf(MFG_LINKS_META_ID) >= 0 && !seen.has(MFG_LINKS_META_ID)) { mfgStore.meta = null; mfgStore.metaAt = now; }
   } catch (err) {
     console.error("제작관리 연결정보 읽기 실패:", err);
     const msg = (err && err.message) || "통신 오류";
@@ -5178,6 +5181,19 @@ async function mfgFetchDocs(ids) {
     want.forEach((id) => mfgStore.inflight.delete(id));
     mfgStore.notify();
   }
+}
+
+/* 다시 읽어야 하는 것만 고른다 — 이미 읽어 둔 것은 5분 동안 건드리지 않는다.
+   ⚠️ 이 한 군데가 "화면을 여러 번 열거나 필터를 바꿔도 같은 문서를 다시 읽지 않는다"를 보장한다. */
+function mfgStaleIds(ids, now) {
+  const t = now || Date.now();
+  const out = (ids || []).filter((id) => {
+    if (!id || id === MFG_LINKS_META_ID) return false;
+    const d = mfgStore.docs.get(id);
+    return !d || t - d.at > MFG_CACHE_MS;
+  });
+  if (!mfgStore.metaAt || t - mfgStore.metaAt > MFG_CACHE_MS) out.push(MFG_LINKS_META_ID);
+  return out;
 }
 
 /* 화면에 보이는 줄만 넘겨 받아 필요한 것을 채운다. rows = [{ type, docId }] */
@@ -5200,12 +5216,7 @@ function useMfgLinks(rows) {
 
   useEffect(() => {
     if (!FIREBASE_ENABLED) return;
-    const now = Date.now();
-    const stale = ids.filter((id) => {
-      const d = mfgStore.docs.get(id);
-      return !d || now - d.at > MFG_CACHE_MS;
-    });
-    if (!mfgStore.metaAt || now - mfgStore.metaAt > MFG_CACHE_MS) stale.push(MFG_LINKS_META_ID);
+    const stale = mfgStaleIds(ids, Date.now());
     if (!stale.length) return;
     /* 한 번에 너무 많이 묶지 않는다 — 한 쪽(20줄)이면 한 번으로 끝난다 */
     for (let i = 0; i < stale.length; i += MFG_BATCH_MAX) mfgFetchDocs(stale.slice(i, i + MFG_BATCH_MAX));
