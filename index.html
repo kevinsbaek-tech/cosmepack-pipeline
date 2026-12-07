@@ -410,6 +410,30 @@ function diffSnapshots(prev, next) {
   return out;
 }
 
+/* 📌 이미 확정해 둔 발송본을 되살린다 (발송관리 지시서 §1).
+   예전에는 확정 여부를 팝업 안의 임시 상태로만 들고 있어서, 팝업을 닫았다 열면
+   "확정하기" 버튼이 다시 떴고, 승인 링크도 버전 고정 링크가 아닌 원본 링크로 되돌아갔다.
+
+   ⚠️ 배열의 첫 번째를 그냥 쓰지 않는다. 아래를 모두 만족해야 "지금 유효한 확정본"이다.
+      ① 이 문서(docId)의 것이고 ② 이 청구 차수(tier)의 것이며  ← versionsOf가 걸러준다
+      ③ 버전 번호가 가장 높고                                   ← versionsOf가 내림차순 정렬한다
+      ④ 저장이 끝나 문서 ID가 있고(저장 실패분은 확정본이 아니다)
+      ⑤ 더 새 버전으로 대체되지 않았고(supersededBy)
+      ⑥ 확정 당시 내용이 지금 문서 내용과 같다.
+   ⑥에서 내용이 달라졌다면 그 확정본은 '과거 기록'일 뿐이므로 새 버전을 확정해야 한다
+   (이때도 과거 발송본·PDF·고객이 받은 링크는 그대로 보존된다 — 여기서는 아무것도 바꾸지 않는다).
+
+   ⚠️ 같음 판정에 snapshotHash를 쓰지 않는다. 확정 시점 스냅샷에는 supplierLogo가 들어가지만
+      화면에서 다시 만든 스냅샷에는 없어서 지문이 항상 어긋난다. 금액·품목 등 실제 의미가 있는
+      항목만 비교하는 diffSnapshots를 쓴다(새 버전 안내에 이미 쓰고 있는 것과 같은 기준). */
+function resolveActiveVersion(versions, docId, tier, currentSnapshot) {
+  const top = versionsOf(versions, docId, tier)[0];
+  if (!top || !top.id) return null;
+  if (top.supersededBy) return null;
+  if (currentSnapshot && diffSnapshots(top.snapshot, currentSnapshot).length > 0) return null;
+  return top;
+}
+
 // 버전별 고객 링크 — 이 주소는 언제 열어도 그 버전의 얼린 내용만 보여준다
 function sentLinkFor(v) {
   return `${window.location.origin}/agree?type=sent&id=${(v && v.id) || ""}`;
@@ -4336,6 +4360,29 @@ function needsTierSend(iv, tier) {
   return !!tier && getTierStatus(iv, tier) === "검토대기";
 }
 
+/* 📌 "그 차수의 청구서를 실제로 보냈다"는 기록을 만드는 **단 하나의 자리** (발송관리 지시서 §3).
+   목록의 [청구발송]으로 보내든 인보이스 상세화면에서 보내든 똑같은 필드가 남도록,
+   패치를 여기서만 만들어 양쪽이 함께 쓴다.
+
+   ⚠️ 예전에는 상세화면 경로가 공용 필드(status·sentBy·sentAt)에만 적었다. 공용 필드 폴백은
+      계약금 차수에만 걸리기 때문에(getTierStatus), 중도금·잔금을 상세화면에서 보내면
+      목록이 영영 [검토대기]로 남았다. 이것이 "보냈는데 미발송으로 보인다"의 원인이었다.
+   ⚠️ 계약금 차수일 때만 공용 필드도 함께 갱신한다 — 옛 화면들이 아직 그 값을 읽는다.
+      다른 차수에서 공용 sentAt을 적으면 계약금 폴백이 잘못 걸려 '보내지 않은 계약금'이
+      발송완료로 보이므로 적지 않는다.
+   ⚠️ 금액·수량·수금·입금·고객승인 필드는 절대 넣지 않는다. 발송 기록만 남긴다. */
+function buildTierSentPatch(tier, actor, now, channel) {
+  if (!tier) return null;
+  const ch = channel || "카카오톡";
+  const who = actor || "알 수 없음";
+  return {
+    [`${tier}ReviewStatus`]: "발송완료",
+    [`${tier}SentAt`]: now, [`${tier}SentBy`]: who, [`${tier}SentChannel`]: ch,
+    updatedAt: now, updatedBy: who,
+    ...(tier === "deposit" ? { status: "발송완료", reviewStatus: "발송완료", sentBy: who, sentAt: now, sentChannel: ch } : {}),
+  };
+}
+
 /* ===================== ↩ 진행 단계 수동 변경 · 되돌리기(롤백) =====================
    고객사가 결제 조건을 바꾸거나(잔금 몰아서 → 다시 중도금+잔금) 실수로 단계를 올렸을 때 되돌린다.
 
@@ -5689,6 +5736,40 @@ function SentHistoryPanel({ doc, versions, compact }) {
   );
 }
 
+/* 📌 발송이력 팝업 (발송관리 지시서 §5) — 위 SentHistoryPanel을 그대로 쓰는 껍데기다.
+   목록의 [📤] 버튼과 인보이스 상세의 👁️ 조회 화면 두 곳에서 같은 화면을 띄운다.
+   ⚠️ 조회 전용이다. 여기서 발송본을 만들거나 고치거나 지우지 않는다.
+   ⚠️ 기록이 없으면 "발송 이력이 없습니다"만 보여준다 — 없는 이력을 지어내지 않는다. */
+function SentHistoryModal({ doc, versions, onClose }) {
+  if (!doc) return null;
+  const list = versionsOf(versions || [], doc.id, null);
+  const sentCount = list.filter((v) => v.sentAt).length;
+  return (
+    <div className="fixed inset-0 bg-black/50 z-[70] flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl w-full max-w-3xl overflow-hidden flex flex-col" style={{ maxHeight: "86vh" }} onClick={(e) => e.stopPropagation()}>
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-bold text-slate-800">📤 발송 이력</h2>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {doc.code || "-"} · {doc.clientName || "-"} · 발송본 {list.length}개 · 실제 발송 {sentCount}건
+              {list.length >= 2 && <span className="ml-1 text-amber-700 font-semibold">· 재발송 있음</span>}
+            </p>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 text-xl leading-none">✕</button>
+        </div>
+        <div className="p-5 overflow-y-auto flex-1">
+          <SentHistoryPanel doc={doc} versions={versions} />
+          <p className="text-[11px] text-slate-400 mt-3 leading-relaxed">
+            · <b>발송일시·담당자</b>가 비어 있고 <span className="text-amber-600">미발송(확정만 됨)</span>으로 보이면,
+            발송본만 만들어 두고 <b>[③ 실제 발송했습니다]</b>를 누르지 않은 것입니다.<br />
+            · 과거 발송본의 내용과 고객이 받은 링크는 원본을 수정해도 바뀌지 않습니다.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ProposalSummaryModal({ proposal, onClose, onOpenFull, onEdit, docVersions }) {
   const p = proposal || {};
   const items = Array.isArray(p.items) ? p.items : [];
@@ -6268,12 +6349,13 @@ function PaymentConfirmModal({ invoice, stageKey, onConfirm, onClose }) {
   );
 }
 
-function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicate, isAdmin, onNewInvoice, onStageAction, onRollbackStage, products, onUpdateInvoice}) {
+function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicate, isAdmin, onNewInvoice, onStageAction, onRollbackStage, products, onUpdateInvoice, docVersions}) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   // all | deposit_request | deposit_paid | interim_request | interim_paid | balance_request | balance_paid | completed
   const [stageTab, setStageTab] = useState("all");
   const [mfgEditInvoice, setMfgEditInvoice] = useState(null); // 🏭 제작관리 프로젝트 연결 모달(본품)
+  const [historyInvoice, setHistoryInvoice] = useState(null); // 📤 발송이력 팝업(조회 전용)
   const PAGE_SIZE = 20;
 
   /* 🏢 업체별 모아보기 state.
@@ -6464,10 +6546,25 @@ function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicat
                           );
                         })()}
                         {/* ③ 기존 아이콘 세트 */}
-                        {/* 아이콘 4개 — 28px·flex-wrap. 좁은 화면(1024px 등)에서 작업 열(14%)을 넘지 않고 두 줄로 접힌다 */}
+                        {/* 아이콘 5개 — 28px·flex-wrap. 📤 발송이력이 추가되어 좁은 화면(1024px 등)에서는 두 줄로 접힌다 */}
                         <div className="flex flex-wrap justify-center gap-1">
                           <button onClick={() => onOpenInvoice(iv, "view")} title="미리보기 — 상세 조회 및 PDF 인쇄" className="w-7 h-7 shrink-0 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm">👁️</button>
                           <button onClick={() => onOpenInvoice(iv, "edit")} title="인보이스 수정" className="w-7 h-7 shrink-0 rounded-lg border border-slate-200 text-slate-600 hover:bg-[#1E3A8A]/5 hover:text-[#1E3A8A] text-sm">✏️</button>
+                          {/* 📤 발송이력 — 언제·누가·몇 번 버전으로 보냈는지 조회만 한다(발송관리 지시서 §5).
+                              실제 발송 기록이 하나도 없으면 회색으로 둬서 목록에서 바로 구분된다. */}
+                          {(() => {
+                            const vs = versionsOf(docVersions || [], iv.id, null);
+                            const sent = vs.filter((v) => v.sentAt).length;
+                            return (
+                              <button onClick={() => setHistoryInvoice(iv)}
+                                title={vs.length === 0
+                                  ? "발송이력 — 아직 발송본이 없습니다"
+                                  : `발송이력 — 발송본 ${vs.length}개 · 실제 발송 ${sent}건`}
+                                className={"w-7 h-7 shrink-0 rounded-lg border text-sm " + (sent > 0
+                                  ? "border-[#1E3A8A]/30 text-[#1E3A8A] hover:bg-[#1E3A8A]/5"
+                                  : "border-slate-200 text-slate-400 hover:bg-slate-50")}>📤</button>
+                            );
+                          })()}
                           {onDuplicate && <button onClick={() => onDuplicate(iv)} title="복사 — 인보이스 복제(새로 작성)" className="w-7 h-7 shrink-0 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm">📋</button>}
                           {isAdmin && <button onClick={() => onDelete(iv)} title="인보이스 삭제" className="w-7 h-7 shrink-0 rounded-lg border border-red-100 text-red-500 hover:bg-red-50 text-sm">🗑️</button>}
                         </div>
@@ -6600,6 +6697,10 @@ function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicat
           onClose={() => setMfgEditInvoice(null)}
           onUpdate={(r, patch) => (onUpdateInvoice ? onUpdateInvoice(r, patch) : false)} />;
       })()}
+      {/* 📤 발송이력 — 조회 전용(발송관리 지시서 §5) */}
+      {historyInvoice && (
+        <SentHistoryModal doc={historyInvoice} versions={docVersions} onClose={() => setHistoryInvoice(null)} />
+      )}
     </main>
   );
 }
@@ -7009,9 +7110,11 @@ function buildInvoiceStageMessage({ invoice, stage, link, productLabel, supplyTo
     + box(`• 이번 청구(계약금 ${rDep}%) : ${money(amounts && amounts.deposit)}`) + tail;
 }
 
-/* titleText / sendLabel / sentLabel / footnote 는 선택 항목이다.
-   목록 화면의 [중도금·잔금 청구발송]에서도 이 모달을 그대로 재사용하면서 제목·버튼 문구만 바꾸기 위한 것으로,
-   넘기지 않으면 기존 "고객 승인요청 발송" 문구가 그대로 쓰인다(기존 호출부는 손대지 않음). */
+/* titleText / footnote 는 선택 항목이다. 목록 화면의 [중도금·잔금 청구발송]에서도 이 모달을
+   그대로 재사용하면서 제목·안내문만 바꾸기 위한 것으로, 넘기지 않으면 기존 "고객 승인요청 발송" 문구가 쓰인다.
+   ⚠️ sendLabel / sentLabel 은 ①②③ 3단계로 개편되기 전의 '복사=발송완료' 시절 잔재다. 지금은
+      ②(복사)와 ③(발송완료 기록)이 분리되어 본문에서 쓰지 않는다. 호출부 호환을 위해 받기만 한다.
+   ⚠️ onSent 는 저장 성공 여부(boolean)를 돌려줘야 한다. false면 ③이 '기록되었습니다'로 바뀌지 않는다. */
 function InvoiceApprovalSendModal({ invoice, onClose, onSent, titleText, sendLabel, sentLabel, footnote,
                                    docKind, versions, onCreateVersion, onMarkSent }) {
   /* 고객 승인 링크.
@@ -7058,22 +7161,31 @@ function InvoiceApprovalSendModal({ invoice, onClose, onSent, titleText, sendLab
   const [copied, setCopied] = useState("");
   /* 📌 발송본(얼린 사본). 확정 전에는 null이고, 확정하면 그 버전의 링크로 바뀐다.
      문구 복사 · 발송본 확정 · 실제 발송 기록을 각각 따로 둔다(지시서 §7). */
-  const [sentVer, setSentVer] = useState(null);
+  /* 📌 팝업을 다시 열어도 확정 상태가 유지되도록, 임시 상태가 아니라 저장된 발송본에서 복원한다
+        (발송관리 지시서 §1). 차수·버전·유효성은 resolveActiveVersion이 따진다. */
+  const myTier = stage === "completed" ? "" : stage;
+  const myVersions = versionsOf(versions || [], invoice.id, myTier);
+  const curSnapshot = buildDocSnapshot(invoice, {});
+  const restoredVer = resolveActiveVersion(versions || [], invoice.id, myTier, curSnapshot);
+  const [sentVer, setSentVer] = useState(restoredVer);
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState("");
-  const [recorded, setRecorded] = useState(false);
-  const myVersions = versionsOf(versions || [], invoice.id, stage === "completed" ? "" : stage);
+  /* 이미 실제 발송까지 기록된 건이면 ③도 '기록됨'으로 열린다 — 같은 발송을 두 번 기록하지 않는다 */
+  const [recorded, setRecorded] = useState(!!(restoredVer && restoredVer.sentAt));
+  const [sendErr, setSendErr] = useState("");
   const hasPrev = myVersions.length > 0;
   const activeLink = sentVer ? sentLinkFor(sentVer) : link;
   // 직전 확정본과 지금 내용의 차이 — 새 버전을 만들기 전에 보여준다(지시서 §4)
-  const changes = hasPrev ? diffSnapshots(myVersions[0].snapshot, buildDocSnapshot(invoice, {})) : [];
+  const changes = hasPrev ? diffSnapshots(myVersions[0].snapshot, curSnapshot) : [];
   const confirmVersion = async () => {
     if (!onCreateVersion) return;
+    if (sentVer || busy) return;   // 이미 확정된 같은 버전을 다시 확정하지 않는다(§2) · 연속 클릭 차단
     setBusy(true);
+    setSendErr("");
     try {
       const v = await onCreateVersion({
         doc: invoice, docKind: docKind || "invoice",
-        tier: stage === "completed" ? "" : stage,
+        tier: myTier,
         tierLabel: stageInfo.label, message: message, reissueReason: reason,
       });
       if (v) setSentVer(v);          // 실패하면 null이 와서 다음 단계로 넘어가지 않는다
@@ -7169,13 +7281,18 @@ function InvoiceApprovalSendModal({ invoice, onClose, onSent, titleText, sendLab
               </button>
             ) : (
               <div className="text-[11px] text-emerald-700 font-semibold">
-                ✅ 발송본 v{sentVer.version} 확정됨 · 지문 {sentVer.snapshotHash}
+                ✓ 발송본 v{sentVer.version} 확정완료 · 지문 {sentVer.snapshotHash}
+                {sentVer.createdAt && (
+                  <span className="block text-slate-500 font-normal mt-0.5">
+                    확정 {String(sentVer.createdAt).slice(0, 16)}{sentVer.createdBy ? ` · ${displayStaffName(sentVer.createdBy)}` : ""}
+                  </span>
+                )}
                 <span className="block text-slate-500 font-normal mt-0.5">이 버전은 이후 원본을 고쳐도 바뀌지 않습니다.</span>
               </div>
             )}
           </div>
 
-          <Field label={sentVer ? `② 승인 링크 (발송본 v${sentVer.version} 고정)` : "승인 링크"}>
+          <Field label={sentVer ? `승인 링크 (발송본 v${sentVer.version} 고정)` : "승인 링크"}>
             <div className="flex gap-2">
               <input readOnly value={activeLink} className={inputCls + " flex-1"} onFocus={(e) => e.target.select()} />
               <button onClick={() => copy(activeLink, "link")} className="px-3 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-semibold whitespace-nowrap">{copied === "link" ? "✅ 복사됨" : "링크 복사"}</button>
@@ -7203,28 +7320,44 @@ function InvoiceApprovalSendModal({ invoice, onClose, onSent, titleText, sendLab
               className="w-full text-xs p-2.5 border border-slate-200 rounded-lg resize-y outline-none focus:border-[#1E3A8A] leading-relaxed" />
           </Field>
 
-          {/* ③ 문구 복사 — 복사만으로는 발송 성공으로 기록하지 않는다(지시서 §7).
-              실제로 카톡에 붙여넣어 보냈는지는 사람만 알 수 있으므로 ④에서 따로 눌러 기록한다. */}
+          {/* ② 안내문구 복사 — 복사는 "복사됨"만 표시한다. 복사만으로는 발송완료가 아니고
+              발송 이력에도 남기지 않는다(발송관리 지시서 §2). 실제로 보냈는지는 사람만 알 수 있으므로
+              ③에서 따로 눌러 기록한다. */}
           <button onClick={() => copy(message, "msg")}
             className="w-full px-3 py-2.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold border border-slate-200">
-            {copied === "msg" ? "✅ 복사되었습니다" : "③ 💬 안내 문구 복사"}
+            {copied === "msg" ? "✓ 안내문구 복사됨 (아직 발송완료 아님)" : "② 💬 안내문구 복사"}
           </button>
 
-          {/* ④ 실제 발송 기록 — 복사·확정과 분리된 별도 동작 */}
+          {/* ③ 실제 발송 기록 — 복사·확정과 분리된 별도 동작.
+              ⚠️ 두 기록(발송본 이력 + 인보이스 차수 상태)이 **모두** 성공해야 "기록되었습니다"로 바꾼다.
+                 예전에는 발송본이 확정되지 않았을 때 기록을 통째로 건너뛰면서도 화면에는
+                 "기록되었습니다"가 떠서, 아무것도 남지 않은 채 보낸 줄 아는 사고가 났다(§3). */}
           <button
             onClick={async () => {
+              if (busy || recorded) return;                     // 연속 클릭으로 같은 발송이 두 번 기록되지 않게 한다
+              if (!sentVer) { setSendErr("먼저 ①에서 발송본을 확정해 주세요. 확정 전에는 발송완료로 기록하지 않습니다."); return; }
               if (!window.confirm("카카오톡으로 실제 전달을 마치셨습니까?\n\n확인을 누르면 발송 이력에 기록되고 상태가 [발송완료]로 바뀝니다.")) return;
-              if (sentVer && onMarkSent) { const ok = await onMarkSent(sentVer, "카카오톡"); if (!ok) return; }
-              setRecorded(true);
-              if (onSent) onSent();
+              setBusy(true); setSendErr("");
+              try {
+                if (onMarkSent) {
+                  const ok = await onMarkSent(sentVer, "카카오톡");
+                  if (!ok) { setSendErr("발송 이력을 저장하지 못했습니다. 발송완료로 기록하지 않았습니다. 잠시 후 다시 시도해 주세요."); return; }
+                }
+                if (onSent) {
+                  const ok2 = await onSent();
+                  if (ok2 === false) { setSendErr("인보이스 상태를 저장하지 못했습니다. 발송완료로 기록하지 않았습니다. 잠시 후 다시 시도해 주세요."); return; }
+                }
+                setRecorded(true);
+              } finally { setBusy(false); }
             }}
-            disabled={recorded}
+            disabled={recorded || busy}
             className="w-full px-3 py-2.5 rounded-lg bg-amber-400 text-slate-900 text-sm font-bold disabled:opacity-60">
-            {recorded ? "✅ 발송완료로 기록되었습니다" : "④ 실제 발송했습니다 — 발송완료 기록"}
+            {recorded ? "✓ 발송완료로 기록되었습니다" : busy ? "기록 중…" : "③ 실제 발송했습니다 — 발송완료 기록"}
           </button>
+          {sendErr && <p className="text-[11px] text-red-600 font-semibold">⚠️ {sendErr}</p>}
           {!sentVer && (
             <p className="text-[11px] text-amber-600">
-              ⚠️ 발송본을 확정하지 않고 기록하면 <b>발송 당시 내용이 보존되지 않습니다.</b> ①을 먼저 눌러주세요.
+              ⚠️ 발송본을 확정하지 않으면 <b>발송 당시 내용이 보존되지 않습니다.</b> ①을 먼저 눌러주세요.
             </p>
           )}
           <p className="text-[11px] text-slate-400">
@@ -7243,6 +7376,7 @@ function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreat
      표를 직접 클릭해 고칠 수 있다. 잠그는 건 "조회 전용"으로 연 경우뿐. */
   const pvReadOnly = !!(data && data.readOnly);
   const [showSendModal, setShowSendModal] = useState(false);
+  const [showHistory, setShowHistory] = useState(false); // 📤 발송이력 팝업 — 조회 모드에서도 열 수 있다
   /* 초기값도 저장된 값에서 잡는다(지연 초기화) — 아래 useEffect가 같은 일을 하지만,
      첫 렌더에서 기본 문구가 한 프레임 보였다가 바뀌는 깜빡임을 없애기 위함. */
   const [greeting, setGreeting] = useState(() => (data && Array.isArray(data.greeting) && data.greeting.length ? data.greeting.slice() : (isInvoice ? INVOICE_GREETING : GREETING)));
@@ -7547,6 +7681,14 @@ function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreat
           {!data.minimalHeader && onSendComplete && data.id && (
             <button onClick={() => setShowSendModal(true)} className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 shadow-sm">🚀 발송완료</button>
           )}
+          {/* 📤 발송이력 — 👁️ 조회 전용으로 열었을 때도 보이게 한다(발송관리 지시서 §5).
+              편집 모드에서는 좌측 폼 안에 같은 패널이 이미 있지만, 조회 모드에는 좌측 폼이 없어
+              직원이 발송 기록을 확인할 방법이 없었다. 목록의 [📤]와 같은 화면이다. */}
+          {!data.minimalHeader && data.id && (
+            <button onClick={() => setShowHistory(true)}
+              title="이 문서로 고객에게 나간 발송본과 실제 발송 기록"
+              className="bg-slate-700 hover:bg-slate-600 text-slate-100 text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 shadow-sm border border-slate-600">📤 발송이력</button>
+          )}
           <button onClick={() => {
             // 미리보기에서 고친 내용을 저장하지 않고 닫으면 그대로 사라지므로 한 번 확인한다
             if (dirty && !data.readOnly && !window.confirm("저장하지 않은 수정 내용이 있습니다.\n저장하지 않고 닫을까요?")) return;
@@ -7561,12 +7703,16 @@ function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreat
           onConfirm={(channel) => { onSendComplete(data.id, channel); setShowSendModal(false); }}
         />
       )}
+      {showHistory && (
+        <SentHistoryModal doc={data} versions={docVersions} onClose={() => setShowHistory(false)} />
+      )}
       {showApprovalSend && (
         <InvoiceApprovalSendModal
           invoice={{ ...data, items }}
           docKind={isInvoice ? "invoice" : "proposal"}
           versions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent}
-          onSent={() => { if (onSendComplete && data.id) onSendComplete(data.id, "카카오톡"); }} // 발송자·일시 자동기록 + [발송완료] 전환
+          /* 저장 성공 여부를 그대로 돌려준다 — 실패하면 ③이 '기록되었습니다'로 바뀌지 않는다 */
+          onSent={async () => { if (onSendComplete && data.id) return await onSendComplete(data.id, "카카오톡"); return true; }}
           onClose={() => setShowApprovalSend(false)}
         />
       )}
@@ -16674,28 +16820,28 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     }
   };
 
-  /* ② 그 차수의 청구서를 실제로 보냈다 — 안내문을 복사한 시점.
-        계약금 차수는 공용 필드(status·sentBy·sentAt)도 함께 갱신한다 — 옛 화면들이 아직 그 값을 읽는다. */
+  /* ② 그 차수의 청구서를 **실제로 보냈다**는 기록 — 안내문 복사가 아니라 [③ 실제 발송했습니다]를 누른 시점.
+        패치는 buildTierSentPatch 한 곳에서만 만든다(상세화면 경로와 결과가 같아야 하므로).
+        ⚠️ 성공 여부를 반환한다 — 호출부(발송 팝업)는 false면 '기록되었습니다'로 바꾸지 않는다. */
   const markTierSent = async (iv, tier, channel) => {
-    if (!iv || !tier) return;
+    if (!iv || !tier) return false;
     const actor = (roleUser && roleUser.displayName) || "알 수 없음";
     const now = nowDateTimeStr();
     const label = (PAYMENT_STAGE_MAP[tier] || {}).label || "";
-    const patch = {
-      [`${tier}ReviewStatus`]: "발송완료",
-      [`${tier}SentAt`]: now, [`${tier}SentBy`]: actor, [`${tier}SentChannel`]: channel || "카카오톡",
-      updatedAt: now, updatedBy: actor,
-      ...(tier === "deposit" ? { status: "발송완료", reviewStatus: "발송완료", sentBy: actor, sentAt: now, sentChannel: channel || "카카오톡" } : {}),
-    };
+    const patch = buildTierSentPatch(tier, actor, now, channel);
+    if (!patch) return false;
     setInvoiceList((prev) => prev.map((x) => (x.id === iv.id ? { ...x, ...patch } : x)));
     setInvoiceData((prev) => (prev && prev.id === iv.id ? { ...prev, ...patch } : prev));
     try {
       if (FIREBASE_ENABLED && typeof iv.id === "string") await fsUpdate(COLLECTIONS.invoices, iv.id, patch);
-      setToast(`📤 ${label} 청구 안내문 복사 완료 → [발송완료] (${displayStaffName(actor)})`);
+      setToast(`📤 ${label} 청구 발송완료로 기록했습니다 (${displayStaffName(actor)})`);
+      return true;
     } catch (e) {
       console.error("발송완료 저장 실패:", e);
-      setInvoiceList((prev) => prev.map((x) => (x.id === iv.id ? iv : x)));
+      setInvoiceList((prev) => prev.map((x) => (x.id === iv.id ? iv : x)));  // 실패하면 화면도 되돌린다
+      setInvoiceData((prev) => (prev && prev.id === iv.id ? { ...iv } : prev));
       alert("발송완료 처리 저장에 실패했습니다.\n\n[사유] " + ((e && e.message) || e));
+      return false;
     }
   };
 
@@ -19416,10 +19562,14 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
             docKind="invoice"
             versions={docVersions} onCreateVersion={createSentVersion} onMarkSent={markVersionSent}
             titleText={`📤 ${label} 청구 안내문 발송`}
-            sendLabel={`💬 ${label} 청구 문구 전체 복사 + 청구발송 처리`}
-            sentLabel={`✅ 복사되었습니다 (${label} 발송완료 처리됨)`}
-            footnote={`복사한 문구를 카카오톡·문자로 보내주세요. 고객이 링크에서 승인하면 ${label} 상태가 [고객승인]으로 바뀌고, 입금이 확인되면 [${label} 입금확인]을 눌러 다음 단계로 넘기시면 됩니다.`}
-            onSent={async () => { setStageRequest(null); await markTierSent(iv, tier, "카카오톡"); }}
+            footnote={`①에서 발송본을 확정하고 ②에서 문구를 복사해 카카오톡·문자로 보낸 뒤, ③을 눌러 발송완료로 기록해 주세요. 복사만으로는 발송완료가 되지 않습니다. 고객이 링크에서 승인하면 ${label} 상태가 [고객승인]으로 바뀌고, 입금이 확인되면 [${label} 입금확인]을 눌러 다음 단계로 넘기시면 됩니다.`}
+            /* ⚠️ 저장 성공 여부를 그대로 돌려준다 — 실패하면 모달을 닫지 않아 직원이 다시 시도할 수 있고,
+                  팝업도 '기록되었습니다'로 바뀌지 않는다(발송관리 지시서 §3). */
+            onSent={async () => {
+              const ok = await markTierSent(iv, tier, "카카오톡");
+              if (ok) setStageRequest(null);
+              return ok;
+            }}
             onClose={() => setStageRequest(null)}
           />
         );
@@ -19433,14 +19583,22 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
         onSendComplete={async (id, channel) => {
           const actorName = (roleUser && roleUser.displayName) || "알 수 없음";
           const patch = { status: "발송완료", reviewStatus: "발송완료", sentBy: actorName, sentAt: nowDateTimeStr(), sentChannel: channel, updatedAt: nowDateTimeStr(), updatedBy: actorName };
+          const before = proposalList.find((p) => String(p.id) === String(id)) || null;
           setProposalList((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
           setPdfData((prev) => (prev && prev.id === id ? { ...prev, ...patch } : prev)); // 지금 열려있는 미리보기 모달도 즉시 갱신(닫지 않아도 상단 발송정보 배지가 바로 바뀜)
           try {
             if (FIREBASE_ENABLED && typeof id === "string") await fsUpdate(COLLECTIONS.proposals, id, patch);
             setToast("✅ [발송완료] 상태로 변경되었습니다.");
+            return true;
           } catch (e) {
             console.error(e);
-            setToast("발송완료 처리 중 오류가 발생했습니다. (화면에는 반영됨)");
+            /* 저장 실패를 성공으로 보여주지 않는다 — 화면도 되돌리고 발송 팝업도 '기록되었습니다'로 바뀌지 않는다 */
+            if (before) {
+              setProposalList((prev) => prev.map((p) => (p.id === id ? before : p)));
+              setPdfData((prev) => (prev && prev.id === id ? { ...before } : prev));
+            }
+            setToast("⚠️ 발송완료를 저장하지 못했습니다. 발송완료로 기록되지 않았습니다.");
+            return false;
           }
         }}
         onCreateSample={(p) => { setPdfData(null); createSampleFromProposal(p); }}
@@ -19455,17 +19613,36 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
         onChangeStage={changeInvoiceStepStage}
         /* 번호 중복 검사용 — 자기 자신을 뺀 나머지 인보이스의 번호 목록(사진 등 무거운 필드는 넘기지 않는다) */
         invoiceCodes={invoiceList.map((x) => ({ id: x.id, code: x.code, clientName: x.clientName }))}
+        /* 📌 상세화면에서 보낸 경우에도 **목록과 같은 기록**이 남아야 한다(발송관리 지시서 §3).
+           예전에는 공용 필드(status·sentAt)에만 적었는데, 공용 폴백은 계약금 차수에만 걸리므로
+           중도금·잔금을 여기서 보내면 목록이 계속 [검토대기]로 남았다. 이제 목록의 markTierSent와
+           똑같이 buildTierSentPatch로 그 건이 머물러 있는 차수의 필드에 기록한다.
+           ⚠️ 금액·수금·승인 데이터는 건드리지 않는다. 성공 여부를 반환한다. */
         onSendComplete={async (id, channel) => {
           const actorName = (roleUser && roleUser.displayName) || "알 수 없음";
-          const patch = { status: "발송완료", reviewStatus: "발송완료", sentBy: actorName, sentAt: nowDateTimeStr(), sentChannel: channel, updatedAt: nowDateTimeStr(), updatedBy: actorName };
+          const now = nowDateTimeStr();
+          const target = invoiceList.find((x) => String(x.id) === String(id))
+            || ((invoiceData && String(invoiceData.id) === String(id)) ? invoiceData : null);
+          const tier = target ? getActiveTier(target) : "";
+          const patch = buildTierSentPatch(tier, actorName, now, channel)
+            /* 차수를 알 수 없는 예외적인 건만 예전 방식(공용 필드)으로 남긴다 */
+            || { status: "발송완료", reviewStatus: "발송완료", sentBy: actorName, sentAt: now, sentChannel: channel, updatedAt: now, updatedBy: actorName };
+          const before = target ? { ...target } : null;
           setInvoiceList((prev) => prev.map((iv) => (iv.id === id ? { ...iv, ...patch } : iv)));
           setInvoiceData((prev) => (prev && prev.id === id ? { ...prev, ...patch } : prev));
           try {
             if (FIREBASE_ENABLED && typeof id === "string") await fsUpdate(COLLECTIONS.invoices, id, patch);
-            setToast("✅ [발송완료] 상태로 변경되었습니다.");
+            setToast(`✅ ${(PAYMENT_STAGE_MAP[tier] || {}).label || ""} [발송완료]로 기록했습니다.`);
+            return true;
           } catch (e) {
-            console.error(e);
-            setToast("발송완료 처리 중 오류가 발생했습니다. (화면에는 반영됨)");
+            console.error("발송완료 저장 실패:", e);
+            // 저장이 실패했으면 화면도 되돌린다 — 기록된 것처럼 보이면 안 된다
+            if (before) {
+              setInvoiceList((prev) => prev.map((iv) => (iv.id === id ? before : iv)));
+              setInvoiceData((prev) => (prev && prev.id === id ? { ...before } : prev));
+            }
+            setToast("⚠️ 발송완료를 저장하지 못했습니다. 발송완료로 기록되지 않았습니다.");
+            return false;
           }
         }}
         onSave={(id, patch) => savePreviewEdits(id, patch, "invoice")}
@@ -19810,6 +19987,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       {view === "invoices" && (
         <InvoiceListView
           invoices={invoiceList} isAdmin={isAdmin} products={productsList}
+          docVersions={docVersions}
           onUpdateInvoice={updateInvoiceFields}
           onOpenInvoice={(iv, mode) => setInvoiceData({ ...iv, readOnly: mode === "view" })} // 👁️=조회전용 / ✏️=편집
           onDuplicate={duplicateInvoice}
