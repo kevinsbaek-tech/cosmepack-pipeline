@@ -255,6 +255,52 @@ function stableStringify(v) {
   return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + stableStringify(v[k])).join(",") + "}";
 }
 
+/* 📌 인사말·거래조건·공급자 정보를 "지금 이 문서에 적용되는 값"으로 해소한다 (5차 지시서 §3).
+ *
+ *  ⚠️ 미리보기 화면 · 발송 확정본 생성 · 신규 발송본 고객 화면이 **모두 이 함수만** 쓴다.
+ *     예전에는 이 규칙이 미리보기 화면 안에만 있어서, 발송 확정본에는 문구가 아예 들어가지
+ *     않았다. 그래서 고객이 본 거래조건을 나중에 되살릴 수 없었다.
+ *  ⚠️ 규칙은 예전 화면과 똑같다 — "문서에 저장된 값이 있으면 그 값, 없으면 그 시점의 기본 문구".
+ *     바꾸면 지금까지 보이던 화면이 달라진다.
+ *  ⚠️ 일부러 비운 것(모든 줄의 글자를 지움)은 값이 **있는** 것으로 본다. 기본 문구로 되메우지 않는다.
+ */
+function textLinesFilled(arr) {
+  return Array.isArray(arr) && arr.some((x) => String(x == null ? "" : x).trim() !== "");
+}
+function resolveDocGreeting(doc, isInvoice) {
+  const d = doc || {};
+  if (Array.isArray(d.greeting) && d.greeting.length) return d.greeting.slice();
+  return (isInvoice ? INVOICE_GREETING : GREETING).slice();
+}
+function resolveDocTerms(doc, isInvoice) {
+  const d = doc || {};
+  if (Array.isArray(d.terms) && d.terms.length) return d.terms.slice();
+  return (isInvoice ? INVOICE_TERMS : TERMS).slice();
+}
+function resolveDocSupplier(doc) {
+  const d = doc || {};
+  return { ...SUPPLIER, ...(d.supplier && typeof d.supplier === "object" ? d.supplier : {}) };
+}
+/* 문구가 어디서 왔는지 — 기본 문구 그대로인지, 직원이 고쳤는지, 일부러 비웠는지 (5차 지시서 §4).
+   ⚠️ "칸 자체가 없음"(구버전 확정본)은 여기서 만들 수 없다. 그건 저장 구조의 문제이고,
+      신규 확정본에는 언제나 이 세 값 중 하나가 들어간다. */
+function lineSource(resolved, defaults) {
+  if (!textLinesFilled(resolved)) return "공란";
+  const a = (resolved || []).map((x) => String(x == null ? "" : x).trim()).join("\n");
+  const b = (defaults || []).map((x) => String(x == null ? "" : x).trim()).join("\n");
+  return a === b ? "기본" : "수정";
+}
+/* 작성일자 — 저장된 값이 있으면 그 값을 쓴다 (5차 지시서 §5).
+   ⚠️ 발송 확정본에는 **오늘 날짜를 넣지 않는다.** 과거 발송본을 오늘 열어도 날짜가 변하면 안 된다. */
+function resolveIssuedDate(doc) {
+  const d = doc || {};
+  const own = String(d.issuedDateText == null ? "" : d.issuedDateText).trim();
+  if (own) return own;
+  const created = String(d.createdAt == null ? "" : d.createdAt).trim();
+  if (created) return created.slice(0, 10);
+  return "";
+}
+
 /* 발송본에 얼려 넣을 문서 데이터를 만든다(지시서 §3).
    ⚠️ 여기서 만든 사본은 원본 문서를 참조하지 않는다 — 제품관리에서 제품명·사진이 바뀌어도
       과거 발송본에는 영향이 없어야 하므로, 품목의 이름·사진·규격을 값으로 복사해 둔다. */
@@ -294,6 +340,47 @@ function buildDocSnapshot(doc, opts) {
     interimAmount: d.interimAmount != null ? Number(d.interimAmount) : null,
     balanceAmount: d.balanceAmount != null ? Number(d.balanceAmount) : null,
   };
+
+  /* ── 제안서 발송 확정본에만 더하는 칸 (5차 지시서 §2) ──────────────
+   *
+   *  ⚠️ 본품·CT샘플 인보이스 발송본에는 더하지 않는다. 그쪽 확정본의 지문이 달라지면
+   *     수금 연동에서 멀쩡한 발송본이 "내용이 바뀐 것"으로 보이게 된다 (지시서 §342).
+   *  ⚠️ 여기 들어가는 값은 전부 **발송 시점에 고정되는 값**이다. 오늘 날짜처럼 매번 달라지는
+   *     값을 넣으면 같은 내용을 보낼 때마다 새 버전이 쌓인다 (지시서 §181).
+   */
+  if (o.isProposal) {
+    const greeting = resolveDocGreeting(d, false);
+    const terms = resolveDocTerms(d, false);
+    const supplier = resolveDocSupplier(d);
+    const withImage = items.filter((it) => String(it.image || "").trim() !== "").length;
+    snap.snapshotVersion = 2;                       // 구버전(칸 없음)은 1로 본다
+    snap.clientId = String(d.clientId == null ? "" : d.clientId);   // 발송 당시 고객사 고유 ID (§6)
+    snap.greeting = greeting;
+    snap.terms = terms;
+    snap.greetingBlank = !textLinesFilled(greeting);
+    snap.termsBlank = !textLinesFilled(terms);
+    snap.greetingSource = lineSource(greeting, GREETING);
+    snap.termsSource = lineSource(terms, TERMS);
+    /* 공급자 정보 — 제안서 문서에 **실제로 찍히는 칸만** 얼린다.
+       ⚠️ 계좌번호(bank)는 제안서에 나오지 않으므로 넣지 않는다. 고객 화면으로 나갈 이유가 없다. */
+    snap.supplier = {
+      bizNo: supplier.bizNo || "", company: supplier.company || "", ceo: supplier.ceo || "",
+      address: supplier.address || "", bizType: supplier.bizType || "", bizItem: supplier.bizItem || "",
+      tel: supplier.tel || "", fax: supplier.fax || "", brand: supplier.brand || "",
+    };
+    snap.supplierCompany = supplier.company || "";   // 문서 하단 회사명
+    snap.supplierBrand = supplier.brand || "";       // 문서 하단 브랜드명
+    snap.issuedDateText = resolveIssuedDate(d);      // 작성일자 (§5)
+    snap.taxMode = "exclusive";                      // 원화 제안서는 부가세 별도 (§4 차 지시서)
+    snap.vatNote = "부가세 별도";
+    snap.altQuoteNotice = items.some((it) => String(it.altGroupId || "").trim() !== "") ? ALT_QUOTE_NOTICE : "";
+    /* 사진 보존 상태 (§7) — 넷을 구분한다.
+       "용량초과제외" 는 확정본을 저장하는 쪽에서 사진을 떼어낼 때 덮어쓴다. */
+    snap.photoTotal = items.length;
+    snap.photoCount = withImage;
+    snap.photoState = withImage > 0 ? "보존" : "원래없음";
+  }
+
   return pruneUndefined(snap);
 }
 
@@ -7165,7 +7252,7 @@ function InvoiceApprovalSendModal({ invoice, onClose, onSent, titleText, sendLab
         (발송관리 지시서 §1). 차수·버전·유효성은 resolveActiveVersion이 따진다. */
   const myTier = stage === "completed" ? "" : stage;
   const myVersions = versionsOf(versions || [], invoice.id, myTier);
-  const curSnapshot = buildDocSnapshot(invoice, {});
+  const curSnapshot = buildDocSnapshot(invoice, { isProposal: docKind === "proposal" });
   const restoredVer = resolveActiveVersion(versions || [], invoice.id, myTier, curSnapshot);
   const [sentVer, setSentVer] = useState(restoredVer);
   const [busy, setBusy] = useState(false);
@@ -7379,9 +7466,11 @@ function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreat
   const [showHistory, setShowHistory] = useState(false); // 📤 발송이력 팝업 — 조회 모드에서도 열 수 있다
   /* 초기값도 저장된 값에서 잡는다(지연 초기화) — 아래 useEffect가 같은 일을 하지만,
      첫 렌더에서 기본 문구가 한 프레임 보였다가 바뀌는 깜빡임을 없애기 위함. */
-  const [greeting, setGreeting] = useState(() => (data && Array.isArray(data.greeting) && data.greeting.length ? data.greeting.slice() : (isInvoice ? INVOICE_GREETING : GREETING)));
-  const [terms, setTerms] = useState(() => (data && Array.isArray(data.terms) && data.terms.length ? data.terms.slice() : (isInvoice ? INVOICE_TERMS : TERMS)));
-  const [supplier, setSupplier] = useState(() => ({ ...SUPPLIER, ...((data && data.supplier && typeof data.supplier === "object") ? data.supplier : {}) }));
+  /* 🔴 문구·공급자 정보는 공용 해소 함수 하나만 쓴다 (5차 지시서 §3).
+        발송 확정본을 만드는 쪽도 같은 함수를 쓰므로, 화면에 보이는 내용과 저장되는 내용이 어긋나지 않는다. */
+  const [greeting, setGreeting] = useState(() => resolveDocGreeting(data, isInvoice));
+  const [terms, setTerms] = useState(() => resolveDocTerms(data, isInvoice));
+  const [supplier, setSupplier] = useState(() => resolveDocSupplier(data));
   // 인보이스 모드에서만 쓰는 문서 탭 — "invoice"(인보이스 서식) | "contract"(화장품용기 공급계약서)
   // 인보이스 모달은 인보이스 서식 하나만 보여준다(계약서는 업체 관리 전담).
   // 계약서 렌더링이 필요한 곳(업체관리 계약서 모달·고객 서명 페이지)은 data.docTabOverride로 지정한다.
@@ -7410,10 +7499,10 @@ function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreat
        예전에는 여기서 무조건 기본 상수(INVOICE_TERMS 등)로 덮어써서, 참고사항을 고쳐 저장해도
        Firestore에는 들어갔지만 화면을 다시 열면 기본 문구로 되돌아왔다(저장이 안 되는 것처럼 보였음).
        ⚠️ 빈 배열은 "저장된 값 없음"으로 본다 — 빈 참고사항으로 복원되면 문서에 약관이 통째로 사라진다. */
-    setGreeting(Array.isArray(data.greeting) && data.greeting.length ? data.greeting.slice() : (isInvoice ? INVOICE_GREETING : GREETING));
-    setTerms(Array.isArray(data.terms) && data.terms.length ? data.terms.slice() : (isInvoice ? INVOICE_TERMS : TERMS));
+    setGreeting(resolveDocGreeting(data, isInvoice));
+    setTerms(resolveDocTerms(data, isInvoice));
     // 공급자 정보는 일부 항목만 고쳐 저장했을 수 있으므로 기본값 위에 덮어쓴다(빠진 칸이 빈칸이 되지 않게)
-    setSupplier({ ...SUPPLIER, ...(data.supplier && typeof data.supplier === "object" ? data.supplier : {}) });
+    setSupplier(resolveDocSupplier(data));
     setClientName(data.clientName || "");
     setContractDate(data.contractDate || todayDisplay());
     setClientCeo(data.clientCeo || "");
@@ -7708,7 +7797,9 @@ function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreat
       )}
       {showApprovalSend && (
         <InvoiceApprovalSendModal
-          invoice={{ ...data, items }}
+          /* ⚠️ 지금 화면에 보이는 내용을 그대로 넘긴다 — 저장 단추를 누르지 않고 발송해도
+                고객이 본 문구와 확정본에 저장되는 문구가 같아야 한다 (5차 지시서 §81·§83). */
+          invoice={{ ...data, items, greeting, terms, supplier, validUntil, clientName, code }}
           docKind={isInvoice ? "invoice" : "proposal"}
           versions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent}
           /* 저장 성공 여부를 그대로 돌려준다 — 실패하면 ③이 '기록되었습니다'로 바뀌지 않는다 */
@@ -7718,7 +7809,9 @@ function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreat
       )}
       {showProposalSend && (
         <ProposalSendModal
-          proposal={{ ...data, items }}
+          /* ⚠️ 저장 단추를 누르지 않고 발송하는 경우까지 포함해, 지금 화면의 내용을 그대로 넘긴다
+                (5차 지시서 §81). 직원이 같은 내용을 두 번 저장할 필요가 없다 (§87). */
+          proposal={{ ...data, items, greeting, terms, supplier, validUntil, clientName, code }}
           versions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent}
           onSent={() => { if (onSendComplete && data.id) onSendComplete(data.id, "카카오톡"); }} // 발송완료 상태로 갱신
           onClose={() => setShowProposalSend(false)}
@@ -7917,7 +8010,12 @@ function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreat
             </div>
             <div style={{ color: DARK }}>제안금액: <b>{won(totalAmount)}</b> <span className="text-xs text-slate-500">(부가세 별도)</span></div>
             <div className="flex items-center gap-1 whitespace-nowrap" style={{ color: DARK }}>
-              <span className="whitespace-nowrap">작성일자: {isInvoice ? contractDate : todayDisplay()}</span>
+              {/* 작성일자 (5차 지시서 §5).
+                  ⚠️ 예전에는 제안서를 열 때마다 **오늘 날짜**가 찍혔다. 고객이 지난달 받은 링크를
+                     오늘 열면 작성일자가 오늘로 바뀌어 보였다.
+                  ⚠️ 발송 확정본(frozen)에는 오늘 날짜를 쓰지 않는다. 저장된 값이 없으면 비워 둔다 —
+                     없는 날짜를 지어내지 않는다. */}
+              <span className="whitespace-nowrap">작성일자: {isInvoice ? contractDate : (resolveIssuedDate(data) || (data.frozen ? "-" : todayDisplay()))}</span>
               <span className="text-xs text-slate-500 flex items-center gap-1 whitespace-nowrap">
                 (유효기간: 30일, ~<PvField ro={pvReadOnly} value={validUntil} onChange={setValidUntil} className="text-xs w-24" />)
               </span>
@@ -8073,7 +8171,8 @@ function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreat
               이 문구는 선택 견적이 들어 있을 때만 자동으로 붙고, 일반 제안서에는 나오지 않는다. */}
           {hasAlternativeItems(items) && (
             <div className="mb-2 font-bold" style={{ fontSize: "12.5px", color: "#5b21b6" }}>
-              ※ {ALT_QUOTE_NOTICE}
+              {/* 발송 확정본에 그때의 문구가 얼려 있으면 그 값을 쓴다 (5차 지시서 §195) */}
+              ※ {data.altQuoteNotice || ALT_QUOTE_NOTICE}
               {!altQuoteDecided(items) && (
                 <span className="block" style={{ fontWeight: "normal" }}>
                   ※ 상기 합계는 <b>대표 선택안 기준</b>이며, 주문 수량 확정 시 최종 금액으로 확정됩니다.
@@ -18704,7 +18803,12 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
      ⚠️ 원본 문서(proposals·invoices)는 여기서 건드리지 않는다. */
   const createSentVersion = async ({ doc, docKind, tier, tierLabel, message, reissueReason }) => {
     if (!doc || doc.id == null) { setToast("⚠️ 저장되지 않은 문서는 발송본을 만들 수 없습니다. 먼저 저장해주세요."); return null; }
-    const snapshot = buildDocSnapshot(doc, { supplierLogo: supplierLogo });
+    const snapshot = buildDocSnapshot(doc, {
+      supplierLogo: supplierLogo,
+      /* 제안서 확정본에만 인사말·거래조건·공급자 정보를 얼린다 (5차 지시서 §2).
+         인보이스 확정본은 예전과 똑같이 두어 수금 연동의 지문 검증이 흔들리지 않게 한다. */
+      isProposal: (docKind || "invoice") === "proposal",
+    });
     /* 📌 내용이 그대로면 새 버전을 만들지 않고 직전 확정본을 다시 쓴다(지시서 §4).
        같은 문서를 두 번 보낼 때 v2, v3가 의미 없이 쌓이는 것을 막는다. */
     const prevVer = versionsOf(docVersions, doc.id, tier || "")[0];
@@ -18729,11 +18833,17 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       approvedAt: "", approvedBy: "",
       supersededBy: "", supersededVersion: 0,
     });
-    // 용량 보호 — Firestore 문서 한 개는 1MB를 넘길 수 없다. 사진이 커서 넘칠 것 같으면 사진만 빼고 그 사실을 남긴다.
+    /* 용량 보호 — Firestore 문서 한 개는 1MB를 넘길 수 없다. 사진이 커서 넘칠 것 같으면 사진만 빼고 그 사실을 남긴다.
+       ⚠️ 발송 자체는 막지 않는다. 직원이 제안서를 못 보내는 상황을 만들지 않는다 (5차 지시서 §157).
+       ⚠️ 대신 사진이 빠졌다는 사실을 확정본에 남겨, 파트너센터 공개만 막히게 한다 (§159).
+          photoCount 는 **빼기 전** 숫자 그대로 둔다 — 몇 장을 잃었는지 알아야 한다. */
     let payload = rec;
     if (stableStringify(rec).length > 900000) {
-      payload = { ...rec, snapshot: { ...snapshot, items: snapshot.items.map((it) => ({ ...it, image: "" })) }, imagesOmitted: true };
+      const stripped = { ...snapshot, items: snapshot.items.map((it) => ({ ...it, image: "" })) };
+      if (snapshot.snapshotVersion) stripped.photoState = "용량초과제외";
+      payload = { ...rec, snapshot: stripped, imagesOmitted: true };
       payload.snapshotHash = snapshotHash(payload.snapshot);
+      setToast("⚠️ 사진 용량이 커서 발송본에 사진을 담지 못했습니다. 발송은 정상이며, 파트너센터 고객 공개만 보류됩니다.");
     }
     try {
       const res = await fsAdd(COLLECTIONS.docVersions, payload);
@@ -21049,7 +21159,9 @@ function SentVersionPage({ versionId }) {
     document.title = parts.join("_");
     return () => { document.title = prev; };
   }, [ver.id]);
-  const data = { ...snap, id: snap.docId, isInvoice: ver.docKind === "invoice" };
+  /* ⚠️ frozen — 이 화면은 **얼린 사본**을 그린다. 작성일자 같은 값에 오늘 날짜를 끼워 넣지 않는다
+        (5차 지시서 §5·§117). */
+  const data = { ...snap, id: snap.docId, isInvoice: ver.docKind === "invoice", frozen: true };
 
   return (
     <div className="min-h-screen bg-slate-100 py-6">
@@ -21514,7 +21626,7 @@ function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersio
   const hasPrev = myVersions.length > 0;
   const activeLink = sentVer ? sentLinkFor(sentVer) : link;
   // 직전 확정본과 지금 내용의 차이 — 새 버전을 만들기 전에 보여준다(지시서 §4)
-  const changes = hasPrev ? diffSnapshots(myVersions[0].snapshot, buildDocSnapshot(proposal, {})) : [];
+  const changes = hasPrev ? diffSnapshots(myVersions[0].snapshot, buildDocSnapshot(proposal, { isProposal: true })) : [];
   const confirmVersion = async () => {
     if (!onCreateVersion) return;
     setBusy(true);
