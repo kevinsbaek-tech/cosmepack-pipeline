@@ -1,0 +1,67 @@
+# 발송 확정본 저장 구조 검증 — snapshot-verify 브랜치와 main 으로 가는 PR 에서 돈다
+#
+#  무엇을 하는가
+#    1) 문법 검사        — 화면 코드(JSX)가 깨지지 않았는지 esbuild 로 읽혀 본다
+#    2) 확정본 구조 시험  — 발송 당시 내용이 그대로 얼리는지 (순수 함수만 꺼내서)
+#    3) 되돌림 감지 시험  — 검사를 일부러 지우면 실제로 실패하는지
+#
+#  막아 둔 것
+#    · 운영 Firestore 에 접속하지 않는다 (비밀키를 하나도 읽지 않는다)
+#    · 배포하지 않는다
+#    · 운영 고객 자료를 쓰지 않는다
+
+name: 발송 확정본 구조 검증
+
+on:
+  push:
+    branches:
+      - snapshot-verify
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify:
+    name: 문법 + 확정본 구조
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: 어디서 도는지 적어 둔다
+        run: |
+          echo "브랜치 : ${{ github.ref_name }}"
+          echo "커밋   : ${{ github.sha }}"
+
+      - name: 소스 받기
+        uses: actions/checkout@v4
+
+      - name: Node 준비
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 문법 검사용 도구만 설치 (운영 코드에는 꾸러미를 더하지 않는다)
+        run: npm install --no-save esbuild@0.24.0
+
+      - name: 문법 검사 (JSX)
+        run: node tests/test-syntax.js
+
+      - name: 발송 확정본 구조 시험
+        run: node tests/test-snapshot.js
+
+      - name: 되돌림 감지 시험
+        run: node tests/mutation-check.js
+
+      - name: 결과 요약
+        if: always()
+        run: |
+          echo "─────────────────────────────────────────────"
+          if [ "${{ job.status }}" = "success" ]; then
+            echo "검증 통과 — 문법 · 확정본 구조 · 되돌림 감지 모두 성공"
+          else
+            echo "검증 실패 — 위쪽 빨간 단계를 확인하세요"
+          fi
+          echo "운영 Firestore 에 접속하지 않았고, 배포하지 않았습니다."
+          echo "─────────────────────────────────────────────"
