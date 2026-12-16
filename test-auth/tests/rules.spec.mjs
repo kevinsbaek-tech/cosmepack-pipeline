@@ -228,6 +228,19 @@ await check("⚠️ 익명이 accounts 의 권한을 고칠 수는 **있다** (�
 await check("★그래서 전환 규칙 글에 그 구멍과 대책이 적혀 있다", () => {
   assert.match(TRANS_RULES, /accounts 의 role 을 믿지 않습니다|role 을 믿지 않습니다/);
 });
+/* ★ 넓은 허용 규칙이 금지 규칙을 이기지 않는지 — 규칙 글 자체로도 확인한다.
+   (여러 규칙이 걸리면 하나라도 허용하면 허용되므로, 넓은 규칙의 조건 안에
+    예외가 들어 있어야 한다. 13차 §338) */
+await check("★넓은 허용 규칙의 조건 자체에 staff_secrets 예외가 들어 있다", () => {
+  const code = TRANS_RULES.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  assert.match(code, /col\s*!=\s*'staff_secrets'/);
+  /* 조건 없는 전면 허용이 남아 있으면 안 된다 */
+  assert.equal(/allow\s+read\s*,\s*write\s*:\s*if\s+request\.auth\s*!=\s*null\s*;/.test(code), false);
+});
+await check("★전환 규칙에 staff_secrets 를 여는 match 가 아예 없다", () => {
+  const code = TRANS_RULES.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  assert.equal(/match\s+\/staff_secrets\//.test(code), false);
+});
 await check("★전환 규칙이 최종 규칙이 아님을 글로 밝힌다", () => {
   assert.match(TRANS_RULES, /최종 규칙이 아닙니다/);
 });
