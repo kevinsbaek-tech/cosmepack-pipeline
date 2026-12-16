@@ -36,8 +36,25 @@ async function loginOk(page, who) {
   await expect(page.locator('input[placeholder="아이디를 입력하세요"]')).toHaveCount(0, { timeout: 30000 });
 }
 
-/** 이 페이지의 글 전체 */
-async function text(page) { return (await page.locator("body").innerText()).replace(/\s+/g, " "); }
+/** 이 페이지에서 **사람이 보는 글** 전체.
+ *  ⚠️ innerText 만 보면 안 된다. 이 프로그램의 제안서·인보이스 서식은 값을
+ *     입력칸(input/textarea)과 편집 가능한 칸에 담아 그리는데, innerText 는
+ *     그 안의 값을 돌려주지 않는다. 그래서 멀쩡히 보이는 제품명·수량·단가가
+ *     "화면에 없다" 로 잡혔다. 눈에 보이는 것을 그대로 모으려면 값도 함께 봐야 한다. */
+async function text(page) {
+  const got = await page.evaluate(() => {
+    const parts = [document.body ? document.body.innerText : ""];
+    for (const el of document.querySelectorAll("input, textarea")) {
+      if (el.type === "password" || el.type === "hidden") continue;
+      if (el.value) parts.push(el.value);
+    }
+    for (const el of document.querySelectorAll("[contenteditable='true']")) {
+      if (el.innerText) parts.push(el.innerText);
+    }
+    return parts.join(" ");
+  });
+  return got.replace(/\s+/g, " ");
+}
 
 /* ── 화면이 깨졌을 때 왜 깨졌는지 함께 알려 주기 위한 장치 ──
    CI 는 화면을 볼 수 없다. 흰 화면만 보고는 원인을 알 수 없으므로
