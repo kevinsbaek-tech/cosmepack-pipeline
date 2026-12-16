@@ -1,0 +1,282 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   고객용 서버 API — 기존 고객 링크를 그대로 살리기 위한 것 (시험 환경 전용)
+
+   왜 필요한가
+     지금 고객 링크(?type=sent&id=…)는 고객 브라우저가 **익명 인증으로
+     Firestore 를 직접** 읽고 씁니다(열람 기록·확인 완료·서명·요청사항).
+     보안 규칙을 조이면 그 링크가 전부 죽습니다. 그래서 규칙을 조이기 전에
+     고객 화면이 거치는 서버 API 를 먼저 만들어 둡니다 (15차 §5).
+
+   지키는 것
+     · **주소는 바꾸지 않습니다.** 고객에게 이미 나간 링크가 그대로 열립니다.
+     · **기존 확인·승인 방식 그대로**입니다. 고객이 새로 가입하거나
+       로그인하지 않습니다 (15차 §76).
+     · 서버의 Admin SDK 는 보안 규칙을 거치지 않으므로, 여기서 직접
+       접근권한을 검사합니다 (13차 §342).
+     · 브라우저가 보낸 문서 ID 만 믿고 아무 문서나 고치지 않습니다 (§340).
+       고칠 수 있는 것은 **그 종류의 문서에서 정해진 칸**뿐이고, 상태값도
+       정해진 말만 받습니다.
+     · 고객에게 내부 사정(색인·토큰·오류 상세·다른 고객사 정보)을 내보내지
+       않습니다.
+     · 원가·공장 결제금액·마진·연락처는 어떤 경우에도 내보내지 않습니다.
+
+   ⚠️ 이 파일은 Firebase 를 직접 건드리지 않습니다. deps 로만 움직입니다.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+"use strict";
+
+/** 고객에게 내보내도 되는 문서 종류 — 이 목록에 없으면 거절한다 */
+const KINDS = Object.freeze(["sent", "proposal", "invoice", "sample", "ct", "contract"]);
+
+const COLLECTION_OF = Object.freeze({
+  sent: "doc_versions",
+  proposal: "proposals",
+  invoice: "invoices",
+  sample: "samples",
+  ct: "samples",
+  contract: "clients",
+});
+
+/** 고객에게 절대 내보내지 않는 칸 — 어느 문서에서든 지운다 */
+const NEVER_SEND = Object.freeze([
+  "costKrw", "costCny", "factoryPrice", "factoryPayment", "factoryPaid", "margin", "marginRate",
+  "profit", "sourcingPrice", "unitCost", "purchasePrice", "internalMemo", "memo", "memos",
+  "staffMemo", "clientPhone", "clientEmail", "contactPhone", "contactEmail", "managerPhone",
+  "receivedAmount", "receipts", "paymentHistory", "bankAccount", "accountNo",
+  "rmbFactory", "rmbBox", "rmbInspect", "rmbShip", "totalChinaCostKrw", "totalExtraCost",
+  "password", "passwordPlain",
+]);
+
+/* ───────── 고객이 바꿀 수 있는 칸 ─────────
+   기존 화면이 실제로 쓰는 칸만 종류별로 적어 둔다 (15차 §78 — 기존 승인 방식 유지).
+   값 종류: "count" 서버가 센다 · "when" 일시 · "text" 짧은 글 · "sign" 서명 이미지
+            ["값1","값2"] 정해진 말만 받는다 · "flag" 참/거짓(참만)              */
+
+const INVOICE_TIERS = Object.freeze(["deposit", "interim", "balance"]);
+
+const WRITABLE = Object.freeze({
+  /* 발송 확정본 — 얼린 사본이다. 고객이 바꿀 수 있는 것이 없다. */
+  sent: Object.freeze({}),
+
+  /* 제안서 열람 페이지 */
+  proposal: Object.freeze({
+    viewedAt: "when",
+    firstViewedAt: "when",
+    viewCount: "count",
+    customerViewedAt: "when",
+    customerCheckedAt: "when",
+    customerRequest: "text",
+    customerRequestAt: "when",
+    clientFeedback: "text",
+    reviewStatus: ["고객확인", "고객승인완료"],
+    status: ["고객확인", "고객승인완료"],
+  }),
+
+  /* 본품 인보이스 동의 — 차수별 칸은 아래에서 더해 준다 */
+  invoice: Object.freeze(Object.assign(
+    {
+      consentStatus: ["승인완료"],
+      consentAt: "when",
+      consentSignerName: "text",
+      consentSignature: "sign",
+      reviewStatus: ["고객승인완료"],
+    },
+    ...INVOICE_TIERS.map((t) => ({
+      [t + "ApprovedAt"]: "when",
+      [t + "ApprovedBy"]: "text",
+      [t + "ReviewStatus"]: ["고객승인"],
+    })),
+  )),
+
+  /* 일반 샘플비 인보이스 승인 */
+  sample: Object.freeze({
+    consentStatus: ["승인완료"],
+    consentAt: "when",
+    consentSignerName: "text",
+    consentSignature: "sign",
+    isApproved: "flag",
+    approvedAt: "when",
+  }),
+
+  /* 2차 CT 샘플비 인보이스 승인 — 칸 이름이 다르다 */
+  ct: Object.freeze({
+    ctConsentStatus: ["승인완료"],
+    ctConsentAt: "when",
+    ctConsentSignerName: "text",
+    ctConsentSignature: "sign",
+    ctIsApproved: "flag",
+    ctApprovedAt: "when",
+  }),
+
+  /* 공급계약서 서명 */
+  contract: Object.freeze({
+    hasValidContract: "flag",
+    contractSignedAt: "when",
+    contractSignerName: "text",
+    contractSignImage: "sign",
+    contractSignData: "sign",
+    contractExpireAt: "when",
+  }),
+});
+
+/** 한 번 찍히면 고객이 덮어쓸 수 없는 칸 — 기존 기록을 보존한다 */
+const WRITE_ONCE = Object.freeze([
+  "consentStatus", "consentAt", "consentSignerName", "consentSignature",
+  "ctConsentStatus", "ctConsentAt", "ctConsentSignerName", "ctConsentSignature",
+  "firstViewedAt", "customerCheckedAt",
+  "depositApprovedAt", "interimApprovedAt", "balanceApprovedAt",
+]);
+
+const MAX_TEXT = 4000;
+const MAX_SIGN = 400000;   // 서명 이미지(data URL) — 넉넉하되 무한정은 아니다
+
+/** 내보내기 전에 숨길 칸을 지운다. 중첩된 것도 훑는다. */
+function scrub(value, depth) {
+  const d = depth == null ? 0 : depth;
+  if (d > 10 || value == null) return value;
+  if (Array.isArray(value)) return value.map((v) => scrub(v, d + 1));
+  if (typeof value !== "object") return value;
+  const out = {};
+  for (const k of Object.keys(value)) {
+    if (NEVER_SEND.indexOf(k) >= 0) continue;
+    out[k] = scrub(value[k], d + 1);
+  }
+  return out;
+}
+
+function notFound() {
+  /* 왜 없는지는 알려 주지 않는다 — 없는 것과 막힌 것을 구분해 주면
+     링크를 찍어 맞히는 데 쓰인다 (13차 §233) */
+  return { ok: false, status: 404, message: "요청하신 문서를 찾을 수 없습니다. 링크를 다시 확인해 주세요." };
+}
+
+function openable(kind, doc) {
+  if (!doc) return false;
+  if (doc.revoked === true || doc.deleted === true) return false;
+  /* 발송 확정본은 "보냈다" 고 표시된 것만 열어 준다 */
+  if (kind === "sent" && !doc.sentAt) return false;
+  return true;
+}
+
+/**
+ * 고객 링크로 문서 하나를 읽는다.
+ * @param {{kind:string, id:string}} q
+ * @param {object} deps  getDoc(collection, id) · log(event) · now()
+ */
+async function getCustomerDoc(q, deps) {
+  const kind = String((q && q.kind) || "").toLowerCase();
+  const id = String((q && q.id) || "").trim();
+
+  if (KINDS.indexOf(kind) < 0) return notFound();
+  if (!id || id.length > 200) return notFound();
+
+  const doc = await deps.getDoc(COLLECTION_OF[kind], id);
+  if (!openable(kind, doc)) return notFound();
+
+  await deps.log({ event: "customer_read", kind, id, at: deps.now ? deps.now() : Date.now() });
+  return { ok: true, status: 200, kind, doc: scrub(doc) };
+}
+
+/** 값 하나가 그 칸에 들어가도 되는지 */
+function cleanValue(rule, v) {
+  if (Array.isArray(rule)) {
+    return typeof v === "string" && rule.indexOf(v) >= 0 ? v : undefined;
+  }
+  if (rule === "flag") return v === true ? true : undefined;
+  if (rule === "count") return typeof v === "number" && isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
+  if (rule === "when") {
+    if (typeof v !== "string" || v.length === 0 || v.length > 40) return undefined;
+    return v;
+  }
+  if (rule === "sign") {
+    if (typeof v !== "string" || v.length === 0 || v.length > MAX_SIGN) return undefined;
+    /* 서명은 이미지이거나 빈 값이다. 다른 것이 들어오면 받지 않는다. */
+    return /^data:image\//.test(v) ? v : undefined;
+  }
+  /* "text" */
+  if (typeof v !== "string" || v.length > MAX_TEXT) return undefined;
+  return v;
+}
+
+/**
+ * 고객이 보낸 변경을 반영한다.
+ * ⚠️ 칸 이름·값·종류를 하나하나 검사한다. 브라우저가 보낸 다른 칸은 버린다.
+ */
+async function patchCustomerDoc(q, patch, deps) {
+  const kind = String((q && q.kind) || "").toLowerCase();
+  const id = String((q && q.id) || "").trim();
+  if (KINDS.indexOf(kind) < 0 || !id || id.length > 200) return notFound();
+
+  const collection = COLLECTION_OF[kind];
+  const doc = await deps.getDoc(collection, id);
+  if (!openable(kind, doc)) return notFound();
+
+  const rules = WRITABLE[kind] || {};
+  const clean = {};
+  const dropped = [];
+  for (const k of Object.keys(patch || {})) {
+    const rule = rules[k];
+    if (!rule) { dropped.push(k); continue; }           // 이 종류에서 허용하지 않는 칸
+    const v = cleanValue(rule, patch[k]);
+    if (v === undefined) { dropped.push(k); continue; } // 값이 규격에 안 맞는다
+    /* 이미 찍혀 있는 기록은 덮어쓰지 않는다 */
+    if (WRITE_ONCE.indexOf(k) >= 0 && doc[k] != null && String(doc[k]) !== "") { dropped.push(k); continue; }
+    clean[k] = v;
+  }
+
+  /* 열람 횟수는 고객이 보낸 숫자를 그대로 쓰지 않고 서버가 센다 (§340) */
+  if (Object.prototype.hasOwnProperty.call(clean, "viewCount")) {
+    clean.viewCount = Number(doc.viewCount || 0) + 1;
+  }
+
+  if (Object.keys(clean).length === 0) {
+    return { ok: true, status: 200, changed: [], dropped };
+  }
+
+  await deps.updateDoc(collection, id, clean);
+  await deps.log({ event: "customer_patch", kind, id, fields: Object.keys(clean), at: deps.now ? deps.now() : Date.now() });
+  return { ok: true, status: 200, changed: Object.keys(clean), dropped };
+}
+
+/**
+ * 계약서 서명 뒤 업체 레코드를 갱신한다 (기존 syncClientContractByName 과 같은 일).
+ * ⚠️ 업체명으로 찾던 기존 방식 대신 **서명한 계약서의 업체 ID 로만** 찾는다.
+ *    이름으로 찾으면 같은 이름의 다른 업체까지 바뀐다.
+ */
+async function signContract(input, deps) {
+  const clientId = String((input && input.clientId) || "").trim();
+  if (!clientId || clientId.length > 200) return notFound();
+
+  const client = await deps.getDoc("clients", clientId);
+  if (!openable("contract", client)) return notFound();
+
+  const signature = cleanValue("sign", input && input.signature);
+  const signerName = cleanValue("text", input && input.signerName);
+  if (!signature || !signerName || !signerName.trim()) {
+    return { ok: false, status: 400, message: "서명과 서명자 이름이 필요합니다." };
+  }
+
+  /* 이미 서명된 계약은 덮어쓰지 않는다 (기존 기록 보존) */
+  if (client.hasValidContract === true && client.contractSignedAt) {
+    return { ok: true, status: 200, already: true, changed: [] };
+  }
+
+  const signedAt = String((input && input.signedAt) || "").slice(0, 40);
+  const expireAt = String((input && input.expireAt) || "").slice(0, 40);
+  const patch = {
+    hasValidContract: true,
+    contractSignedAt: signedAt,
+    contractSignerName: signerName.trim(),
+    contractSignImage: signature,
+    contractSignData: signature,
+    contractExpireAt: expireAt,
+  };
+  await deps.updateDoc("clients", clientId, patch);
+  await deps.log({ event: "contract_signed", clientId, at: deps.now ? deps.now() : Date.now() });
+  return { ok: true, status: 200, changed: Object.keys(patch) };
+}
+
+module.exports = {
+  KINDS, NEVER_SEND, WRITABLE, WRITE_ONCE, COLLECTION_OF, INVOICE_TIERS,
+  scrub, cleanValue, getCustomerDoc, patchCustomerDoc, signContract,
+};

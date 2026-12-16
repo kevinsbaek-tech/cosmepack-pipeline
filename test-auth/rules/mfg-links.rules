@@ -1,0 +1,43 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   mfg-links 데이터베이스 — 새 보안 규칙 (시험 환경 전용 초안)
+
+   ⚠️ (default) 와는 **다른 데이터베이스**입니다. 규칙도 따로입니다
+      (13차 §336 — 같은 규칙이라고 가정하지 않는다).
+
+   지금 운영 규칙 (2026-12-06 게시본, 대표님 화면에서 확인)
+       match /mfgLinks/{docId} { allow read:  if request.auth != null;
+                                 allow write: if false; }
+       match /{document=**}    { allow read, write: if false; }
+
+   (default) 와 달리 **이미 상당히 안전합니다.** 쓰기가 막혀 있고,
+   그 밖의 모든 것이 닫혀 있습니다. 쓰기는 서버(Admin SDK)만 합니다.
+
+   남은 한 가지: 익명 인증이면 읽을 수는 있습니다. 여기 들어 있는 것은
+   업체 연결 기록뿐이라 비밀번호나 원가는 없지만, (default) 를 조일 때
+   읽기도 직원 토큰으로 맞춰 둡니다.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedInStaff() {
+      return request.auth != null
+          && request.auth.token.staff == true
+          && request.auth.token.provider == 'cosmepack-staff';
+    }
+
+    /* 제작관리 ↔ 파이프라인 업체 연결 기록.
+       쓰기는 기존 운영 규칙 그대로 막아 둔다 — 서버만 쓴다. */
+    match /mfgLinks/{docId} {
+      allow read:  if signedInStaff();
+      allow write: if false;
+    }
+
+    /* 그 밖의 모든 것 — 기존 운영 규칙과 같다 */
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
