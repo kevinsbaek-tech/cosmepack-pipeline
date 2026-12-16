@@ -21140,6 +21140,25 @@ function SentVersionPage({ versionId }) {
     return () => { alive = false; };
   }, [versionId]);
 
+  /* 📄 PDF 파일명 — 브라우저는 '인쇄 → PDF로 저장' 때 문서 제목을 파일명으로 쓴다.
+     지시서 §5대로 문서번호·종류·버전이 들어가게 제목을 맞춰 둔다.
+     예) 2026112602_코스메디크_계약금_v1
+
+     ⚠️ 이 useEffect 는 반드시 아래 `if (loading) return` **앞에** 있어야 한다.
+        뒤에 두면 문서를 다 받은 순간 훅 개수가 하나 늘어, React 가
+        "Rendered more hooks than during the previous render"(오류 #310)로
+        화면 전체를 멈춘다 — 고객에게는 흰 화면으로 보인다.
+        조기 return 뒤에는 어떤 훅도 두지 말 것. */
+  React.useEffect(() => {
+    if (!ver) return;                      // 아직 문서를 못 받았으면 제목을 건드리지 않는다
+    const s = ver.snapshot || {};
+    const parts = [s.code || "문서", (s.clientName || "").replace(/[\\/:*?"<>|()㈜]/g, "").trim(),
+      ver.tierLabel || SENT_KIND_LABEL[ver.docKind] || "", "v" + ver.version].filter(Boolean);
+    const prev = document.title;
+    document.title = parts.join("_");
+    return () => { document.title = prev; };
+  }, [ver && ver.id]);
+
   if (loading) return <div className="min-h-screen flex items-center justify-center text-slate-400 text-sm">문서를 불러오는 중입니다…</div>;
   if (error) return (
     <div className="min-h-screen flex items-center justify-center p-6">
@@ -21149,16 +21168,6 @@ function SentVersionPage({ versionId }) {
 
   const snap = ver.snapshot || {};
   const superseded = !!ver.supersededBy;
-  /* 📄 PDF 파일명 — 브라우저는 '인쇄 → PDF로 저장' 때 문서 제목을 파일명으로 쓴다.
-     지시서 §5대로 문서번호·종류·버전이 들어가게 제목을 맞춰 둔다.
-     예) 2026112602_코스메디크_계약금_v1 */
-  React.useEffect(() => {
-    const parts = [snap.code || "문서", (snap.clientName || "").replace(/[\\/:*?"<>|()㈜]/g, "").trim(),
-      ver.tierLabel || SENT_KIND_LABEL[ver.docKind] || "", "v" + ver.version].filter(Boolean);
-    const prev = document.title;
-    document.title = parts.join("_");
-    return () => { document.title = prev; };
-  }, [ver.id]);
   /* ⚠️ frozen — 이 화면은 **얼린 사본**을 그린다. 작성일자 같은 값에 오늘 날짜를 끼워 넣지 않는다
         (5차 지시서 §5·§117). */
   const data = { ...snap, id: snap.docId, isInvoice: ver.docKind === "invoice", frozen: true };
