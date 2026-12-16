@@ -27,6 +27,8 @@ import { doc, getDoc, setDoc, deleteDoc, collection, getDocs } from "firebase/fi
 
 const here = dirname(fileURLToPath(import.meta.url));
 const RULES = readFileSync(join(here, "..", "rules", "firestore.rules"), "utf8");
+/* 규칙 글을 검사할 때는 주석을 뺀다 — 설명 안에 옛 규칙을 적어 두었기 때문이다 */
+const RULES_CODE = RULES.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
 
 let passed = 0;
 const failed = [];
@@ -127,18 +129,18 @@ await check("★흉내 낸 토큰으로 계정을 못 본다",       () => asser
 
 console.log("\n⑦ 규칙 글 자체 — 넓은 허용이 남아 있지 않은가 (13차 §338)");
 await check("★'if request.auth != null' 한 줄짜리 허용이 없다", () => {
-  const broad = /allow\s+read\s*,\s*write\s*:\s*if\s+request\.auth\s*!=\s*null\s*;/.test(RULES);
+  const broad = /allow\s+read\s*,\s*write\s*:\s*if\s+request\.auth\s*!=\s*null\s*;/.test(RULES_CODE);
   assert.equal(broad, false, "넓은 허용 규칙이 아직 남아 있다");
 });
 await check("★맨 끝이 전부 막기로 끝난다", () => {
-  const tail = RULES.slice(RULES.lastIndexOf("match /{document=**}"));
+  const tail = RULES_CODE.slice(RULES_CODE.lastIndexOf("match /{document=**}"));
   assert.match(tail, /allow\s+read\s*,\s*write\s*:\s*if\s+false\s*;/);
 });
 await check("★권한을 브라우저가 보낸 값에서 읽지 않는다", () => {
-  assert.equal(/request\.resource\.data\.(role|staff|isAdmin)/.test(RULES), false);
+  assert.equal(/request\.resource\.data\.(role|staff|isAdmin)/.test(RULES_CODE), false);
 });
 await check("★비밀번호 컬렉션은 아예 닫혀 있다", () => {
-  const seg = RULES.slice(RULES.indexOf("match /staff_secrets"));
+  const seg = RULES_CODE.slice(RULES_CODE.indexOf("match /staff_secrets"));
   assert.match(seg.slice(0, 200), /allow\s+read\s*,\s*write\s*:\s*if\s+false\s*;/);
 });
 
