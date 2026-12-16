@@ -74,7 +74,8 @@ async function main() {
     snapshot: { code: "2026121601", clientId: "ZC1", clientName: "시험고객사A", items: ITEMS, totalAmount: 16000000, supplierLogo: "" },
   });
 
-  await db.collection("products").doc("ZPR1").set({ productName: "시험용 크림용기 100ml", category: "크림용기" });
+  /* ⚠️ 제품 목록이 보는 칸은 productName 이 아니라 name 이다 */
+  await db.collection("products").doc("ZPR1").set({ name: "시험용 크림용기 100ml", category: "PETG용기", createdAt: "2026-12-15 09:00" });
   await db.collection("prices_sourcing").doc("ZSR1").set({ productName: "시험용 크림용기 100ml", factoryPriceRmb: 11.5 });
 
   const counts = {};

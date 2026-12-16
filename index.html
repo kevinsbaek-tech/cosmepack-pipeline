@@ -22164,7 +22164,10 @@ function AccountManageModal({ accounts, onSave, onDelete, onClose }) {
   const resetForm = () => { setEditingId(null); setName(""); setUsername(""); setPassword(""); setRole("staff"); };
 
   const startEdit = (acc) => {
-    setEditingId(acc.id); setName(acc.name); setUsername(acc.username); setPassword(acc.password); setRole(acc.role);
+    /* 서버 경유 모드에서는 비밀번호가 브라우저로 내려오지 않아 acc.password 가 없다.
+       그대로 넣으면 입력칸 값이 undefined 가 되어 저장할 때 멈춘다. */
+    setEditingId(acc.id); setName(acc.name || ""); setUsername(acc.username || "");
+    setPassword(acc.password || ""); setRole(acc.role || "staff");
   };
 
   const submit = () => {
