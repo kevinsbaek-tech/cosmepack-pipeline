@@ -120,6 +120,37 @@ function readBody(req) {
   });
 }
 
+
+/* ── 화면 코드는 그대로, 변환만 미리 해 둔다 ──
+   운영에서는 브라우저가 Babel(CDN)로 JSX 를 그때그때 변환한다. 22,000 줄짜리
+   한 파일이라 한 번 여는 데 수십 초가 걸려, 브라우저 시험이 끝나지 않는다.
+   그래서 **시험 서버가 띄울 때 한 번만** 같은 변환을 해 두고, 변환된 것을
+   내보낸다. 코드 내용은 바꾸지 않는다 — 변환 시점만 앞당기는 것이다.
+   (변환기가 없으면 원본을 그대로 내보낸다. 느릴 뿐 결과는 같다.) */
+let _servedHtml = null;
+function servedHtml() {
+  if (_servedHtml) return _servedHtml;
+  const raw = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+  try {
+    const esbuild = require("esbuild");
+    const open = raw.indexOf('<script type="text/babel">');
+    const bodyStart = raw.indexOf(">", open) + 1;
+    const bodyEnd = raw.indexOf("</script>", bodyStart);
+    if (open < 0 || bodyEnd < 0) throw new Error("화면 코드를 찾지 못했다");
+    const jsx = raw.slice(bodyStart, bodyEnd);
+    const out = esbuild.transformSync(jsx, { loader: "jsx", jsx: "transform", format: "iife", target: "es2020" });
+    const head = raw.slice(0, open)
+      /* 미리 변환했으므로 Babel 내려받기는 필요 없다 (300KB 절약). 나머지 CDN 은 그대로 둔다. */
+      .replace('<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>', "");
+    _servedHtml = head + "<script>" + out.code + "</script>" + raw.slice(bodyEnd + "</script>".length);
+    console.error("화면 코드 미리 변환 완료 (" + Math.round(out.code.length / 1024) + "KB)");
+  } catch (e) {
+    console.error("미리 변환 실패 — 원본을 그대로 내보낸다:", e && e.message);
+    _servedHtml = raw;
+  }
+  return _servedHtml;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   const p = url.pathname;
@@ -170,7 +201,7 @@ const server = http.createServer(async (req, res) => {
 
     /* ───── 기존 화면 그대로 ───── */
     if (p === "/" || p === "/index.html" || p === "/agree") {
-      const html = fs.readFileSync(path.join(ROOT, "index.html"));
+      const html = servedHtml();
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", connection: "close" });
       return res.end(html);
     }

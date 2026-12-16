@@ -24,7 +24,7 @@ jobs:
   verify:
     name: 인증 서버 + 고객 API + 보안 규칙 + 실제 브라우저
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
 
