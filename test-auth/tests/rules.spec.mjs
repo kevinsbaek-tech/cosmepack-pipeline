@@ -64,7 +64,13 @@ const fakeRole     = env.authenticatedContext("x1", { staff: true, role: "admin"
 const noStaffFlag  = env.authenticatedContext("x2", { role: "admin", username: "x", provider: "cosmepack-staff" });
 const staffNoProv  = env.authenticatedContext("x3", { staff: true, role: "admin", username: "x" });
 
-const dbOf = (c) => c.firestore();
+/* ⚠️ 한 컨텍스트에서 firestore() 를 두 번 부르면
+   "settings can no longer be changed" 오류가 난다. 한 번만 만들어 돌려 쓴다. */
+const _dbs = new Map();
+const dbOf = (c) => {
+  if (!_dbs.has(c)) _dbs.set(c, c.firestore());
+  return _dbs.get(c);
+};
 
 console.log("\n① 로그인하지 않은 사람 — 아무것도 못 한다");
 await check("문서를 읽지 못한다", () => assertFails(getDoc(doc(dbOf(nobody), "proposals", "P1"))));
