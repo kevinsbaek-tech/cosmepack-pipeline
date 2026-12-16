@@ -1,0 +1,110 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   CosmePack 영업운영관리 — 새 Firestore 보안 규칙 (시험 환경 전용 초안)
+
+   ⚠️ 이것은 (default) 데이터베이스의 규칙입니다. mfgLinks 는 여기에 없고
+      mfg-links 라는 별도 데이터베이스에 있으므로, 그쪽 규칙은
+      mfg-links.rules 에 따로 두었습니다 (13차 §336 — 같다고 가정하지 않는다).
+
+   ⚠️ 이 파일은 아직 운영에 게시하지 않습니다 (13차 §345).
+      에뮬레이터에서만 돌려 보고, 대표님 승인 뒤에 따로 게시합니다.
+
+   지금 운영 규칙은 이렇습니다:
+       allow read, write: if request.auth != null;
+   익명 인증을 쓰므로, 주소를 아는 사람이면 누구나 request.auth 가 생깁니다.
+   그래서 비밀번호가 든 accounts 를 포함해 모든 문서를 읽고 쓸 수 있습니다.
+
+   새 규칙의 뼈대
+     · 기본은 **전부 막음**. 열어 준 것만 열립니다 (13차 §338 — 넓은 허용 규칙을
+       남겨 둔 채 일부만 막는 방식을 쓰지 않습니다).
+     · 직원은 인증 서버가 발급한 커스텀 토큰으로 들어옵니다. 토큰 안에
+       staff(직원인가) · role(admin/staff) 가 들어 있고, 규칙은 그것만 봅니다.
+     · 브라우저가 보낸 값은 하나도 믿지 않습니다. 권한은 토큰에서만 읽습니다.
+     · 익명 인증은 살려 두되(기존 고객 링크가 끊기면 안 되므로) **아무 권한도
+       주지 않습니다.** 고객 화면은 서버 API 로 옮깁니다.
+     · 비밀번호는 이 데이터베이스에서 브라우저가 읽을 수 있는 곳에 두지
+       않습니다. staff_secrets 는 어떤 토큰으로도 읽을 수 없습니다.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /* ───────── 누구인지 가리는 함수 ─────────
+       ⚠️ 전부 토큰(request.auth.token)에서만 읽습니다.
+          브라우저가 보낸 문서 내용(request.resource.data)은 권한 판단에
+          쓰지 않습니다 (13차 §340). */
+
+    function signedInStaff() {
+      return request.auth != null
+          && request.auth.token.staff == true
+          && request.auth.token.provider == 'cosmepack-staff';
+    }
+
+    function isAdmin() {
+      return signedInStaff() && request.auth.token.role == 'admin';
+    }
+
+    function isStaff() {
+      return signedInStaff() && (request.auth.token.role == 'staff' || request.auth.token.role == 'admin');
+    }
+
+    /* 서버(Admin SDK)는 규칙을 아예 거치지 않습니다. 그래서 중계 API 와
+       인증 서버는 이 규칙에 영향을 받지 않습니다 — 대신 그쪽에서 각자
+       접근권한을 검사해야 합니다 (13차 §342). */
+
+    /* ───────── ① 비밀번호 — 어떤 브라우저도 읽을 수 없다 ─────────
+       Argon2id 해시만 들어갑니다. 서버만 읽고 씁니다. */
+    match /staff_secrets/{username} {
+      allow read, write: if false;
+    }
+
+    /* ───────── ② 직원 계정 목록 ─────────
+       직원은 자기 화면에 이름을 띄워야 하므로 읽기는 열어 둡니다.
+       단, 비밀번호 필드는 이 컬렉션에 더 이상 두지 않습니다.
+       등록·수정·사용중지는 **관리자만**, 그것도 서버를 거칩니다. */
+    match /accounts/{accountId} {
+      allow read:  if isStaff();
+      allow write: if false;   // 계정관리 화면 → 인증 서버 → Admin SDK
+    }
+
+    /* ───────── ③ 직원 업무 자료 ─────────
+       한국·중국 직원이 매일 쓰는 것들입니다. 기존 업무 방식을 그대로
+       두기 위해 직원이면 읽고 쓸 수 있게 합니다 (13차 §344). */
+    match /proposals/{docId}      { allow read, write: if isStaff(); }
+    match /doc_versions/{docId}   { allow read, write: if isStaff(); }
+    match /products/{docId}       { allow read, write: if isStaff(); }
+    match /clients/{docId}        { allow read, write: if isStaff(); }
+    match /samples/{docId}          { allow read, write: if isStaff(); }
+    match /sample_stock/{docId}     { allow read, write: if isStaff(); }
+    match /invoices/{docId}         { allow read, write: if isStaff(); }
+    match /orders/{docId}           { allow read, write: if isStaff(); }
+    match /factories/{docId}        { allow read, write: if isStaff(); }
+    match /excel_archive/{docId}    { allow read, write: if isStaff(); }
+    match /task_assignments/{docId} { allow read, write: if isStaff(); }
+    match /settings/{docId}         { allow read, write: if isStaff(); }
+    match /exrate_history/{docId}   { allow read, write: if isStaff(); }
+
+    /* ───────── ④ 원가·소싱 — 관리자만 ─────────
+       공장 단가와 소싱 원가입니다. 직원 화면에서 숨기고 있을 뿐,
+       지금은 누구나 읽을 수 있습니다 (13차 §202 권한표). */
+    match /prices_sourcing/{docId} {
+      allow read:  if isAdmin();
+      allow write: if isAdmin();
+    }
+
+    /* ───────── ⑤ 기록용 — 직원이 지울 수 없다 ───────── */
+    match /audit_log/{docId} {
+      allow read:   if isAdmin();
+      allow create: if isStaff();
+      allow update, delete: if false;
+    }
+
+    /* ───────── ⑥ 그 밖의 모든 것 — 막는다 ─────────
+       새 컬렉션을 만들면 기본이 "막힘" 이어야 합니다. 열어 주려면
+       위에 한 줄을 적어야 합니다. 익명 인증도 여기에 걸립니다. */
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
