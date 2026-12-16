@@ -55,9 +55,11 @@ const deps = {
     return {
       username,
       name: a.name || "",
-      role: a.role || "staff",
+      role: a.role || "staff",                                   // 화면 표시용
       active: a.active !== false,
       secretHash: sec.exists ? String(sec.data().hash || "") : "",
+      /* ★ 진짜 권한 — 잠긴 저장소에서만 읽는다 (16차 §111) */
+      secretRole: sec.exists ? String(sec.data().role || "") : "",
     };
   },
   putAccount: async (username, v) => {
@@ -65,7 +67,10 @@ const deps = {
     await fsdb.collection("accounts").doc(username).set(row, { merge: true });
   },
   putSecretHash: async (username, hash) => {
-    await fsdb.collection("staff_secrets").doc(username).set({ hash, updatedAt: new Date().toISOString() });
+    await fsdb.collection("staff_secrets").doc(username).set({ hash, updatedAt: new Date().toISOString() }, { merge: true });
+  },
+  putSecretRole: async (username, role) => {
+    await fsdb.collection("staff_secrets").doc(username).set({ role }, { merge: true });
   },
   mintToken: async (uid, claims) => {
     /* 토큰을 받는 쪽(브라우저)이 바로 쓸 수 있게, 사용자 레코드도 없으면 만들어 둔다.

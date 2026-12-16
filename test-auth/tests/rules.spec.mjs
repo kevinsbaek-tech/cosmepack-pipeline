@@ -189,6 +189,50 @@ await check("★mfg-links 규칙은 쓰기를 열지 않는다 (기존 운영 �
 });
 await mfgEnv.cleanup();
 
+/* ═══════════ ⑨ 전환 기간 규칙 — 비밀번호만 먼저 잠근다 (16차 §7) ═══════════
+   지금 운영 규칙(익명이 전부 읽고 쓸 수 있음) 위에 staff_secrets 만 막는 규칙이다.
+   비밀번호 해시를 옮기기 **전에** 이것부터 게시해야 노출되는 창이 없다. */
+const TRANS_RULES = readFileSync(join(here, "..", "rules", "transition.rules"), "utf8");
+const transEnv = await initializeTestEnvironment({
+  projectId: "cosmepack-trans-test",
+  firestore: { rules: TRANS_RULES, host: "127.0.0.1", port: 8080 },
+});
+await transEnv.withSecurityRulesDisabled(async (c) => {
+  const db = c.firestore();
+  await setDoc(doc(db, "staff_secrets", "kim"), { hash: "$argon2id$v=19$m=19456,t=2,p=1$aaaa$bbbb", role: "staff" });
+  await setDoc(doc(db, "accounts", "kim"), { username: "kim", role: "staff", active: true });
+  await setDoc(doc(db, "proposals", "P1"), { clientName: "시험고객사" });
+  await setDoc(doc(db, "audit_log", "L1"), { event: "login_ok" });
+});
+const transAnon = transEnv.authenticatedContext("anon-uid", { provider_id: "anonymous" });
+const _tDbs = new Map();
+const tDb = (c) => { if (!_tDbs.has(c)) _tDbs.set(c, c.firestore()); return _tDbs.get(c); };
+
+console.log("\n⑨ 전환 기간 규칙 — 비밀번호 해시만 먼저 잠근다");
+await check("★익명이 비밀번호 해시를 읽지 못한다", () => assertFails(getDoc(doc(tDb(transAnon), "staff_secrets", "kim"))));
+await check("★익명이 비밀번호 해시를 쓰지 못한다",
+  () => assertFails(setDoc(doc(tDb(transAnon), "staff_secrets", "kim"), { hash: "x" })));
+await check("★익명이 잠긴 권한을 고치지 못한다",
+  () => assertFails(setDoc(doc(tDb(transAnon), "staff_secrets", "kim"), { role: "admin" }, { merge: true })));
+await check("★익명이 비밀번호 해시를 지우지 못한다", () => assertFails(deleteDoc(doc(tDb(transAnon), "staff_secrets", "kim"))));
+await check("★익명이 기록을 고치지 못한다",
+  () => assertFails(setDoc(doc(tDb(transAnon), "audit_log", "L1"), { event: "지움" }, { merge: true })));
+await check("★익명이 기록을 지우지 못한다", () => assertFails(deleteDoc(doc(tDb(transAnon), "audit_log", "L1"))));
+/* 기존 기능은 끊기지 않는다 — 이게 전환 기간 규칙의 요점이다 */
+await check("기존 고객 링크는 그대로 읽힌다", () => assertSucceeds(getDoc(doc(tDb(transAnon), "proposals", "P1"))));
+await check("기존 화면의 쓰기도 그대로 된다",
+  () => assertSucceeds(setDoc(doc(tDb(transAnon), "proposals", "P1"), { viewCount: 1 }, { merge: true })));
+/* ⚠️ 남는 구멍을 숨기지 않는다 — 규칙만으로는 못 막는다. 서버가 막는다. */
+await check("⚠️ 익명이 accounts 의 권한을 고칠 수는 **있다** (규칙으로는 못 막는다)",
+  () => assertSucceeds(setDoc(doc(tDb(transAnon), "accounts", "kim"), { role: "admin" }, { merge: true })));
+await check("★그래서 전환 규칙 글에 그 구멍과 대책이 적혀 있다", () => {
+  assert.match(TRANS_RULES, /accounts 의 role 을 믿지 않습니다|role 을 믿지 않습니다/);
+});
+await check("★전환 규칙이 최종 규칙이 아님을 글로 밝힌다", () => {
+  assert.match(TRANS_RULES, /최종 규칙이 아닙니다/);
+});
+await transEnv.cleanup();
+
 await env.cleanup();
 
 console.log(`\n새 보안 규칙 — 통과 ${passed}건 / 실패 ${failed.length}건`);

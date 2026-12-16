@@ -117,7 +117,16 @@ async function staffLogin(input, deps) {
     }
   }
 
-  const role = ROLES.indexOf(account.role) >= 0 ? account.role : "staff";
+  /* ★ 16차 §111 — 권한은 **잠긴 저장소에 적힌 것**만 믿는다.
+     전환 기간에는 기존 익명 접근으로 accounts 문서를 고칠 수 있어, accounts 의
+     role 을 믿으면 누구나 스스로를 관리자로 만들 수 있다. secretRole 은
+     staff_secrets(아무도 못 읽고 못 쓰는 곳)에서 온다. */
+  const trusted = account.secretRole;
+  const role = ROLES.indexOf(trusted) >= 0 ? trusted : "staff";
+  if (trusted && trusted !== account.role) {
+    /* 바깥에서 accounts 를 고친 흔적이다. 토큰은 잠긴 쪽을 따르고, 기록만 남긴다. */
+    await deps.log({ event: "role_mismatch", username, shown: account.role, used: role, at: now });
+  }
   const claims = {
     staff: true,
     role,
@@ -161,6 +170,8 @@ async function saveStaffAccount(input, caller, deps) {
     await deps.putSecretHash(username, hash);
     passwordSet = true;
   }
+  /* 권한은 잠긴 저장소에도 적어 둔다 — 로그인할 때 믿는 것은 이쪽이다 (§111) */
+  if (deps.putSecretRole) await deps.putSecretRole(username, role);
 
   await deps.log({ event: "account_saved", username, role, active, passwordSet, by: caller.username, at: deps.now ? deps.now() : Date.now() });
 

@@ -17,6 +17,7 @@ function makeWorld(accounts, secrets) {
   const world = {
     accounts: new Map(Object.entries(accounts || {})),
     secrets: new Map(Object.entries(secrets || {})),
+    secretRoles: new Map(),
     attempts: new Map(),
     logs: [],
     minted: [],
@@ -28,10 +29,14 @@ function makeWorld(accounts, secrets) {
     getAccount: async (u) => {
       const a = world.accounts.get(u);
       if (!a) return null;
-      return Object.assign({}, a, { secretHash: world.secrets.get(u) || "" });
+      return Object.assign({}, a, {
+        secretHash: world.secrets.get(u) || "",
+        secretRole: world.secretRoles.get(u) || "",
+      });
     },
     putAccount: async (u, v) => { world.accounts.set(u, Object.assign({}, v)); },
     putSecretHash: async (u, h) => { world.secrets.set(u, h); },
+    putSecretRole: async (u, r) => { world.secretRoles.set(u, r); },
     mintToken: async (uid, claims) => { world.minted.push({ uid, claims }); return "TOKEN:" + uid; },
     revokeTokens: async (uid) => { world.revoked.push(uid); },
     log: async (e) => { world.logs.push(e); },
@@ -46,6 +51,8 @@ function makeWorld(accounts, secrets) {
       return s;
     },
   };
+  /* 시험 자료를 만들 때 권한도 잠긴 쪽에 함께 넣어 둔다 (운영과 같은 모양) */
+  for (const [u, a] of world.accounts) world.secretRoles.set(u, a.role || "staff");
   return world;
 }
 
@@ -197,6 +204,47 @@ function makeWorld(accounts, secrets) {
     eq("아이디가 비면 막는다", (await staffLogin({ username: "", password: "x" }, w.deps)).code, "EMPTY");
     eq("비밀번호가 비면 막는다", (await staffLogin({ username: "kim", password: "" }, w.deps)).code, "EMPTY");
     eq("빈 입력에는 계정 조회도 하지 않는다", w.logs.length, 0);
+  }
+
+  /* ═══════ 7-2. ★ 16차 §111 — 바깥에서 accounts 를 고쳐도 권한이 안 바뀐다 ═══════ */
+  {
+    const w = makeWorld(
+      { kim: { username: "kim", name: "김대리", role: "staff", active: true } },
+      { kim: await hashPassword("kim1234") },
+    );
+
+    /* 전환 기간에는 익명 사용자가 accounts 문서를 고칠 수 있다.
+       누군가 자기 계정의 role 을 admin 으로 바꿔 써 넣었다고 하자. */
+    w.accounts.set("kim", { username: "kim", name: "김대리", role: "admin", active: true });
+
+    const r = await staffLogin({ username: "kim", password: "kim1234" }, w.deps);
+    eq("로그인 자체는 된다", r.ok, true);
+    eq("★accounts 를 고쳐도 토큰 권한은 그대로 staff", w.minted[0].claims.role, "staff");
+    eq("★응답에 적힌 권한도 staff", r.user.role, "staff");
+    ok("★어긋난 것을 기록에 남긴다", w.logs.some((l) => l.event === "role_mismatch"));
+
+    /* 그 토큰으로는 계정관리도 못 한다 */
+    const caller = { staff: true, role: w.minted[0].claims.role, username: "kim" };
+    eq("★올린 척한 권한으로 계정을 만들 수 없다",
+      (await saveStaffAccount({ username: "zz", password: "zz1234" }, caller, w.deps)).status, 403);
+
+    /* 관리자가 제대로 올려 주면 그때는 바뀐다 */
+    const admin = { staff: true, role: "admin", username: "admin" };
+    await saveStaffAccount({ username: "kim", name: "김대리", role: "admin" }, admin, w.deps);
+    const r2 = await staffLogin({ username: "kim", password: "kim1234" }, w.deps);
+    eq("관리자가 올려 주면 관리자가 된다", r2.user.role, "admin");
+  }
+
+  /* ═══════ 7-3. 권한이 잠긴 쪽에 없는 옛 계정 ═══════ */
+  {
+    const w = makeWorld(
+      { old: { username: "old", name: "구계정", role: "admin", active: true } },
+      { old: await hashPassword("old1234") },
+    );
+    w.secretRoles.clear();                       // 아직 안 옮긴 상태를 만든다
+    const r = await staffLogin({ username: "old", password: "old1234" }, w.deps);
+    eq("로그인은 된다", r.ok, true);
+    eq("★잠긴 쪽에 권한이 없으면 가장 낮은 권한으로 본다", r.user.role, "staff");
   }
 
   /* ═══════ 8. uid 규칙 ═══════ */

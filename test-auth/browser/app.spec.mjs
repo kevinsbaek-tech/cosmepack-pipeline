@@ -19,7 +19,9 @@ const ADMIN = { id: "zzadmin", pw: "zzadmin-test-1234", name: "시험관리자" 
 const STAFF = { id: "zzstaff", pw: "zzstaff-test-1234", name: "시험직원" };
 
 /** 고객에게 절대 보이면 안 되는 값들 — 화면 어디에도 없어야 한다 */
-const SECRET_VALUES = ["1800", "1500", "9000000", "5280000", "11.5", "010-0000-0000", "내부 메모"];
+/* ⚠️ 고객이 정상적으로 보는 값(계약금 5,280,000원 등)과 겹치지 않도록, 시험 자료의
+   내부 값은 일부러 눈에 띄는 숫자로 넣어 두었다. 겹치면 멀쩡한 화면이 유출로 잡힌다. */
+const SECRET_VALUES = ["1833", "1544", "9111111", "4222222", "11.77", "010-0000-0000", "내부 메모"];
 
 async function login(page, who) {
   await page.goto(BASE + "/");
