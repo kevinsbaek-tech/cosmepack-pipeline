@@ -89,7 +89,8 @@ if (fs.existsSync(INDEX)) {
   }
 
   /* 새로 들어간 동작이 전부 VIA_SERVER 안에서만 일어나는지 */
-  const GUARDED = ["signInWithCustomToken", "useEmulator", "/api/staff-login", "/api/staff-account", "/api/customer-contract"];
+  const GUARDED = ["signInWithCustomToken", "useEmulator", "/api/staff-login", "/api/staff-account",
+                   "/api/customer-contract", "cosmepack-apptest"];
   for (const needle of GUARDED) {
     let i = html.indexOf(needle);
     while (i >= 0) {

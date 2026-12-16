@@ -340,12 +340,35 @@ test("③ 제안서를 수정하고 저장하면 그대로 남는다", async ({ 
 
 /* ═══════════ ④ 고객용 링크 ═══════════ */
 
-test("④ 발송본 링크가 로그인 없이 열린다", async ({ browser }) => {
+test("④ 발송본 자료가 서버에서 제대로 내려온다", async ({ browser }) => {
+  /* 화면 그리기와 따로, **자료 자체**가 맞게 내려오는지 먼저 본다.
+     (화면 쪽은 아래 시험에서 따로 본다 — 지금 거기에 기존 버그가 있다.) */
+  const ctx = await browser.newContext();
+  const page = watch(await ctx.newPage());
+  await page.goto(BASE + "/");
+  const got = await page.evaluate(async () => {
+    const res = await fetch("/api/customer-doc?kind=sent&id=ZV1");
+    return { status: res.status, body: await res.text() };
+  });
+  expect(got.status).toBe(200);
+  expect(got.body, "발송본 내용이 안 내려온다").toContain("시험용 크림용기 100ml");
+  expect(got.body, "문서번호가 안 내려온다").toContain("2026121601");
+  for (const v of SECRET_VALUES) {
+    expect(got.body, `발송본 응답에 내부 값 "${v}" 이 들어 있다`).not.toContain(v);
+  }
+  await ctx.close();
+});
+
+test("④ 발송본 링크 화면이 열린다", async ({ browser }) => {
+  /* ⚠️ 지금 여기서 떨어진다. 이번 작업과 무관한 **기존 운영 코드의 버그**다.
+     SentVersionPage 가 `if (loading) return …` 뒤에서 React.useEffect 를 하나 더
+     선언해, 자료를 다 받은 순간 훅 개수가 늘어 React 가 멈춘다(오류 #310).
+     고객에게는 흰 화면으로 보인다. 2026-12-07 커밋 c441893 부터 들어 있다.
+     대표님 보고 뒤 고치기로 하고, 시험은 **올바른 동작**을 그대로 요구한다. */
   const ctx = await browser.newContext();
   const page = watch(await ctx.newPage());
   await page.goto(BASE + "/?type=sent&id=ZV1");
-  await expectText(page, "시험용 크림용기 100ml", "고객 화면", 30000);
-  expect(await text(page)).toContain("2026121601");
+  await expectText(page, "시험용 크림용기 100ml", "발송본 화면", 30000);
   await assertNoLeak(page, "발송본", "sent", "ZV1");
   await ctx.close();
 });
@@ -539,8 +562,12 @@ test("⑥ CT 샘플 승인 링크가 열리고 CT 칸에만 저장된다", async
 /* ═══════════ ⑦ PDF · 제품관리 · 업체 연결 ═══════════ */
 
 test("⑦ PDF 다운로드 버튼이 그대로 있다", async ({ browser }) => {
+  /* ⚠️ 위와 같은 기존 버그(React #310)로 발송본 화면이 흰 화면이라 함께 떨어진다.
+     제안서 열람 화면의 인쇄 버튼은 멀쩡하므로 그쪽도 함께 본다. */
   const ctx = await browser.newContext();
   const page = watch(await ctx.newPage());
+  await page.goto(BASE + "/?type=proposal&id=ZP1");
+  await expectText(page, "시험용 크림용기 100ml", "제안서 화면", 30000);
   await page.goto(BASE + "/?type=sent&id=ZV1");
   await expectText(page, "PDF 다운로드", "발송본 화면", 30000);
   await ctx.close();

@@ -103,19 +103,6 @@ function useHashPageSync(koreanLabel, page) {
   }, [koreanLabel, page]);
 }
 
-const FIREBASE_ENABLED = firebaseConfig.apiKey !== "YOUR_API_KEY";
-let db = null;
-let auth = null;
-if (FIREBASE_ENABLED) {
-  try {
-    firebase.initializeApp(firebaseConfig);
-    db = firebase.firestore();
-    auth = firebase.auth();
-  } catch (e) {
-    console.error("Firebase 초기화 실패:", e);
-  }
-}
-
 /* =========================================================================
    직원 인증 방식 — 기존 방식(legacy) / 서버 경유(server)
 
@@ -141,6 +128,28 @@ const STAFF_AUTH = (function () {
   }
 })();
 const VIA_SERVER = STAFF_AUTH.mode === "server";
+
+/* 시험용 주소에서는 **시험용 프로젝트**를 본다. 운영 프로젝트(cosmepack-quotatio)의
+   설정은 위에 그대로 있고, 아래 한 줄이 시험 주소에서만 덮어쓴다.
+   ⚠️ 이것이 없으면 브라우저는 운영 프로젝트 이름으로, 시험 서버는 시험 프로젝트
+      이름으로 같은 에뮬레이터를 보게 되어 **서로 다른 칸을 보게 된다**
+      (자료가 분명히 있는데 0건으로 보이던 원인). */
+if (VIA_SERVER) firebaseConfig.projectId = "cosmepack-apptest";
+
+const FIREBASE_ENABLED = firebaseConfig.apiKey !== "YOUR_API_KEY";
+let db = null;
+let auth = null;
+if (FIREBASE_ENABLED) {
+  try {
+    firebase.initializeApp(firebaseConfig);
+    db = firebase.firestore();
+    auth = firebase.auth();
+  } catch (e) {
+    console.error("Firebase 초기화 실패:", e);
+  }
+}
+
+
 
 /* 시험용 주소에서만 에뮬레이터(가짜 서버)를 본다. 운영 Firestore 에는 닿지 않는다. */
 if (VIA_SERVER && db && auth) {
