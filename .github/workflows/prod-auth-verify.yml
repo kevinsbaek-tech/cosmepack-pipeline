@@ -24,11 +24,16 @@ on:
 
 jobs:
   verify:
-    name: 설치 + 함수 읽기 + 기존 시험 + 인증·고객 API 시험
+    name: 설치 + 함수 읽기 + 기존 시험 + 인증·고객 API 시험 (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # 20 = 지금 쓰는 검증 환경, 22 = Vercel 운영 함수가 도는 환경
+        node: ["20", "22"]
 
     steps:
       - name: 어디서 도는지 적어 둔다
@@ -43,7 +48,7 @@ jobs:
       - name: Node 준비
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "${{ matrix.node }}"
 
       - name: 꾸러미 설치 (Vercel 빌드와 같은 조건)
         run: npm install
