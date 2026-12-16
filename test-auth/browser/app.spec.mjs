@@ -258,15 +258,21 @@ test("② 비밀번호 재설정이 된다", async ({ page }) => {
   await page.getByRole("button", { name: /수정 반영/ }).first().click();
   await page.waitForTimeout(1500);
   /* 새 비밀번호로 들어가진다 */
-  const ctx = await page.context().browser().newContext();
+  const browser = page.context().browser();
+  const ctx = await browser.newContext();
   const p2 = watch(await ctx.newPage());
   await loginOk(p2, { id: "zznew", pw: "zznew-reset-5678" });
   await expectText(p2, "제안서", "다른 브라우저");
-  /* 옛 비밀번호로는 못 들어온다 */
-  const p3 = watch(await ctx.newPage());
-  await login(p3, { id: "zznew", pw: "zznew-test-1234" });
-  await expect(p3.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
   await ctx.close();
+
+  /* 옛 비밀번호로는 못 들어온다.
+     ⚠️ 로그인 상태는 브라우저(컨텍스트)마다 남으므로 **새 브라우저**로 해야 한다.
+        같은 브라우저에서 새 탭만 열면 이미 로그인된 화면이 나온다. */
+  const ctx2 = await browser.newContext();
+  const p3 = watch(await ctx2.newPage());
+  await login(p3, { id: "zznew", pw: "zznew-test-1234" });
+  await expectText(p3, "올바르지 않습니다", "옛 비밀번호");
+  await ctx2.close();
 });
 
 test("★② 직원은 계정을 만들 수 없다 (화면을 거치지 않아도)", async ({ page }) => {
