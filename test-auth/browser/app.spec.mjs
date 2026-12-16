@@ -37,6 +37,25 @@ async function loginOk(page, who) {
 /** 이 페이지의 글 전체 */
 async function text(page) { return (await page.locator("body").innerText()).replace(/\s+/g, " "); }
 
+/* ── 화면이 깨졌을 때 왜 깨졌는지 함께 알려 주기 위한 장치 ──
+   CI 는 화면을 볼 수 없다. 흰 화면만 보고는 원인을 알 수 없으므로
+   브라우저가 뱉은 오류를 모아 두었다가 실패 메시지에 같이 붙인다. */
+const ERRORS = new WeakMap();
+function watch(page) {
+  const list = [];
+  ERRORS.set(page, list);
+  page.on("pageerror", (e) => list.push("화면 오류: " + (e && e.message ? e.message : String(e))));
+  page.on("console", (m) => { if (m.type() === "error") list.push("콘솔: " + m.text().slice(0, 300)); });
+  page.on("requestfailed", (r) => list.push("요청 실패: " + r.url().slice(0, 120) + " — " + (r.failure() || {}).errorText));
+  return page;
+}
+function errorsOf(page) {
+  const list = ERRORS.get(page) || [];
+  return list.length ? "\n── 브라우저가 뱉은 오류 ──\n" + list.slice(0, 12).join("\n") : "";
+}
+
+test.beforeEach(async ({ page }) => { watch(page); });
+
 /** 글이 나타날 때까지 기다린다. 안 나오면 **지금 화면에 뭐가 적혀 있는지** 함께 알려 준다.
  *  (CI 는 화면을 볼 수 없으므로, 실패 메시지가 곧 화면이어야 한다.) */
 async function expectText(page, needle, where, ms) {
@@ -48,7 +67,7 @@ async function expectText(page, needle, where, ms) {
     if (shown.includes(needle)) return shown;
     await page.waitForTimeout(400);
   }
-  throw new Error(`${where || ""} "${needle}" 가 화면에 없다.\n── 지금 화면 ──\n${shown.slice(0, 2500)}`);
+  throw new Error(`${where || ""} "${needle}" 가 화면에 없다.${errorsOf(page)}\n── 지금 화면 ──\n${shown.slice(0, 2000) || "(화면이 비어 있다)"}`);
 }
 
 /** 상단 메뉴 버튼 */
@@ -72,6 +91,33 @@ async function assertNoLeak(page, where, kind, id) {
     expect(served, `${where} 응답에 내부 값 "${v}" 이 들어 있다`).not.toContain(v);
   }
 }
+
+
+/* ═══════════ ⓪ 진단 — 토큰과 Firestore 접근 ═══════════
+   (기능 시험이 아니라, 무엇이 막혔는지 한 번에 알려 주는 시험이다) */
+
+test("⓪ 로그인 뒤 토큰 내용과 Firestore 읽기 상태", async ({ page }) => {
+  await loginOk(page, ADMIN);
+  const out = await page.evaluate(async () => {
+    const r = { claims: null, reads: {} };
+    try {
+      const res = await firebase.auth().currentUser.getIdTokenResult();
+      r.claims = { staff: res.claims.staff, role: res.claims.role, provider: res.claims.provider, uid: res.claims.user_id || res.claims.sub };
+    } catch (e) { r.claims = "토큰 오류: " + (e && e.message); }
+    for (const c of ["accounts", "proposals", "invoices", "samples", "clients", "doc_versions", "prices_sourcing"]) {
+      try {
+        const snap = await firebase.firestore().collection(c).get();
+        r.reads[c] = snap.size;
+      } catch (e) { r.reads[c] = "막힘: " + ((e && e.code) || (e && e.message) || String(e)); }
+    }
+    return r;
+  });
+  console.log("⓪ 진단 결과: " + JSON.stringify(out));
+  expect(out.claims && out.claims.staff, "토큰에 직원 표시가 없다 → " + JSON.stringify(out)).toBe(true);
+  expect(out.claims.role, "토큰 권한이 다르다 → " + JSON.stringify(out)).toBe("admin");
+  expect(out.reads.proposals, "제안서를 읽지 못한다 → " + JSON.stringify(out)).toBe(1);
+  expect(out.reads.accounts, "계정 목록을 읽지 못한다 → " + JSON.stringify(out)).toBeGreaterThan(0);
+});
 
 /* ═══════════ ① 로그인 ═══════════ */
 
@@ -213,11 +259,11 @@ test("② 비밀번호 재설정이 된다", async ({ page }) => {
   await page.waitForTimeout(1500);
   /* 새 비밀번호로 들어가진다 */
   const ctx = await page.context().browser().newContext();
-  const p2 = await ctx.newPage();
+  const p2 = watch(await ctx.newPage());
   await loginOk(p2, { id: "zznew", pw: "zznew-reset-5678" });
   await expectText(p2, "제안서", "다른 브라우저");
   /* 옛 비밀번호로는 못 들어온다 */
-  const p3 = await ctx.newPage();
+  const p3 = watch(await ctx.newPage());
   await login(p3, { id: "zznew", pw: "zznew-test-1234" });
   await expect(p3.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
   await ctx.close();
@@ -265,7 +311,7 @@ test("② 사용중지하면 못 들어오고, 기록은 남는다", async ({ pa
   expect(row.data().active).toBe(false);
   /* 못 들어온다 */
   const ctx = await page.context().browser().newContext();
-  const p2 = await ctx.newPage();
+  const p2 = watch(await ctx.newPage());
   await login(p2, { id: "zznew", pw: "zznew-reset-5678" });
   await expect(p2.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
   await ctx.close();
@@ -296,7 +342,7 @@ test("③ 제안서를 수정하고 저장하면 그대로 남는다", async ({ 
 
 test("④ 발송본 링크가 로그인 없이 열린다", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/?type=sent&id=ZV1");
   await expectText(page, "시험용 크림용기 100ml", "고객 화면", 30000);
   expect(await text(page)).toContain("2026121601");
@@ -307,7 +353,7 @@ test("④ 발송본 링크가 로그인 없이 열린다", async ({ browser }) =
 test("④ 제안서 링크가 열리고 열람이 기록된다", async ({ browser }) => {
   const before = (await db.collection("proposals").doc("ZP1").get()).data().viewCount || 0;
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/?type=proposal&id=ZP1");
   await expectText(page, "시험용 크림용기 100ml", "고객 화면", 30000);
   await assertNoLeak(page, "제안서", "proposal", "ZP1");
@@ -320,7 +366,7 @@ test("④ 제안서 링크가 열리고 열람이 기록된다", async ({ browse
 
 test("④ 고객이 확인 버튼을 누르면 고객승인완료가 된다", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/?type=proposal&id=ZP1");
   await expectText(page, "시험용 크림용기 100ml", "고객 화면", 30000);
   const btn = page.locator("button", { hasText: "확인" }).first();
@@ -336,7 +382,7 @@ test("④ 고객이 확인 버튼을 누르면 고객승인완료가 된다", as
 
 test("★④ 고객이 보낸 값으로 금액·상태를 바꿀 수 없다", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/?type=proposal&id=ZP1");
   await page.waitForTimeout(1500);
   const r = await page.evaluate(async () => {
@@ -354,7 +400,7 @@ test("★④ 고객이 보낸 값으로 금액·상태를 바꿀 수 없다", as
 
 test("★④ 고객 링크로 다른 종류의 문서를 열 수 없다", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/");
   const out = await page.evaluate(async () => {
     const r = {};
@@ -372,7 +418,7 @@ test("★④ 고객 링크로 다른 종류의 문서를 열 수 없다", async 
 
 test("★④ 로그인하지 않은 브라우저가 Firestore 로 계정을 직접 읽지 못한다", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/?type=sent&id=ZV1");
   await page.waitForTimeout(2000);
   const out = await page.evaluate(async () => {
@@ -389,7 +435,7 @@ test("★④ 로그인하지 않은 브라우저가 Firestore 로 계정을 직�
 
 test("⑤ 본품 인보이스 링크가 열리고 서명이 저장된다", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/?type=invoice&id=ZI1");
   await expectText(page, "시험용 크림용기 100ml", "고객 화면", 30000);
   await assertNoLeak(page, "본품 인보이스", "invoice", "ZI1");
@@ -417,7 +463,7 @@ test("⑤ 본품 인보이스 링크가 열리고 서명이 저장된다", async
 
 test("⑤ 계약서 링크가 열리고 서명이 저장된다", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/?type=contract&clientId=ZC1");
   await expectText(page, "시험고객사A", "계약서 화면", 30000);
   await assertNoLeak(page, "계약서", "contract", "ZC1");
@@ -442,7 +488,7 @@ test("⑤ 계약서 링크가 열리고 서명이 저장된다", async ({ browse
 
 test("⑥ 일반 샘플비 승인 링크가 열리고 승인이 저장된다", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/?type=sample&id=ZS1");
   await expectText(page, "시험용 크림용기 100ml", "고객 화면", 30000);
   await assertNoLeak(page, "샘플비 인보이스", "sample", "ZS1");
@@ -467,7 +513,7 @@ test("⑥ 일반 샘플비 승인 링크가 열리고 승인이 저장된다", a
 
 test("⑥ CT 샘플 승인 링크가 열리고 CT 칸에만 저장된다", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/?type=ct&id=ZS2");
   await expectText(page, "시험용 CT 맞춤샘플", "CT 고객 화면", 30000);
   await assertNoLeak(page, "CT 인보이스", "ct", "ZS2");
@@ -494,7 +540,7 @@ test("⑥ CT 샘플 승인 링크가 열리고 CT 칸에만 저장된다", async
 
 test("⑦ PDF 다운로드 버튼이 그대로 있다", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/?type=sent&id=ZV1");
   await expectText(page, "PDF 다운로드", "발송본 화면", 30000);
   await ctx.close();
@@ -510,7 +556,7 @@ test("⑦ 제품관리·업체관리가 열린다", async ({ page }) => {
 
 test("★⑦ 원가·소싱 자료는 로그인하지 않으면 읽히지 않는다", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/?type=sent&id=ZV1");
   await page.waitForTimeout(2000);
   const out = await page.evaluate(async () => {
@@ -527,7 +573,7 @@ test("★⑦ 원가·소싱 자료는 로그인하지 않으면 읽히지 않는
 
 test("⑧ 느린 회선에서도 로그인된다 (중국 접속 환경 가정)", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   /* 모든 요청에 300ms 지연을 준다 */
   await page.route("**/*", async (route) => {
     await new Promise((r) => setTimeout(r, 300));
@@ -540,7 +586,7 @@ test("⑧ 느린 회선에서도 로그인된다 (중국 접속 환경 가정)",
 
 test("⑧ 인증 서버가 잠깐 끊겨도 안내가 뜨고 화면이 깨지지 않는다", async ({ browser }) => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
+  const page = watch(await ctx.newPage());
   await page.goto(BASE + "/");
   await page.waitForSelector('input[placeholder="아이디를 입력하세요"]');
   await page.route("**/api/staff-login", (route) => route.abort());
