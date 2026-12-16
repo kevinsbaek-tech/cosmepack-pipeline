@@ -161,11 +161,19 @@ async function apiCall(pathname, options) {
       headers.authorization = "Bearer " + (await auth.currentUser.getIdToken());
     }
   } catch (e) { /* 토큰을 못 받아도 서버가 권한 없음으로 처리한다 */ }
-  const res = await fetch(pathname, {
-    method: opt.method || "GET",
-    headers,
-    body: opt.body ? JSON.stringify(opt.body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(pathname, {
+      method: opt.method || "GET",
+      headers,
+      body: opt.body ? JSON.stringify(opt.body) : undefined,
+    });
+  } catch (e) {
+    /* 회선이 끊겼거나 서버에 닿지 못했다 — 한국·중국 직원 환경에서 생길 수 있다.
+       내부 사정을 내보이지 않고, 다시 시도하라고만 알려 준다. */
+    console.error("서버에 연결하지 못했습니다:", e);
+    return { status: 0, data: { ok: false, message: "서버에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요." } };
+  }
   let data = {};
   try { data = await res.json(); } catch (e) { data = {}; }
   return { status: res.status, data };
