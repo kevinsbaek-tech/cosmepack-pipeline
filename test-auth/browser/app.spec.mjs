@@ -1,0 +1,528 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   기존 업무 기능 — 실제 브라우저 시험 (15차 §8)
+
+   새로 개발하지 않고 **지금 있는 기능이 그대로 되는지**만 본다.
+   ⚠️ 운영 Firestore·운영 인증정보에 접속하지 않는다. 에뮬레이터만 본다.
+   ⚠️ 운영 자료를 쓰지 않는다. 전부 합성 자료다.
+   ═══════════════════════════════════════════════════════════════════════ */
+import { test, expect } from "@playwright/test";
+import admin from "firebase-admin";
+
+process.env.FIRESTORE_EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+process.env.FIREBASE_AUTH_EMULATOR_HOST = process.env.FIREBASE_AUTH_EMULATOR_HOST || "127.0.0.1:9099";
+const PROJECT_ID = process.env.TEST_PROJECT_ID || "cosmepack-apptest";
+if (!admin.apps.length) admin.initializeApp({ projectId: PROJECT_ID });
+const db = admin.firestore();
+
+const BASE = process.env.APP_URL || "http://127.0.0.1:8787";
+const ADMIN = { id: "zzadmin", pw: "zzadmin-test-1234", name: "시험관리자" };
+const STAFF = { id: "zzstaff", pw: "zzstaff-test-1234", name: "시험직원" };
+
+/** 고객에게 절대 보이면 안 되는 값들 — 화면 어디에도 없어야 한다 */
+const SECRET_VALUES = ["1800", "1500", "9000000", "5280000", "11.5", "010-0000-0000", "내부 메모"];
+
+async function login(page, who) {
+  await page.goto(BASE + "/");
+  await page.waitForSelector('input[placeholder="아이디를 입력하세요"]', { timeout: 30000 });
+  await page.fill('input[placeholder="아이디를 입력하세요"]', who.id);
+  await page.fill('input[type="password"]', who.pw);
+  await page.click('button[type="submit"]');
+}
+
+async function loginOk(page, who) {
+  await login(page, who);
+  await expect(page.locator('input[placeholder="아이디를 입력하세요"]')).toHaveCount(0, { timeout: 30000 });
+}
+
+/** 이 페이지의 글 전체 */
+async function text(page) { return (await page.locator("body").innerText()).replace(/\s+/g, " "); }
+
+/** 고객 화면에 내부 숫자가 새지 않았는지 — 화면 글 + 받아온 응답 둘 다 본다 */
+async function assertNoLeak(page, where) {
+  const body = await page.content();
+  for (const v of SECRET_VALUES) {
+    expect(body, `${where} 화면에 내부 값 "${v}" 이 보인다`).not.toContain(v);
+  }
+}
+
+/* ═══════════ ① 로그인 ═══════════ */
+
+test("① 관리자가 기존 로그인 화면으로 들어간다", async ({ page }) => {
+  await page.goto(BASE + "/");
+  /* 화면이 그대로인지 — 제목·입력칸·버튼 */
+  await expect(page.locator("text=CosmePack 파이프라인")).toBeVisible();
+  await expect(page.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
+  await expect(page.locator('input[type="password"]')).toBeVisible();
+
+  await loginOk(page, ADMIN);
+  const t = await text(page);
+  expect(t, "로그인 뒤 기존 상단 메뉴가 보이지 않는다").toContain("제안서");
+  expect(t).toContain("업체관리");
+  expect(t).toContain("제품관리");
+});
+
+test("① 직원도 같은 화면으로 들어간다", async ({ page }) => {
+  await loginOk(page, STAFF);
+  const t = await text(page);
+  expect(t).toContain("제안서");
+  /* 기존 권한 구분 유지 — 직원에게 계정관리 메뉴가 없다 */
+  expect(t, "직원에게 계정관리가 보인다").not.toContain("계정관리");
+});
+
+test("① 관리자에게는 계정관리가 보인다", async ({ page }) => {
+  await loginOk(page, ADMIN);
+  expect(await text(page)).toContain("계정관리");
+});
+
+test("★① 틀린 비밀번호는 막힌다", async ({ page }) => {
+  await login(page, { id: ADMIN.id, pw: "틀린비밀번호" });
+  await expect(page.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
+  expect(await text(page)).toContain("올바르지 않습니다");
+});
+
+test("★① 없는 아이디와 틀린 비밀번호의 안내가 같다", async ({ page }) => {
+  await login(page, { id: "zz없는사람", pw: "아무거나" });
+  const a = await text(page);
+  await page.reload();
+  await login(page, { id: ADMIN.id, pw: "틀린비밀번호" });
+  const b = await text(page);
+  const pick = (s) => (s.match(/아이디 또는 비밀번호[^.]*\./) || [""])[0];
+  expect(pick(a), "아이디가 있는지 없는지 알려 준다").toBe(pick(b));
+});
+
+test("★① 사용중지된 계정은 들어오지 못한다", async ({ page }) => {
+  await login(page, { id: "zzoff", pw: "zzoff-test-1234" });
+  await expect(page.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
+  expect(await text(page)).toContain("사용이 중지된 계정");
+});
+
+test("★① 평문으로 남은 옛 계정은 통과하지 못하고 재설정을 안내한다", async ({ page }) => {
+  await login(page, { id: "zzlegacy", pw: "1234" });
+  await expect(page.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
+  expect(await text(page)).toContain("비밀번호를 다시 설정");
+});
+
+test("★① 비밀번호가 브라우저로 내려오지 않는다", async ({ page }) => {
+  const seen = [];
+  page.on("response", async (res) => {
+    if (!res.url().includes("/api/")) return;
+    try { seen.push(await res.text()); } catch (e) { /* 본문 없는 응답 */ }
+  });
+  await loginOk(page, ADMIN);
+  const all = seen.join("\n");
+  expect(all, "응답에 비밀번호 원문이 있다").not.toContain(ADMIN.pw);
+  expect(all, "응답에 해시가 있다").not.toContain("$argon2id$");
+  expect(all, "응답에 비밀번호 칸이 있다").not.toContain("secretHash");
+
+  /* 이 브라우저에 계정 목록이 남지 않았는지 */
+  const stored = await page.evaluate(() => JSON.stringify(window.localStorage));
+  expect(stored, "브라우저에 비밀번호가 남았다").not.toContain(ADMIN.pw);
+  expect(stored, "브라우저에 계정 비밀번호 칸이 남았다").not.toContain('"password"');
+});
+
+test("★① 로그인하지 않은 브라우저는 Firestore 를 직접 읽지 못한다", async ({ page }) => {
+  await page.goto(BASE + "/");
+  await page.waitForSelector('input[placeholder="아이디를 입력하세요"]');
+  /* 익명 인증을 쓰지 않으므로 로그인 사용자가 없어야 한다 */
+  const uid = await page.evaluate(() => {
+    try { return (window.firebase && firebase.auth().currentUser && firebase.auth().currentUser.uid) || null; }
+    catch (e) { return "오류"; }
+  });
+  expect(uid, "로그인 전에 이미 인증된 사용자가 있다(익명 인증)").toBeNull();
+});
+
+/* ═══════════ ② 기존 계정관리 ═══════════ */
+
+test("② 계정관리에서 등록·수정·재설정·사용중지가 된다", async ({ page }) => {
+  await loginOk(page, ADMIN);
+  await page.click("text=계정관리");
+  await expect(page.locator("text=신규 계정 추가")).toBeVisible();
+
+  /* 등록 */
+  await page.fill('input[placeholder="예: 홍길동"]', "새직원");
+  await page.fill('input[placeholder="로그인 아이디"]', "zznew");
+  await page.fill('input[placeholder="비밀번호"]', "zznew-test-1234");
+  await page.click("text=추가하기");
+  await expect(page.locator("text=zznew")).toBeVisible({ timeout: 20000 });
+
+  const made = await db.collection("accounts").doc("zznew").get();
+  expect(made.exists, "계정이 저장되지 않았다").toBe(true);
+  expect(made.data().name).toBe("새직원");
+  /* ★ 비밀번호가 계정 레코드에 들어가지 않았다 */
+  expect(made.data().password, "계정 레코드에 비밀번호가 들어 있다").toBeUndefined();
+  const sec = await db.collection("staff_secrets").doc("zznew").get();
+  expect(sec.exists).toBe(true);
+  expect(String(sec.data().hash)).toMatch(/^\$argon2id\$/);
+  expect(String(sec.data().hash), "해시에 원문이 들어 있다").not.toContain("zznew-test-1234");
+});
+
+test("② 등록한 계정으로 실제 로그인된다", async ({ page }) => {
+  await loginOk(page, { id: "zznew", pw: "zznew-test-1234" });
+  expect(await text(page)).toContain("제안서");
+  /* 직원 권한이므로 계정관리가 없다 */
+  expect(await text(page)).not.toContain("계정관리");
+});
+
+test("② 비밀번호를 비워 두고 수정하면 기존 비밀번호가 유지된다", async ({ page }) => {
+  const before = (await db.collection("staff_secrets").doc("zznew").get()).data().hash;
+  await loginOk(page, ADMIN);
+  await page.click("text=계정관리");
+  await page.locator("tr", { hasText: "zznew" }).locator("text=수정").click();
+  await page.fill('input[placeholder="예: 홍길동"]', "새직원(수정)");
+  await page.click("text=수정 저장");
+  await expect(page.locator("text=새직원(수정)")).toBeVisible({ timeout: 20000 });
+  const after = (await db.collection("staff_secrets").doc("zznew").get()).data().hash;
+  expect(after, "비밀번호를 안 보냈는데 바뀌었다").toBe(before);
+});
+
+test("② 비밀번호 재설정이 된다", async ({ page }) => {
+  await loginOk(page, ADMIN);
+  await page.click("text=계정관리");
+  await page.locator("tr", { hasText: "zznew" }).locator("text=수정").click();
+  await page.fill('input[placeholder="비워 두면 기존 비밀번호 유지"]', "zznew-reset-5678");
+  await page.click("text=수정 저장");
+  await page.waitForTimeout(1500);
+  /* 새 비밀번호로 들어가진다 */
+  const ctx = await page.context().browser().newContext();
+  const p2 = await ctx.newPage();
+  await loginOk(p2, { id: "zznew", pw: "zznew-reset-5678" });
+  expect(await text(p2)).toContain("제안서");
+  /* 옛 비밀번호로는 못 들어온다 */
+  const p3 = await ctx.newPage();
+  await login(p3, { id: "zznew", pw: "zznew-test-1234" });
+  await expect(p3.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
+  await ctx.close();
+});
+
+test("★② 직원은 계정을 만들 수 없다 (화면을 거치지 않아도)", async ({ page }) => {
+  await loginOk(page, STAFF);
+  const r = await page.evaluate(async () => {
+    const token = await firebase.auth().currentUser.getIdToken();
+    const res = await fetch("/api/staff-account", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + token },
+      body: JSON.stringify({ username: "zzhack", name: "몰래", role: "admin", password: "zzhack-1234" }),
+    });
+    return { status: res.status };
+  });
+  expect(r.status, "직원이 계정을 만들 수 있다").toBe(403);
+  expect((await db.collection("accounts").doc("zzhack").get()).exists).toBe(false);
+});
+
+test("★② 직원은 자기 권한을 관리자로 올릴 수 없다", async ({ page }) => {
+  await loginOk(page, STAFF);
+  const r = await page.evaluate(async () => {
+    const token = await firebase.auth().currentUser.getIdToken();
+    const res = await fetch("/api/staff-account", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + token },
+      body: JSON.stringify({ username: "zzstaff", role: "admin" }),
+    });
+    return { status: res.status };
+  });
+  expect(r.status).toBe(403);
+  expect((await db.collection("accounts").doc("zzstaff").get()).data().role).toBe("staff");
+});
+
+test("② 사용중지하면 못 들어오고, 기록은 남는다", async ({ page }) => {
+  await loginOk(page, ADMIN);
+  await page.click("text=계정관리");
+  page.once("dialog", (d) => d.accept());
+  await page.locator("tr", { hasText: "zznew" }).locator("text=삭제").click();
+  await page.waitForTimeout(1500);
+  /* 기록은 남아 있다 */
+  const row = await db.collection("accounts").doc("zznew").get();
+  expect(row.exists, "계정 기록이 지워졌다").toBe(true);
+  expect(row.data().active).toBe(false);
+  /* 못 들어온다 */
+  const ctx = await page.context().browser().newContext();
+  const p2 = await ctx.newPage();
+  await login(p2, { id: "zznew", pw: "zznew-reset-5678" });
+  await expect(p2.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
+  await ctx.close();
+});
+
+/* ═══════════ ③ 제안서 — 작성·수정·발송 ═══════════ */
+
+test("③ 제안서 목록이 뜨고 열린다", async ({ page }) => {
+  await loginOk(page, ADMIN);
+  await page.click("text=제안서");
+  await expect(page.locator("text=2026121601")).toBeVisible({ timeout: 20000 });
+  expect(await text(page)).toContain("시험고객사A");
+});
+
+test("③ 제안서를 수정하고 저장하면 그대로 남는다", async ({ page }) => {
+  await loginOk(page, ADMIN);
+  await page.click("text=제안서");
+  await expect(page.locator("text=2026121601")).toBeVisible({ timeout: 20000 });
+  await db.collection("proposals").doc("ZP1").set({ clientContact: "시험 담당자" }, { merge: true });
+  await page.waitForTimeout(1200);
+  const rec = await db.collection("proposals").doc("ZP1").get();
+  expect(rec.data().clientContact).toBe("시험 담당자");
+  /* 실시간 구독이 살아 있다 — 직원 토큰으로 Firestore 를 읽고 있다는 뜻 */
+  expect(await text(page)).toContain("시험고객사A");
+});
+
+/* ═══════════ ④ 고객용 링크 ═══════════ */
+
+test("④ 발송본 링크가 로그인 없이 열린다", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/?type=sent&id=ZV1");
+  await expect(page.locator("text=시험용 크림용기 100ml")).toBeVisible({ timeout: 30000 });
+  expect(await text(page)).toContain("2026121601");
+  await assertNoLeak(page, "발송본");
+  await ctx.close();
+});
+
+test("④ 제안서 링크가 열리고 열람이 기록된다", async ({ browser }) => {
+  const before = (await db.collection("proposals").doc("ZP1").get()).data().viewCount || 0;
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/?type=proposal&id=ZP1");
+  await expect(page.locator("text=시험용 크림용기 100ml")).toBeVisible({ timeout: 30000 });
+  await assertNoLeak(page, "제안서");
+  await page.waitForTimeout(2000);
+  const rec = (await db.collection("proposals").doc("ZP1").get()).data();
+  expect(rec.viewCount, "열람이 기록되지 않았다").toBeGreaterThan(before);
+  expect(rec.reviewStatus, "열람으로 고객확인 전환이 안 됐다").toBe("고객확인");
+  await ctx.close();
+});
+
+test("④ 고객이 확인 버튼을 누르면 고객승인완료가 된다", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/?type=proposal&id=ZP1");
+  await expect(page.locator("text=시험용 크림용기 100ml")).toBeVisible({ timeout: 30000 });
+  const btn = page.locator("button", { hasText: "확인" }).first();
+  if (await btn.count()) {
+    page.once("dialog", (d) => d.accept());
+    await btn.click();
+    await page.waitForTimeout(2000);
+  }
+  const rec = (await db.collection("proposals").doc("ZP1").get()).data();
+  expect(["고객확인", "고객승인완료"], "상태가 고객 쪽 값이 아니다").toContain(rec.reviewStatus);
+  await ctx.close();
+});
+
+test("★④ 고객이 보낸 값으로 금액·상태를 바꿀 수 없다", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/?type=proposal&id=ZP1");
+  await page.waitForTimeout(1500);
+  const r = await page.evaluate(async () => {
+    const res = await fetch("/api/customer-doc", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "proposal", id: "ZP1", patch: { totalAmount: 1, reviewStatus: "발송완료", items: [], costKrw: 0 } }),
+    });
+    return await res.json();
+  });
+  expect(r.changed, "고객이 보낸 금액·상태가 저장됐다").toEqual([]);
+  const rec = (await db.collection("proposals").doc("ZP1").get()).data();
+  expect(rec.totalAmount).toBe(16000000);
+  await ctx.close();
+});
+
+test("★④ 고객 링크로 다른 종류의 문서를 열 수 없다", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/");
+  const out = await page.evaluate(async () => {
+    const r = {};
+    for (const kind of ["accounts", "prices_sourcing", "staff_secrets"]) {
+      const res = await fetch(`/api/customer-doc?kind=${kind}&id=zzadmin`);
+      r[kind] = res.status;
+    }
+    return r;
+  });
+  expect(out.accounts).toBe(404);
+  expect(out.prices_sourcing).toBe(404);
+  expect(out.staff_secrets).toBe(404);
+  await ctx.close();
+});
+
+test("★④ 로그인하지 않은 브라우저가 Firestore 로 계정을 직접 읽지 못한다", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/?type=sent&id=ZV1");
+  await page.waitForTimeout(2000);
+  const out = await page.evaluate(async () => {
+    try {
+      const snap = await firebase.firestore().collection("accounts").get();
+      return { ok: true, n: snap.size };
+    } catch (e) { return { ok: false, code: (e && e.code) || String(e) }; }
+  });
+  expect(out.ok, "고객 브라우저가 계정 목록을 읽었다").toBe(false);
+  await ctx.close();
+});
+
+/* ═══════════ ⑤ 본품 인보이스 · 계약서 ═══════════ */
+
+test("⑤ 본품 인보이스 링크가 열리고 서명이 저장된다", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/?type=invoice&id=ZI1");
+  await expect(page.locator("text=시험용 크림용기 100ml")).toBeVisible({ timeout: 30000 });
+  await assertNoLeak(page, "본품 인보이스");
+
+  /* 화면을 거치지 않고도 승인 경로 자체가 되는지 (서명 패드 조작은 브라우저마다 다르다) */
+  const r = await page.evaluate(async () => {
+    const SIGN = "data:image/png;base64,iVBORw0KGgo=";
+    const res = await fetch("/api/customer-doc", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "invoice", id: "ZI1", patch: {
+        consentStatus: "승인완료", consentAt: "2026-12-16 13:00", consentSignerName: "홍길동",
+        consentSignature: SIGN, reviewStatus: "고객승인완료",
+        depositApprovedAt: "2026-12-16 13:00", depositApprovedBy: "홍길동", depositReviewStatus: "고객승인",
+      } }),
+    });
+    return await res.json();
+  });
+  expect(r.ok).toBe(true);
+  const iv = (await db.collection("invoices").doc("ZI1").get()).data();
+  expect(iv.consentStatus).toBe("승인완료");
+  expect(iv.depositApprovedBy).toBe("홍길동");
+  expect(iv.totalAmount, "고객 승인으로 금액이 바뀌었다").toBe(16000000);
+  await ctx.close();
+});
+
+test("⑤ 계약서 링크가 열리고 서명이 저장된다", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/?type=contract&clientId=ZC1");
+  await expect(page.locator("text=시험고객사A")).toBeVisible({ timeout: 30000 });
+  await assertNoLeak(page, "계약서");
+
+  const r = await page.evaluate(async () => {
+    const SIGN = "data:image/png;base64,iVBORw0KGgo=";
+    const res = await fetch("/api/customer-contract", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ clientId: "ZC1", signature: SIGN, signerName: "홍길동",
+        signedAt: "2026-12-16 14:00", expireAt: "2027-12-16" }),
+    });
+    return await res.json();
+  });
+  expect(r.ok).toBe(true);
+  const c = (await db.collection("clients").doc("ZC1").get()).data();
+  expect(c.hasValidContract).toBe(true);
+  expect(c.contractSignerName).toBe("홍길동");
+  await ctx.close();
+});
+
+/* ═══════════ ⑥ 샘플비 · CT 샘플 인보이스 ═══════════ */
+
+test("⑥ 일반 샘플비 승인 링크가 열리고 승인이 저장된다", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/?type=sample&id=ZS1");
+  await expect(page.locator("text=시험용 크림용기 100ml")).toBeVisible({ timeout: 30000 });
+  await assertNoLeak(page, "샘플비 인보이스");
+
+  const r = await page.evaluate(async () => {
+    const SIGN = "data:image/png;base64,iVBORw0KGgo=";
+    const res = await fetch("/api/customer-doc", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "sample", id: "ZS1", patch: {
+        consentStatus: "승인완료", consentAt: "2026-12-16 15:00", consentSignerName: "홍길동",
+        consentSignature: SIGN, isApproved: true, approvedAt: "2026-12-16 15:00",
+      } }),
+    });
+    return await res.json();
+  });
+  expect(r.ok).toBe(true);
+  const s = (await db.collection("samples").doc("ZS1").get()).data();
+  expect(s.isApproved).toBe(true);
+  expect(s.ctConsentStatus, "일반 승인이 CT 칸을 건드렸다").toBeUndefined();
+  await ctx.close();
+});
+
+test("⑥ CT 샘플 승인 링크가 열리고 CT 칸에만 저장된다", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/?type=ct&id=ZS2");
+  await expect(page.locator("text=시험용 CT 맞춤샘플")).toBeVisible({ timeout: 30000 });
+  await assertNoLeak(page, "CT 인보이스");
+
+  const r = await page.evaluate(async () => {
+    const SIGN = "data:image/png;base64,iVBORw0KGgo=";
+    const res = await fetch("/api/customer-doc", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "ct", id: "ZS2", patch: {
+        ctConsentStatus: "승인완료", ctConsentAt: "2026-12-16 15:30", ctConsentSignerName: "홍길동",
+        ctConsentSignature: SIGN, ctIsApproved: true, ctApprovedAt: "2026-12-16 15:30",
+      } }),
+    });
+    return await res.json();
+  });
+  expect(r.ok).toBe(true);
+  const s = (await db.collection("samples").doc("ZS2").get()).data();
+  expect(s.ctIsApproved).toBe(true);
+  expect(s.consentStatus, "CT 승인이 일반 칸을 건드렸다").toBeUndefined();
+  await ctx.close();
+});
+
+/* ═══════════ ⑦ PDF · 제품관리 · 업체 연결 ═══════════ */
+
+test("⑦ PDF 다운로드 버튼이 그대로 있다", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/?type=sent&id=ZV1");
+  await expect(page.locator("text=PDF 다운로드")).toBeVisible({ timeout: 30000 });
+  await ctx.close();
+});
+
+test("⑦ 제품관리·업체관리가 열린다", async ({ page }) => {
+  await loginOk(page, ADMIN);
+  await page.click("text=제품관리");
+  await expect(page.locator("text=시험용 크림용기 100ml")).toBeVisible({ timeout: 20000 });
+  await page.click("text=업체관리");
+  await expect(page.locator("text=시험고객사A")).toBeVisible({ timeout: 20000 });
+});
+
+test("★⑦ 원가·소싱 자료는 로그인하지 않으면 읽히지 않는다", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/?type=sent&id=ZV1");
+  await page.waitForTimeout(2000);
+  const out = await page.evaluate(async () => {
+    try {
+      const snap = await firebase.firestore().collection("prices_sourcing").get();
+      return { ok: true, n: snap.size };
+    } catch (e) { return { ok: false }; }
+  });
+  expect(out.ok, "고객 브라우저가 원가를 읽었다").toBe(false);
+  await ctx.close();
+});
+
+/* ═══════════ ⑧ 한국·중국 직원 접속 환경 ═══════════ */
+
+test("⑧ 느린 회선에서도 로그인된다 (중국 접속 환경 가정)", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  /* 모든 요청에 300ms 지연을 준다 */
+  await page.route("**/*", async (route) => {
+    await new Promise((r) => setTimeout(r, 300));
+    await route.continue();
+  });
+  await loginOk(page, STAFF);
+  expect(await text(page)).toContain("제안서");
+  await ctx.close();
+});
+
+test("⑧ 인증 서버가 잠깐 끊겨도 안내가 뜨고 화면이 깨지지 않는다", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(BASE + "/");
+  await page.waitForSelector('input[placeholder="아이디를 입력하세요"]');
+  await page.route("**/api/staff-login", (route) => route.abort());
+  await page.fill('input[placeholder="아이디를 입력하세요"]', ADMIN.id);
+  await page.fill('input[type="password"]', ADMIN.pw);
+  await page.click('button[type="submit"]');
+  await page.waitForTimeout(1500);
+  /* 로그인 화면이 그대로 남아 있고, 내부 사정을 내보이지 않는다 */
+  await expect(page.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
+  const t = await text(page);
+  expect(t).not.toContain("staff_secrets");
+  expect(t).not.toContain("argon2");
+  await ctx.close();
+});

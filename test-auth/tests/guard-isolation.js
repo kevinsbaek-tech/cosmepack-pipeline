@@ -68,15 +68,48 @@ if (!fs.existsSync(path.join(root, "test-auth", "rules", "mfg-links.rules"))) {
   problems.push("mfg-links 데이터베이스의 규칙 초안이 없다");
 }
 
-/* ⑤ 운영 index.html 이 이 작업으로 바뀌지 않았는지 — 기준 9·10 */
+/* ⑤ index.html 의 변경이 **시험용 주소에서만** 켜지는지 (15차 §50·§54)
+      운영 주소에서는 지금까지와 똑같이 돌아야 한다. */
 const INDEX = path.join(root, "index.html");
 if (fs.existsSync(INDEX)) {
-  const s = fs.readFileSync(INDEX, "utf8");
-  if (s.indexOf("signInWithCustomToken") >= 0) {
-    problems.push("운영 화면 코드(index.html)에 커스텀 토큰 로그인이 들어갔다 — 이번 단계에서는 바꾸지 않기로 했다");
+  const html = fs.readFileSync(INDEX, "utf8");
+
+  /* 시험 모드를 가리는 곳이 호스트 이름만 본다 */
+  const m = /const STAFF_AUTH = \(function \(\) \{[\s\S]*?\}\)\(\);/.exec(html);
+  if (!m) {
+    problems.push("index.html 에 시험·운영을 가리는 STAFF_AUTH 블록이 없다");
+  } else {
+    const blk = m[0];
+    for (const host of ["localhost", "127.0.0.1"]) {
+      if (blk.indexOf(host) < 0) problems.push(`STAFF_AUTH 가 ${host} 를 시험 주소로 보지 않는다`);
+    }
+    if (!/isTestHost \? "server" : "legacy"/.test(blk)) {
+      problems.push("STAFF_AUTH 가 시험 주소에서만 server 모드가 되는 구조가 아니다");
+    }
   }
-  if (s.indexOf("staff_secrets") >= 0) {
-    problems.push("운영 화면 코드(index.html)가 비밀번호 컬렉션을 본다");
+
+  /* 새로 들어간 동작이 전부 VIA_SERVER 안에서만 일어나는지 */
+  const GUARDED = ["signInWithCustomToken", "useEmulator", "/api/staff-login", "/api/staff-account", "/api/customer-contract"];
+  for (const needle of GUARDED) {
+    let i = html.indexOf(needle);
+    while (i >= 0) {
+      const before = html.slice(Math.max(0, i - 1200), i);
+      if (before.indexOf("VIA_SERVER") < 0) {
+        problems.push(`index.html 의 "${needle}" 가 VIA_SERVER 분기 밖에 있다 — 운영에서도 돌 수 있다`);
+        break;
+      }
+      i = html.indexOf(needle, i + 1);
+    }
+  }
+
+  /* 비밀번호를 담는 곳을 화면 코드가 보지 않는지 */
+  if (html.indexOf("staff_secrets") >= 0) {
+    problems.push("화면 코드(index.html)가 비밀번호 컬렉션을 본다");
+  }
+
+  /* 운영 Firebase 설정이 에뮬레이터로 바뀌어 있지 않은지 */
+  if (!/projectId: "cosmepack-quotatio"/.test(html)) {
+    problems.push("index.html 의 운영 Firebase 설정이 바뀌었다");
   }
 }
 
@@ -85,4 +118,4 @@ if (problems.length) {
   for (const p of problems) console.log("  · " + p);
   process.exit(1);
 }
-console.log("시험 환경 격리 확인 — 이상 없음 (운영 프로젝트·비밀키·운영 화면 코드 모두 건드리지 않았다)");
+console.log("시험 환경 격리 확인 — 이상 없음 (운영 프로젝트·비밀키에 닿지 않고, 화면 코드의 변경이 시험 주소에서만 켜진다)");

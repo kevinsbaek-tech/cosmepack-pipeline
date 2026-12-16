@@ -1,13 +1,16 @@
-/* 고객용 서버 API — 실제 동작 시험 (가짜 deps, 네트워크 없음) */
+/* 고객용 서버 API — 실제 동작 시험 (가짜 deps, 네트워크 없음)
+   기존 고객 화면이 실제로 쓰는 칸을 기준으로 본다 (15차 §5). */
 "use strict";
 
 const path = require("path");
-const { getCustomerDoc, patchCustomerDoc, scrub, NEVER_SEND, COLLECTION_OF } =
-  require(path.join(__dirname, "..", "server", "customer-api.js"));
+const api = require(path.join(__dirname, "..", "server", "customer-api.js"));
+const { getCustomerDoc, patchCustomerDoc, signContract, scrub, NEVER_SEND, COLLECTION_OF } = api;
 
 let pass = 0; const fails = [];
 function ok(name, cond) { if (cond) pass += 1; else fails.push(name); }
 function eq(name, a, b) { ok(name + ` (받은 값: ${JSON.stringify(a)})`, JSON.stringify(a) === JSON.stringify(b)); }
+
+const SIGN = "data:image/png;base64,iVBORw0KGgo=";
 
 function makeWorld(docs) {
   const w = { docs: new Map(Object.entries(docs || {})), logs: [], writes: [], t: 1700000000000 };
@@ -19,8 +22,7 @@ function makeWorld(docs) {
     },
     updateDoc: async (c, id, patch) => {
       w.writes.push({ c, id, patch });
-      const cur = w.docs.get(c + "/" + id) || {};
-      w.docs.set(c + "/" + id, Object.assign({}, cur, patch));
+      w.docs.set(c + "/" + id, Object.assign({}, w.docs.get(c + "/" + id) || {}, patch));
     },
     log: async (e) => { w.logs.push(e); },
   };
@@ -31,10 +33,9 @@ const SENT = {
   id: "V1", docKind: "proposal", sentAt: "2026-11-01 10:00",
   snapshot: { clientId: "PCA", productName: "크림 100ml", unitPrice: 3200, qty: 5000 },
   viewCount: 3,
-  /* 고객에게 나가면 안 되는 것들 */
   costKrw: 1800, factoryPrice: 1500, margin: 0.44, marginRate: 44,
   clientPhone: "010-0000-0000", internalMemo: "공장 단가 흥정 중",
-  receivedAmount: 12000000,
+  receivedAmount: 12000000, rmbFactory: 11.5,
 };
 
 (async () => {
@@ -46,16 +47,13 @@ const SENT = {
     eq("고객이 봐야 할 내용은 그대로다", r.doc.snapshot.productName, "크림 100ml");
     eq("단가도 그대로 보인다", r.doc.snapshot.unitPrice, 3200);
     const body = JSON.stringify(r);
-    for (const k of NEVER_SEND) {
-      ok(`★${k} 가 고객 응답에 없다`, body.indexOf('"' + k + '"') < 0);
-    }
+    for (const k of NEVER_SEND) ok(`★${k} 가 고객 응답에 없다`, body.indexOf('"' + k + '"') < 0);
     ok("★공장 원가 값 자체가 응답에 없다", body.indexOf("1800") < 0 && body.indexOf("1500") < 0);
     ok("★연락처가 응답에 없다", body.indexOf("010-0000-0000") < 0);
     ok("★내부 메모가 응답에 없다", body.indexOf("공장 단가 흥정 중") < 0);
     ok("★수금액이 응답에 없다", body.indexOf("12000000") < 0);
+    ok("★위안화 원가가 응답에 없다", body.indexOf("11.5") < 0);
   }
-
-  /* 중첩된 곳에 숨어 있어도 지운다 */
   {
     const nested = scrub({ a: { b: { c: { costKrw: 1, keep: 2 } } }, list: [{ margin: 3, keep: 4 }] });
     ok("★깊이 들어 있는 원가도 지운다", JSON.stringify(nested).indexOf("costKrw") < 0);
@@ -68,101 +66,174 @@ const SENT = {
   {
     const w = makeWorld({
       "doc_versions/V1": SENT,
-      "doc_versions/V2": Object.assign({}, SENT, { id: "V2", sentAt: "" }),         // 아직 안 보냄
-      "doc_versions/V3": Object.assign({}, SENT, { id: "V3", revoked: true }),      // 회수됨
+      "doc_versions/V2": Object.assign({}, SENT, { id: "V2", sentAt: "" }),
+      "doc_versions/V3": Object.assign({}, SENT, { id: "V3", revoked: true }),
       "prices_sourcing/S1": { factoryPrice: 1500 },
-      "accounts/admin": { username: "admin", password: "1234" },
+      "accounts/admin": { username: "admin" },
     });
     eq("보내지 않은 발송본은 안 열린다", (await getCustomerDoc({ kind: "sent", id: "V2" }, w.deps)).status, 404);
     eq("회수한 발송본은 안 열린다", (await getCustomerDoc({ kind: "sent", id: "V3" }, w.deps)).status, 404);
     eq("없는 발송본은 안 열린다", (await getCustomerDoc({ kind: "sent", id: "V9" }, w.deps)).status, 404);
-    /* ★ 원가·계정은 고객 API 가 아예 손댈 수 없는 종류다 */
     eq("★원가 컬렉션은 고객 API 종류에 없다", (await getCustomerDoc({ kind: "prices_sourcing", id: "S1" }, w.deps)).status, 404);
     eq("★계정 컬렉션은 고객 API 종류에 없다", (await getCustomerDoc({ kind: "accounts", id: "admin" }, w.deps)).status, 404);
     ok("★고객 API 가 보는 컬렉션 목록에 원가·계정이 없다",
       Object.values(COLLECTION_OF).indexOf("prices_sourcing") < 0 && Object.values(COLLECTION_OF).indexOf("accounts") < 0);
-    /* 안내문이 같아야 한다 — 있는지 없는지 알려 주지 않는다 (§233) */
     eq("★없는 것과 막힌 것의 안내문이 같다",
       (await getCustomerDoc({ kind: "sent", id: "V9" }, w.deps)).message,
       (await getCustomerDoc({ kind: "sent", id: "V3" }, w.deps)).message);
-    /* 내부 사정을 내보내지 않는다 */
-    const r = await getCustomerDoc({ kind: "sent", id: "V9" }, w.deps);
-    const body = JSON.stringify(r);
+    const body = JSON.stringify(await getCustomerDoc({ kind: "sent", id: "V9" }, w.deps));
     ok("★고객 안내문에 색인·토큰·컬렉션 이름이 없다",
       body.indexOf("색인") < 0 && body.indexOf("index") < 0 && body.indexOf("token") < 0 && body.indexOf("doc_versions") < 0);
-  }
-
-  /* 터무니없이 긴 id 나 빈 id */
-  {
-    const w = makeWorld({ "doc_versions/V1": SENT });
     eq("빈 id 는 막는다", (await getCustomerDoc({ kind: "sent", id: "" }, w.deps)).status, 404);
     eq("아주 긴 id 는 막는다", (await getCustomerDoc({ kind: "sent", id: "x".repeat(500) }, w.deps)).status, 404);
     eq("모르는 종류는 막는다", (await getCustomerDoc({ kind: "whatever", id: "V1" }, w.deps)).status, 404);
   }
 
-  /* ═══════ 3. 고객이 바꿀 수 있는 것만 바뀐다 ═══════ */
+  /* ═══════ 3. 발송 확정본은 고객이 바꿀 수 없다 ═══════ */
   {
     const w = makeWorld({ "doc_versions/V1": SENT });
-    const r = await patchCustomerDoc({ kind: "sent", id: "V1" }, {
-      viewCount: 999,                      // 서버가 다시 센다
-      lastViewedAt: "2026-12-16 09:00",
-      unitPrice: 1,                        // ★ 허용 목록에 없다 — 버린다
-      snapshot: { unitPrice: 1 },          // ★ 버린다
-      costKrw: 0,                          // ★ 버린다
-      docKind: "invoice",                  // ★ 버린다
-      sentAt: "",                          // ★ 버린다
+    const r = await patchCustomerDoc({ kind: "sent", id: "V1" }, { viewCount: 1, snapshot: {} }, w.deps);
+    eq("★얼린 발송본은 고객이 바꿀 수 없다", r.changed, []);
+    eq("쓰기가 일어나지 않았다", w.writes.length, 0);
+  }
+
+  /* ═══════ 4. 제안서 열람·확인·요청사항 (기존 화면 그대로) ═══════ */
+  {
+    const w = makeWorld({ "proposals/P1": { id: "P1", clientName: "시험고객사", viewCount: 3, costKrw: 1800 } });
+    const r = await patchCustomerDoc({ kind: "proposal", id: "P1" }, {
+      viewedAt: "2026-12-16 09:00", firstViewedAt: "2026-12-16 09:00", viewCount: 999,
+      reviewStatus: "고객확인", status: "고객확인", customerViewedAt: "2026-12-16 09:00",
+      unitPrice: 1, costKrw: 0, items: [],
     }, w.deps);
-    eq("고객 변경이 받아들여진다", r.ok, true);
+    eq("열람 기록이 저장된다", r.ok, true);
     const wrote = w.writes[0].patch;
     eq("★열람 횟수는 서버가 센다 (고객이 보낸 999 를 쓰지 않는다)", wrote.viewCount, 4);
-    eq("열람 시각은 기록된다", wrote.lastViewedAt, "2026-12-16 09:00");
+    eq("상태가 고객확인으로 바뀐다", wrote.reviewStatus, "고객확인");
     ok("★단가는 바뀌지 않는다", !("unitPrice" in wrote));
-    ok("★발송본 내용(snapshot)은 바뀌지 않는다", !("snapshot" in wrote));
     ok("★원가는 바뀌지 않는다", !("costKrw" in wrote));
-    ok("★문서 종류는 바뀌지 않는다", !("docKind" in wrote));
-    ok("★발송 시각은 바뀌지 않는다", !("sentAt" in wrote));
-    eq("바뀐 칸만 알려 준다", r.changed.sort(), ["lastViewedAt", "viewCount"]);
-  }
+    ok("★품목은 바뀌지 않는다", !("items" in wrote));
+    ok("버린 칸을 알려 준다", r.dropped.indexOf("unitPrice") >= 0);
 
-  /* 확인 완료는 한 번만 찍힌다 — 기존 기록을 덮어쓰지 않는다 */
-  {
-    const w = makeWorld({ "doc_versions/V1": Object.assign({}, SENT, { customerConfirmedAt: "2026-11-02 11:00", customerConfirmedBy: "고객담당" }) });
-    const r = await patchCustomerDoc({ kind: "sent", id: "V1" },
-      { customerConfirmedAt: "2026-12-16 09:00", customerConfirmedBy: "다른사람" }, w.deps);
-    eq("이미 확인된 건은 바뀌지 않는다", r.changed, []);
-    eq("기존 확인 기록이 그대로다", w.docs.get("doc_versions/V1").customerConfirmedAt, "2026-11-02 11:00");
-  }
-  {
-    const w = makeWorld({ "doc_versions/V1": SENT });
-    const r = await patchCustomerDoc({ kind: "sent", id: "V1" },
-      { customerConfirmedAt: "2026-12-16 09:00", customerConfirmedBy: "고객담당" }, w.deps);
-    eq("아직 확인 전이면 찍힌다", r.ok, true);
-    eq("확인 시각이 저장된다", w.docs.get("doc_versions/V1").customerConfirmedAt, "2026-12-16 09:00");
-  }
+    /* 확인 완료 + 요청사항 */
+    const w2 = makeWorld({ "proposals/P1": { id: "P1" } });
+    const r2 = await patchCustomerDoc({ kind: "proposal", id: "P1" }, {
+      customerCheckedAt: "2026-12-16 10:00", reviewStatus: "고객승인완료", status: "고객승인완료",
+      customerRequest: "포장을 바꿔주세요", customerRequestAt: "2026-12-16 10:00", clientFeedback: "포장을 바꿔주세요",
+    }, w2.deps);
+    eq("확인 완료가 저장된다", r2.ok, true);
+    eq("요청사항이 저장된다", w2.docs.get("proposals/P1").customerRequest, "포장을 바꿔주세요");
+    eq("상태가 고객승인완료가 된다", w2.docs.get("proposals/P1").reviewStatus, "고객승인완료");
 
-  /* 요청사항 — 길이 제한 */
-  {
-    const w = makeWorld({ "doc_versions/V1": SENT });
-    const long = await patchCustomerDoc({ kind: "sent", id: "V1" }, { customerRequest: "가".repeat(5000) }, w.deps);
-    eq("너무 긴 요청사항은 버린다", long.ok, false);
-    const fine = await patchCustomerDoc({ kind: "sent", id: "V1" }, { customerRequest: "포장을 바꿔주세요" }, w.deps);
-    eq("보통 길이의 요청사항은 저장된다", fine.ok, true);
-    eq("요청사항이 저장된다", w.docs.get("doc_versions/V1").customerRequest, "포장을 바꿔주세요");
-  }
+    /* 정해지지 않은 상태값은 받지 않는다 */
+    const w3 = makeWorld({ "proposals/P1": { id: "P1" } });
+    const r3 = await patchCustomerDoc({ kind: "proposal", id: "P1" }, { reviewStatus: "발송완료" }, w3.deps);
+    eq("★고객이 아무 상태나 적을 수 없다", r3.changed, []);
+    const r4 = await patchCustomerDoc({ kind: "proposal", id: "P1" }, { reviewStatus: "승인완료" }, w3.deps);
+    eq("★제안서에 없는 상태말도 받지 않는다", r4.changed, []);
 
-  /* 숫자가 아닌 열람 횟수, 음수 */
-  {
-    const w = makeWorld({ "doc_versions/V1": SENT });
+    /* 확인 시각은 한 번만 */
+    const w4 = makeWorld({ "proposals/P1": { id: "P1", customerCheckedAt: "2026-11-02 11:00" } });
+    const r5 = await patchCustomerDoc({ kind: "proposal", id: "P1" }, { customerCheckedAt: "2026-12-16 10:00" }, w4.deps);
+    eq("★이미 확인한 건의 시각을 덮어쓰지 않는다", r5.changed, []);
+
+    /* 너무 긴 요청사항 */
+    const w5 = makeWorld({ "proposals/P1": { id: "P1" } });
+    eq("너무 긴 요청사항은 버린다",
+      (await patchCustomerDoc({ kind: "proposal", id: "P1" }, { customerRequest: "가".repeat(9000) }, w5.deps)).changed, []);
     eq("열람 횟수에 글자를 보내면 버린다",
-      (await patchCustomerDoc({ kind: "sent", id: "V1" }, { viewCount: "많이" }, w.deps)).ok, false);
+      (await patchCustomerDoc({ kind: "proposal", id: "P1" }, { viewCount: "많이" }, w5.deps)).changed, []);
     eq("열람 횟수에 음수를 보내면 버린다",
-      (await patchCustomerDoc({ kind: "sent", id: "V1" }, { viewCount: -5 }, w.deps)).ok, false);
+      (await patchCustomerDoc({ kind: "proposal", id: "P1" }, { viewCount: -5 }, w5.deps)).changed, []);
   }
 
-  /* 없는 문서에는 쓰지 않는다 */
+  /* ═══════ 5. 본품 인보이스 동의 (차수별) ═══════ */
   {
-    const w = makeWorld({ "doc_versions/V1": SENT });
-    eq("없는 문서에는 쓰지 않는다", (await patchCustomerDoc({ kind: "sent", id: "V9" }, { viewCount: 1 }, w.deps)).status, 404);
+    for (const tier of api.INVOICE_TIERS) {
+      const w = makeWorld({ "invoices/I1": { id: "I1", total: 16000000, factoryPayment: 9000000 } });
+      const patch = {
+        consentStatus: "승인완료", consentAt: "2026-12-16 11:00",
+        consentSignerName: "백상선", consentSignature: SIGN, reviewStatus: "고객승인완료",
+      };
+      patch[tier + "ApprovedAt"] = "2026-12-16 11:00";
+      patch[tier + "ApprovedBy"] = "백상선";
+      patch[tier + "ReviewStatus"] = "고객승인";
+      const r = await patchCustomerDoc({ kind: "invoice", id: "I1" }, patch, w.deps);
+      eq(`${tier} 차수 동의가 저장된다`, r.ok, true);
+      eq(`${tier} 차수 승인 기록이 남는다`, w.docs.get("invoices/I1")[tier + "ApprovedAt"], "2026-12-16 11:00");
+      eq("서명이 저장된다", w.docs.get("invoices/I1").consentSignature, SIGN);
+      ok(`★${tier} 에서 금액은 바뀌지 않는다`, w.docs.get("invoices/I1").total === 16000000);
+    }
+
+    /* 서명이 이미지가 아니면 받지 않는다 */
+    const w = makeWorld({ "invoices/I1": { id: "I1" } });
+    eq("★서명 자리에 글자를 보내면 버린다",
+      (await patchCustomerDoc({ kind: "invoice", id: "I1" }, { consentSignature: "서명함" }, w.deps)).changed, []);
+    /* 금액·품목은 못 바꾼다 */
+    eq("★인보이스 금액은 고객이 못 바꾼다",
+      (await patchCustomerDoc({ kind: "invoice", id: "I1" }, { total: 1, items: [], grandTotal: 1 }, w.deps)).changed, []);
+    /* 이미 동의한 건은 덮어쓰지 않는다 */
+    const w2 = makeWorld({ "invoices/I1": { id: "I1", consentStatus: "승인완료", consentSignerName: "먼저서명" } });
+    const r2 = await patchCustomerDoc({ kind: "invoice", id: "I1" },
+      { consentStatus: "승인완료", consentSignerName: "나중사람" }, w2.deps);
+    eq("★이미 동의한 건의 서명자를 바꿀 수 없다", r2.changed, []);
+    eq("기존 서명자가 그대로다", w2.docs.get("invoices/I1").consentSignerName, "먼저서명");
+  }
+
+  /* ═══════ 6. 일반 샘플 / CT 샘플 승인 — 칸이 서로 다르다 ═══════ */
+  {
+    const w = makeWorld({ "samples/S1": { id: "S1", clientName: "시험고객사" } });
+    const r = await patchCustomerDoc({ kind: "sample", id: "S1" }, {
+      consentStatus: "승인완료", consentAt: "2026-12-16 12:00", consentSignerName: "백상선",
+      consentSignature: SIGN, isApproved: true, approvedAt: "2026-12-16 12:00",
+    }, w.deps);
+    eq("일반 샘플 승인이 저장된다", r.ok, true);
+    eq("승인 표시가 남는다", w.docs.get("samples/S1").isApproved, true);
+
+    /* ★ 일반 승인으로 CT 칸이 채워지면 안 된다 */
+    ok("★일반 샘플 승인이 CT 칸을 건드리지 않는다", w.docs.get("samples/S1").ctConsentStatus === undefined);
+    eq("★일반 승인 경로로 CT 칸을 보내면 버린다",
+      (await patchCustomerDoc({ kind: "sample", id: "S1" }, { ctConsentStatus: "승인완료" }, w.deps)).changed, []);
+
+    const w2 = makeWorld({ "samples/S2": { id: "S2" } });
+    const r2 = await patchCustomerDoc({ kind: "ct", id: "S2" }, {
+      ctConsentStatus: "승인완료", ctConsentAt: "2026-12-16 12:00", ctConsentSignerName: "백상선",
+      ctConsentSignature: SIGN, ctIsApproved: true, ctApprovedAt: "2026-12-16 12:00",
+    }, w2.deps);
+    eq("CT 샘플 승인이 저장된다", r2.ok, true);
+    eq("CT 승인 표시가 남는다", w2.docs.get("samples/S2").ctIsApproved, true);
+    ok("★CT 승인이 일반 칸을 건드리지 않는다", w2.docs.get("samples/S2").consentStatus === undefined);
+    eq("★CT 경로로 일반 칸을 보내면 버린다",
+      (await patchCustomerDoc({ kind: "ct", id: "S2" }, { consentStatus: "승인완료" }, w2.deps)).changed, []);
+
+    /* 샘플 금액은 못 바꾼다 */
+    eq("★샘플 청구금액은 고객이 못 바꾼다",
+      (await patchCustomerDoc({ kind: "sample", id: "S1" }, { invoiceAmount: 1, ctProductionCost: 1 }, w.deps)).changed, []);
+  }
+
+  /* ═══════ 7. 계약서 서명 ═══════ */
+  {
+    const w = makeWorld({ "clients/C1": { id: "C1", name: "시험고객사" }, "clients/C2": { id: "C2", name: "시험고객사" } });
+    const r = await signContract({ clientId: "C1", signature: SIGN, signerName: "백상선",
+      signedAt: "2026-12-16 13:00", expireAt: "2027-12-16" }, w.deps);
+    eq("계약서 서명이 저장된다", r.ok, true);
+    eq("계약 체결 표시가 남는다", w.docs.get("clients/C1").hasValidContract, true);
+    eq("구버전 칸에도 함께 기록한다", w.docs.get("clients/C1").contractSignData, SIGN);
+    /* ★ 같은 이름의 다른 업체는 건드리지 않는다 (기존 이름 매칭 방식의 문제) */
+    ok("★이름이 같은 다른 업체는 건드리지 않는다", w.docs.get("clients/C2").hasValidContract === undefined);
+
+    eq("서명이 없으면 거절한다", (await signContract({ clientId: "C2", signerName: "백상선" }, w.deps)).status, 400);
+    eq("서명자 이름이 없으면 거절한다", (await signContract({ clientId: "C2", signature: SIGN }, w.deps)).status, 400);
+    eq("없는 업체는 404", (await signContract({ clientId: "C9", signature: SIGN, signerName: "x" }, w.deps)).status, 404);
+    /* 이미 서명된 계약은 덮어쓰지 않는다 */
+    const again = await signContract({ clientId: "C1", signature: SIGN, signerName: "다른사람" }, w.deps);
+    eq("★이미 서명된 계약은 덮어쓰지 않는다", again.already, true);
+    eq("기존 서명자가 그대로다", w.docs.get("clients/C1").contractSignerName, "백상선");
+  }
+
+  /* ═══════ 8. 없는 문서에는 쓰지 않는다 ═══════ */
+  {
+    const w = makeWorld({ "proposals/P1": { id: "P1" } });
+    eq("없는 문서에는 쓰지 않는다", (await patchCustomerDoc({ kind: "proposal", id: "P9" }, { viewCount: 1 }, w.deps)).status, 404);
     eq("쓰기가 한 번도 일어나지 않았다", w.writes.length, 0);
   }
 

@@ -12,7 +12,7 @@
 #    · 배포하지 않는다
 #    · main 브랜치로는 돌지 않는다 (시험 브랜치 전용)
 
-name: 직원 인증 · 보안 규칙 검증 (시험)
+name: 직원 인증 · 고객 링크 · 보안 규칙 검증 (시험)
 
 on:
   push:
@@ -22,9 +22,9 @@ on:
 
 jobs:
   verify:
-    name: 인증 서버 + 새 보안 규칙
+    name: 인증 서버 + 고객 API + 보안 규칙 + 실제 브라우저
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
 
@@ -56,10 +56,23 @@ jobs:
             bcryptjs@2.4.3 \
             firebase@10.14.1 \
             @firebase/rules-unit-testing@3.0.4 \
-            firebase-tools@13.29.1
+            firebase-admin@12.7.0 \
+            firebase-tools@13.29.1 \
+            @playwright/test@1.49.1 \
+            esbuild@0.24.0
+          npx playwright install --with-deps chromium
 
-      - name: 운영 인증정보가 섞이지 않았는지 확인
+      - name: 격리 확인 (운영 프로젝트·비밀키·운영 동작)
         run: node test-auth/tests/guard-isolation.js
+
+      - name: 문법 검사 (기존 화면 JSX)
+        run: node tests/test-syntax.js
+
+      - name: 발송 확정본 구조 시험 (기존)
+        run: node tests/test-snapshot.js
+
+      - name: 되돌림 감지 시험 (기존)
+        run: node tests/mutation-check.js
 
       - name: 직원 인증 서버 시험
         run: node test-auth/tests/test-staff-auth.js
@@ -77,12 +90,35 @@ jobs:
             --config test-auth/firebase.json \
             "node test-auth/tests/rules.spec.mjs"
 
+      - name: 실제 브라우저 시험 (기존 화면 + 새 보안 규칙)
+        env:
+          TEST_PROJECT_ID: cosmepack-apptest
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8080
+          FIREBASE_AUTH_EMULATOR_HOST: 127.0.0.1:9099
+          APP_URL: http://127.0.0.1:8787
+        run: |
+          npx firebase emulators:exec \
+            --only firestore,auth \
+            --project cosmepack-apptest \
+            --config test-auth/firebase-app.json \
+            "sh test-auth/browser/run.sh"
+
+      - name: 실패하면 화면 사진 남기기
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-test-results
+          path: |
+            test-results/
+            playwright-report.json
+          retention-days: 7
+
       - name: 결과 요약
         if: always()
         run: |
           echo "─────────────────────────────────────────────"
           if [ "${{ job.status }}" = "success" ]; then
-            echo "검증 통과 — 인증 서버 · 고객 API · 새 보안 규칙"
+            echo "검증 통과 — 인증 서버 · 고객 API · 보안 규칙 · 실제 브라우저"
           else
             echo "검증 실패 — 위쪽 빨간 단계를 확인하세요"
           fi
