@@ -22223,7 +22223,11 @@ function AccountManageModal({ accounts, onSave, onDelete, onClose }) {
                   <tr key={acc.id} className={"border-t border-slate-100 " + (idx % 2 === 1 ? "bg-slate-50/40" : "")}>
                     <td className="px-4 py-2.5 font-medium text-slate-800">{acc.name}</td>
                     <td className="px-4 py-2.5 text-slate-600">{acc.username}</td>
-                    <td className="px-4 py-2.5 text-slate-400 font-mono text-xs">{acc.password}</td>
+                    {/* 서버 경유 모드에서는 비밀번호가 브라우저로 내려오지 않는다 — 빈 칸으로
+                        두면 "비밀번호가 없는 계정"으로 보이므로 어디 있는지 적어 둔다 (15차 §66). */}
+                    <td className="px-4 py-2.5 text-slate-400 font-mono text-xs">
+                      {VIA_SERVER ? <span className="font-sans text-[11px] text-slate-400">🔒 서버 보관</span> : acc.password}
+                    </td>
                     <td className="px-4 py-2.5">
                       <span className={"text-[10px] px-2 py-0.5 rounded-full font-medium " + (acc.role === "admin" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-700")}>
                         {acc.role === "admin" ? "관리자" : "직원"}

@@ -37,6 +37,23 @@ async function loginOk(page, who) {
 /** 이 페이지의 글 전체 */
 async function text(page) { return (await page.locator("body").innerText()).replace(/\s+/g, " "); }
 
+/** 글이 나타날 때까지 기다린다. 안 나오면 **지금 화면에 뭐가 적혀 있는지** 함께 알려 준다.
+ *  (CI 는 화면을 볼 수 없으므로, 실패 메시지가 곧 화면이어야 한다.) */
+async function expectText(page, needle, where, ms) {
+  const limit = ms || 25000;
+  const until = Date.now() + limit;
+  let shown = "";
+  while (Date.now() < until) {
+    shown = await text(page);
+    if (shown.includes(needle)) return shown;
+    await page.waitForTimeout(400);
+  }
+  throw new Error(`${where || ""} "${needle}" 가 화면에 없다.\n── 지금 화면 ──\n${shown.slice(0, 2500)}`);
+}
+
+/** 상단 메뉴 버튼 */
+function menu(page, label) { return page.getByRole("button", { name: label }); }
+
 /** 고객 화면에 내부 값이 새지 않았는지.
  *  ⚠️ page.content() 는 화면 코드(1.4MB)까지 포함하므로 쓰지 않는다 — 코드 안의
  *     숫자를 유출로 잘못 센다. 사람이 보는 **그려진 글**과, 서버가 실제로
@@ -66,51 +83,50 @@ test("① 관리자가 기존 로그인 화면으로 들어간다", async ({ pag
   await expect(page.locator('input[type="password"]')).toBeVisible();
 
   await loginOk(page, ADMIN);
-  const t = await text(page);
-  expect(t, "로그인 뒤 기존 상단 메뉴가 보이지 않는다").toContain("제안서");
-  expect(t).toContain("업체관리");
-  expect(t).toContain("제품관리");
+  const t = await expectText(page, "업체 관리", "로그인 뒤 상단 메뉴");
+  expect(t, "제안서 메뉴가 없다").toContain("제안서");
+  expect(t, "제품 관리 메뉴가 없다").toContain("제품 관리");
+  expect(t, "로그인한 사람 이름이 안 보인다").toContain(ADMIN.name);
 });
 
 test("① 직원도 같은 화면으로 들어간다", async ({ page }) => {
   await loginOk(page, STAFF);
-  const t = await text(page);
-  expect(t).toContain("제안서");
-  /* 기존 권한 구분 유지 — 직원에게 계정관리 메뉴가 없다 */
-  expect(t, "직원에게 계정관리가 보인다").not.toContain("계정관리");
+  const t = await expectText(page, "제안서", "직원 로그인 뒤");
+  /* 기존 권한 구분 유지 — 직원에게 계정 관리 메뉴가 없다 */
+  expect(t, "직원에게 계정 관리가 보인다").not.toContain("계정 관리");
 });
 
 test("① 관리자에게는 계정관리가 보인다", async ({ page }) => {
   await loginOk(page, ADMIN);
-  expect(await text(page)).toContain("계정관리");
+  await expectText(page, "계정 관리", "관리자 화면");
 });
 
 test("★① 틀린 비밀번호는 막힌다", async ({ page }) => {
   await login(page, { id: ADMIN.id, pw: "틀린비밀번호" });
+  await expectText(page, "올바르지 않습니다", "틀린 비밀번호");
   await expect(page.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
-  expect(await text(page)).toContain("올바르지 않습니다");
 });
 
 test("★① 없는 아이디와 틀린 비밀번호의 안내가 같다", async ({ page }) => {
   await login(page, { id: "zz없는사람", pw: "아무거나" });
-  const a = await text(page);
+  const a = await expectText(page, "올바르지 않습니다", "없는 아이디");
   await page.reload();
   await login(page, { id: ADMIN.id, pw: "틀린비밀번호" });
-  const b = await text(page);
+  const b = await expectText(page, "올바르지 않습니다", "틀린 비밀번호");
   const pick = (s) => (s.match(/아이디 또는 비밀번호[^.]*\./) || [""])[0];
   expect(pick(a), "아이디가 있는지 없는지 알려 준다").toBe(pick(b));
 });
 
 test("★① 사용중지된 계정은 들어오지 못한다", async ({ page }) => {
   await login(page, { id: "zzoff", pw: "zzoff-test-1234" });
+  await expectText(page, "사용이 중지된 계정", "사용중지 계정");
   await expect(page.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
-  expect(await text(page)).toContain("사용이 중지된 계정");
 });
 
 test("★① 평문으로 남은 옛 계정은 통과하지 못하고 재설정을 안내한다", async ({ page }) => {
   await login(page, { id: "zzlegacy", pw: "1234" });
+  await expectText(page, "비밀번호를 다시 설정", "평문 계정");
   await expect(page.locator('input[placeholder="아이디를 입력하세요"]')).toBeVisible();
-  expect(await text(page)).toContain("비밀번호를 다시 설정");
 });
 
 test("★① 비밀번호가 브라우저로 내려오지 않는다", async ({ page }) => {
@@ -148,15 +164,15 @@ test("★① 로그인하지 않은 브라우저는 Firestore 를 직접 읽지 
 
 test("② 계정관리에서 등록·수정·재설정·사용중지가 된다", async ({ page }) => {
   await loginOk(page, ADMIN);
-  await page.getByText("계정관리").first().click();
-  await expect(page.locator("text=신규 계정 추가")).toBeVisible();
+  await menu(page, "👥 계정 관리").click();
+  await expectText(page, "신규 계정 추가", "계정 관리 화면");
 
   /* 등록 */
   await page.fill('input[placeholder="예: 홍길동"]', "새직원");
   await page.fill('input[placeholder="로그인 아이디"]', "zznew");
   await page.fill('input[placeholder="비밀번호"]', "zznew-test-1234");
-  await page.getByText("추가하기").first().click();
-  await expect(page.locator("text=zznew")).toBeVisible({ timeout: 20000 });
+  await page.getByRole("button", { name: /계정 추가/ }).first().click();
+  await expectText(page, "zznew", "계정 목록", 20000);
 
   const made = await db.collection("accounts").doc("zznew").get();
   expect(made.exists, "계정이 저장되지 않았다").toBe(true);
@@ -171,35 +187,35 @@ test("② 계정관리에서 등록·수정·재설정·사용중지가 된다",
 
 test("② 등록한 계정으로 실제 로그인된다", async ({ page }) => {
   await loginOk(page, { id: "zznew", pw: "zznew-test-1234" });
-  expect(await text(page)).toContain("제안서");
-  /* 직원 권한이므로 계정관리가 없다 */
-  expect(await text(page)).not.toContain("계정관리");
+  const t = await expectText(page, "제안서", "새 계정 로그인 뒤");
+  /* 직원 권한이므로 계정 관리가 없다 */
+  expect(t, "새 직원에게 계정 관리가 보인다").not.toContain("계정 관리");
 });
 
 test("② 비밀번호를 비워 두고 수정하면 기존 비밀번호가 유지된다", async ({ page }) => {
   const before = (await db.collection("staff_secrets").doc("zznew").get()).data().hash;
   await loginOk(page, ADMIN);
-  await page.getByText("계정관리").first().click();
-  await page.locator("tr", { hasText: "zznew" }).locator("text=수정").click();
+  await menu(page, "👥 계정 관리").click();
+  await page.locator("tr", { hasText: "zznew" }).getByRole("button", { name: /수정/ }).click();
   await page.fill('input[placeholder="예: 홍길동"]', "새직원(수정)");
-  await page.getByText("수정 저장").first().click();
-  await expect(page.locator("text=새직원(수정)")).toBeVisible({ timeout: 20000 });
+  await page.getByRole("button", { name: /수정 반영/ }).first().click();
+  await expectText(page, "새직원(수정)", "계정 목록(수정 뒤)", 20000);
   const after = (await db.collection("staff_secrets").doc("zznew").get()).data().hash;
   expect(after, "비밀번호를 안 보냈는데 바뀌었다").toBe(before);
 });
 
 test("② 비밀번호 재설정이 된다", async ({ page }) => {
   await loginOk(page, ADMIN);
-  await page.getByText("계정관리").first().click();
-  await page.locator("tr", { hasText: "zznew" }).locator("text=수정").click();
+  await menu(page, "👥 계정 관리").click();
+  await page.locator("tr", { hasText: "zznew" }).getByRole("button", { name: /수정/ }).click();
   await page.fill('input[placeholder="비워 두면 기존 비밀번호 유지"]', "zznew-reset-5678");
-  await page.getByText("수정 저장").first().click();
+  await page.getByRole("button", { name: /수정 반영/ }).first().click();
   await page.waitForTimeout(1500);
   /* 새 비밀번호로 들어가진다 */
   const ctx = await page.context().browser().newContext();
   const p2 = await ctx.newPage();
   await loginOk(p2, { id: "zznew", pw: "zznew-reset-5678" });
-  expect(await text(p2)).toContain("제안서");
+  await expectText(p2, "제안서", "다른 브라우저");
   /* 옛 비밀번호로는 못 들어온다 */
   const p3 = await ctx.newPage();
   await login(p3, { id: "zznew", pw: "zznew-test-1234" });
@@ -239,9 +255,9 @@ test("★② 직원은 자기 권한을 관리자로 올릴 수 없다", async (
 
 test("② 사용중지하면 못 들어오고, 기록은 남는다", async ({ page }) => {
   await loginOk(page, ADMIN);
-  await page.getByText("계정관리").first().click();
+  await menu(page, "👥 계정 관리").click();
   page.once("dialog", (d) => d.accept());
-  await page.locator("tr", { hasText: "zznew" }).locator("text=삭제").click();
+  await page.locator("tr", { hasText: "zznew" }).getByRole("button", { name: /삭제/ }).click();
   await page.waitForTimeout(1500);
   /* 기록은 남아 있다 */
   const row = await db.collection("accounts").doc("zznew").get();
@@ -259,21 +275,21 @@ test("② 사용중지하면 못 들어오고, 기록은 남는다", async ({ pa
 
 test("③ 제안서 목록이 뜨고 열린다", async ({ page }) => {
   await loginOk(page, ADMIN);
-  await page.getByText("제안서", { exact: false }).first().click();
-  await expect(page.locator("text=2026121601")).toBeVisible({ timeout: 20000 });
-  expect(await text(page)).toContain("시험고객사A");
+  await menu(page, "📄 제안서").click();
+  await expectText(page, "2026121601", "제안서 목록");
+  await expectText(page, "시험고객사A", "제안서 목록");
 });
 
 test("③ 제안서를 수정하고 저장하면 그대로 남는다", async ({ page }) => {
   await loginOk(page, ADMIN);
-  await page.getByText("제안서", { exact: false }).first().click();
-  await expect(page.locator("text=2026121601")).toBeVisible({ timeout: 20000 });
+  await menu(page, "📄 제안서").click();
+  await expectText(page, "2026121601", "제안서 목록");
   await db.collection("proposals").doc("ZP1").set({ clientContact: "시험 담당자" }, { merge: true });
   await page.waitForTimeout(1200);
   const rec = await db.collection("proposals").doc("ZP1").get();
   expect(rec.data().clientContact).toBe("시험 담당자");
   /* 실시간 구독이 살아 있다 — 직원 토큰으로 Firestore 를 읽고 있다는 뜻 */
-  expect(await text(page)).toContain("시험고객사A");
+  await expectText(page, "시험고객사A", "제안서 목록(수정 뒤)");
 });
 
 /* ═══════════ ④ 고객용 링크 ═══════════ */
@@ -282,7 +298,7 @@ test("④ 발송본 링크가 로그인 없이 열린다", async ({ browser }) =
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.goto(BASE + "/?type=sent&id=ZV1");
-  await expect(page.locator("text=시험용 크림용기 100ml")).toBeVisible({ timeout: 30000 });
+  await expectText(page, "시험용 크림용기 100ml", "고객 화면", 30000);
   expect(await text(page)).toContain("2026121601");
   await assertNoLeak(page, "발송본", "sent", "ZV1");
   await ctx.close();
@@ -293,7 +309,7 @@ test("④ 제안서 링크가 열리고 열람이 기록된다", async ({ browse
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.goto(BASE + "/?type=proposal&id=ZP1");
-  await expect(page.locator("text=시험용 크림용기 100ml")).toBeVisible({ timeout: 30000 });
+  await expectText(page, "시험용 크림용기 100ml", "고객 화면", 30000);
   await assertNoLeak(page, "제안서", "proposal", "ZP1");
   await page.waitForTimeout(2000);
   const rec = (await db.collection("proposals").doc("ZP1").get()).data();
@@ -306,7 +322,7 @@ test("④ 고객이 확인 버튼을 누르면 고객승인완료가 된다", as
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.goto(BASE + "/?type=proposal&id=ZP1");
-  await expect(page.locator("text=시험용 크림용기 100ml")).toBeVisible({ timeout: 30000 });
+  await expectText(page, "시험용 크림용기 100ml", "고객 화면", 30000);
   const btn = page.locator("button", { hasText: "확인" }).first();
   if (await btn.count()) {
     page.once("dialog", (d) => d.accept());
@@ -375,7 +391,7 @@ test("⑤ 본품 인보이스 링크가 열리고 서명이 저장된다", async
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.goto(BASE + "/?type=invoice&id=ZI1");
-  await expect(page.locator("text=시험용 크림용기 100ml")).toBeVisible({ timeout: 30000 });
+  await expectText(page, "시험용 크림용기 100ml", "고객 화면", 30000);
   await assertNoLeak(page, "본품 인보이스", "invoice", "ZI1");
 
   /* 화면을 거치지 않고도 승인 경로 자체가 되는지 (서명 패드 조작은 브라우저마다 다르다) */
@@ -403,7 +419,7 @@ test("⑤ 계약서 링크가 열리고 서명이 저장된다", async ({ browse
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.goto(BASE + "/?type=contract&clientId=ZC1");
-  await expect(page.locator("text=시험고객사A")).toBeVisible({ timeout: 30000 });
+  await expectText(page, "시험고객사A", "계약서 화면", 30000);
   await assertNoLeak(page, "계약서", "contract", "ZC1");
 
   const r = await page.evaluate(async () => {
@@ -428,7 +444,7 @@ test("⑥ 일반 샘플비 승인 링크가 열리고 승인이 저장된다", a
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.goto(BASE + "/?type=sample&id=ZS1");
-  await expect(page.locator("text=시험용 크림용기 100ml")).toBeVisible({ timeout: 30000 });
+  await expectText(page, "시험용 크림용기 100ml", "고객 화면", 30000);
   await assertNoLeak(page, "샘플비 인보이스", "sample", "ZS1");
 
   const r = await page.evaluate(async () => {
@@ -453,7 +469,7 @@ test("⑥ CT 샘플 승인 링크가 열리고 CT 칸에만 저장된다", async
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.goto(BASE + "/?type=ct&id=ZS2");
-  await expect(page.locator("text=시험용 CT 맞춤샘플")).toBeVisible({ timeout: 30000 });
+  await expectText(page, "시험용 CT 맞춤샘플", "CT 고객 화면", 30000);
   await assertNoLeak(page, "CT 인보이스", "ct", "ZS2");
 
   const r = await page.evaluate(async () => {
@@ -480,16 +496,16 @@ test("⑦ PDF 다운로드 버튼이 그대로 있다", async ({ browser }) => {
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.goto(BASE + "/?type=sent&id=ZV1");
-  await expect(page.locator("text=PDF 다운로드")).toBeVisible({ timeout: 30000 });
+  await expectText(page, "PDF 다운로드", "발송본 화면", 30000);
   await ctx.close();
 });
 
 test("⑦ 제품관리·업체관리가 열린다", async ({ page }) => {
   await loginOk(page, ADMIN);
-  await page.getByText("제품관리").first().click();
-  await expect(page.locator("text=시험용 크림용기 100ml")).toBeVisible({ timeout: 20000 });
-  await page.getByText("업체관리").first().click();
-  await expect(page.locator("text=시험고객사A")).toBeVisible({ timeout: 20000 });
+  await menu(page, "📦 제품 관리").click();
+  await expectText(page, "시험용 크림용기 100ml", "제품 관리", 20000);
+  await menu(page, "🏢 업체 관리").click();
+  await expectText(page, "시험고객사A", "업체 관리", 20000);
 });
 
 test("★⑦ 원가·소싱 자료는 로그인하지 않으면 읽히지 않는다", async ({ browser }) => {
@@ -518,7 +534,7 @@ test("⑧ 느린 회선에서도 로그인된다 (중국 접속 환경 가정)",
     await route.continue();
   });
   await loginOk(page, STAFF);
-  expect(await text(page)).toContain("제안서");
+  await expectText(page, "제안서", "느린 회선");
   await ctx.close();
 });
 
