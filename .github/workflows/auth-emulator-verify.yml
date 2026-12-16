@@ -67,7 +67,7 @@ jobs:
       - name: 고객용 서버 API 시험
         run: node test-auth/tests/test-customer-api.js
 
-      - name: 새 보안 규칙 시험 (Firestore 에뮬레이터)
+      - name: 새 보안 규칙 시험 ((default) + mfg-links, Firestore 에뮬레이터)
         env:
           FIRESTORE_EMULATOR_HOST: 127.0.0.1:8080
         run: |

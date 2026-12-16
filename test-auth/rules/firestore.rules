@@ -1,6 +1,10 @@
 /* ═══════════════════════════════════════════════════════════════════════
    CosmePack 영업운영관리 — 새 Firestore 보안 규칙 (시험 환경 전용 초안)
 
+   ⚠️ 이것은 (default) 데이터베이스의 규칙입니다. mfgLinks 는 여기에 없고
+      mfg-links 라는 별도 데이터베이스에 있으므로, 그쪽 규칙은
+      mfg-links.rules 에 따로 두었습니다 (13차 §336 — 같다고 가정하지 않는다).
+
    ⚠️ 이 파일은 아직 운영에 게시하지 않습니다 (13차 §345).
       에뮬레이터에서만 돌려 보고, 대표님 승인 뒤에 따로 게시합니다.
 
@@ -80,7 +84,6 @@ service cloud.firestore {
     match /task_assignments/{docId} { allow read, write: if isStaff(); }
     match /settings/{docId}         { allow read, write: if isStaff(); }
     match /exrate_history/{docId}   { allow read, write: if isStaff(); }
-    match /mfgLinks/{docId}         { allow read, write: if isStaff(); }
 
     /* ───────── ④ 원가·소싱 — 관리자만 ─────────
        공장 단가와 소싱 원가입니다. 직원 화면에서 숨기고 있을 뿐,

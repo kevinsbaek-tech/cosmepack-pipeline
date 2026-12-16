@@ -55,6 +55,18 @@ if (fs.existsSync(path.join(root, "firebase.json"))) {
 if (fs.existsSync(path.join(root, "firestore.rules"))) {
   problems.push("저장소 맨 위에 firestore.rules 가 있다 — 운영에 게시될 수 있다");
 }
+if (fs.existsSync(path.join(root, "mfg-links.rules"))) {
+  problems.push("저장소 맨 위에 mfg-links.rules 가 있다 — 운영에 게시될 수 있다");
+}
+
+/* ⑥ 두 데이터베이스의 규칙을 한 파일로 섞지 않았는지 (13차 §336) */
+const DEF = fs.readFileSync(path.join(root, "test-auth", "rules", "firestore.rules"), "utf8");
+if (/match\s+\/mfgLinks\//.test(DEF.replace(/\/\*[\s\S]*?\*\//g, ""))) {
+  problems.push("(default) 규칙에 mfgLinks 가 들어 있다 — 그것은 mfg-links 데이터베이스에 있다");
+}
+if (!fs.existsSync(path.join(root, "test-auth", "rules", "mfg-links.rules"))) {
+  problems.push("mfg-links 데이터베이스의 규칙 초안이 없다");
+}
 
 /* ⑤ 운영 index.html 이 이 작업으로 바뀌지 않았는지 — 기준 9·10 */
 const INDEX = path.join(root, "index.html");

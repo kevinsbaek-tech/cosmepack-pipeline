@@ -53,6 +53,7 @@ await env.withSecurityRulesDisabled(async (c) => {
   await setDoc(doc(db, "clients", "C1"), { name: "시험고객사" });
   await setDoc(doc(db, "invoices", "I1"), { total: 16000000 });
   await setDoc(doc(db, "audit_log", "L1"), { event: "login_ok" });
+  await setDoc(doc(db, "mfgLinks", "M1"), { clientId: "C1", pipelineClientId: "PCA" });
   await setDoc(doc(db, "새컬렉션", "X1"), { hello: "world" });
 });
 
@@ -111,6 +112,9 @@ await check("★기록을 직원이 못 고친다",       () => assertFails(setD
 await check("★기록을 직원이 못 지운다",       () => assertFails(deleteDoc(doc(dbOf(staff), "audit_log", "L1"))));
 await check("★기록을 직원이 못 읽는다",       () => assertFails(getDoc(doc(dbOf(staff), "audit_log", "L1"))));
 await check("★새 컬렉션은 직원도 못 쓴다",    () => assertFails(setDoc(doc(dbOf(staff), "새컬렉션", "X2"), { x: 1 })));
+/* mfgLinks 는 (default) 가 아니라 mfg-links 데이터베이스에 있다 (13차 §336).
+   그래서 (default) 규칙에서는 "그 밖의 모든 것" 에 걸려 막혀야 한다. */
+await check("★mfgLinks 는 (default) 규칙에서 열리지 않는다", () => assertFails(getDoc(doc(dbOf(staff), "mfgLinks", "M1"))));
 
 console.log("\n⑤ 관리자 토큰");
 await check("원가를 읽는다", () => assertSucceeds(getDoc(doc(dbOf(admin), "prices_sourcing", "S1"))));
@@ -143,6 +147,47 @@ await check("★비밀번호 컬렉션은 아예 닫혀 있다", () => {
   const seg = RULES_CODE.slice(RULES_CODE.indexOf("match /staff_secrets"));
   assert.match(seg.slice(0, 200), /allow\s+read\s*,\s*write\s*:\s*if\s+false\s*;/);
 });
+
+/* ═══════════ ⑧ mfg-links 데이터베이스 — 규칙이 따로다 ═══════════ */
+const MFG_RULES = readFileSync(join(here, "..", "rules", "mfg-links.rules"), "utf8");
+const MFG_CODE = MFG_RULES.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+
+const mfgEnv = await initializeTestEnvironment({
+  projectId: "cosmepack-mfg-rules-test",
+  firestore: { rules: MFG_RULES, host: "127.0.0.1", port: 8080 },
+});
+await mfgEnv.withSecurityRulesDisabled(async (c) => {
+  const db = c.firestore();
+  await setDoc(doc(db, "mfgLinks", "M1"), { clientId: "C1", pipelineClientId: "PCA" });
+  await setDoc(doc(db, "비밀", "S1"), { x: 1 });
+});
+const mfgAnon = mfgEnv.authenticatedContext("anon-uid", { provider_id: "anonymous" });
+const mfgStaff = mfgEnv.authenticatedContext("staff:kim", { staff: true, role: "staff", username: "kim", provider: "cosmepack-staff" });
+const mfgAdmin = mfgEnv.authenticatedContext("staff:admin", { staff: true, role: "admin", username: "admin", provider: "cosmepack-staff" });
+const _mfgDbs = new Map();
+const mfgDb = (c) => { if (!_mfgDbs.has(c)) _mfgDbs.set(c, c.firestore()); return _mfgDbs.get(c); };
+
+console.log("\n⑧ mfg-links — (default) 와 같다고 가정하지 않는다");
+await check("직원은 연결 기록을 읽는다", () => assertSucceeds(getDoc(doc(mfgDb(mfgStaff), "mfgLinks", "M1"))));
+await check("★익명은 연결 기록을 읽지 못한다", () => assertFails(getDoc(doc(mfgDb(mfgAnon), "mfgLinks", "M1"))));
+await check("★직원도 연결 기록을 쓰지 못한다 (서버만 쓴다)",
+  () => assertFails(setDoc(doc(mfgDb(mfgStaff), "mfgLinks", "M1"), { clientId: "X" }, { merge: true })));
+await check("★관리자도 연결 기록을 쓰지 못한다",
+  () => assertFails(setDoc(doc(mfgDb(mfgAdmin), "mfgLinks", "M2"), { clientId: "X" })));
+await check("★직원도 연결 기록을 지우지 못한다", () => assertFails(deleteDoc(doc(mfgDb(mfgStaff), "mfgLinks", "M1"))));
+await check("★그 밖의 컬렉션은 직원도 못 읽는다", () => assertFails(getDoc(doc(mfgDb(mfgStaff), "비밀", "S1"))));
+await check("★mfg-links 규칙도 넓은 허용이 없다", () => {
+  assert.equal(/allow\s+read\s*,\s*write\s*:\s*if\s+request\.auth\s*!=\s*null\s*;/.test(MFG_CODE), false);
+});
+await check("★mfg-links 규칙도 끝이 전부 막기로 끝난다", () => {
+  const tail2 = MFG_CODE.slice(MFG_CODE.lastIndexOf("match /{document=**}"));
+  assert.match(tail2, /allow\s+read\s*,\s*write\s*:\s*if\s+false\s*;/);
+});
+await check("★mfg-links 규칙은 쓰기를 열지 않는다 (기존 운영 규칙 유지)", () => {
+  const seg = MFG_CODE.slice(MFG_CODE.indexOf("match /mfgLinks"));
+  assert.match(seg.slice(0, 220), /allow\s+write\s*:\s*if\s+false\s*;/);
+});
+await mfgEnv.cleanup();
 
 await env.cleanup();
 
