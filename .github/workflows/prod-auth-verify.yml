@@ -21,6 +21,7 @@ on:
       - diag-oidc
       - fix-firestore-auth
       - firestore-rest
+      - rules-transition
   pull_request:
     branches:
       - main
@@ -125,6 +126,14 @@ jobs:
 
       - name: 바깥에서 api 주소를 직접 부르면 어떻게 되는지
         run: node test-auth/tests/test-api-surface.js
+
+      # 운영에 게시할 보안 규칙은 에뮬레이터에서 실제로 돌려 본다.
+      # (운영 Firestore 에 접속하지 않고, 규칙을 게시하지도 않는다)
+      - name: 보안 규칙 시험 (에뮬레이터)
+        run: |
+          npm install --no-save @firebase/rules-unit-testing firebase-tools
+          npx firebase emulators:exec --only firestore --project cosmepack-rules-test \
+            --config test-auth/firebase.json "node test-auth/tests/rules.spec.mjs"
 
       - name: 결과 요약
         if: always()
