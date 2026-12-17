@@ -14,7 +14,7 @@
 
 const admin = require("firebase-admin");
 const { Firestore } = require("@google-cloud/firestore");
-const { ExternalAccountClient } = require("google-auth-library");
+const { ExternalAccountClient, GoogleAuth } = require("google-auth-library");
 const { getVercelOidcToken } = require("@vercel/oidc");
 
 const LOCK_MS = 10 * 60 * 1000;
@@ -111,9 +111,18 @@ async function diag() {
 let _db = null;
 function db() {
   if (_db) return _db;
+  const client = oidcClient();
+  const projectId = need("GCP_PROJECT_ID");
   _db = new Firestore({
-    projectId: need("GCP_PROJECT_ID"),
-    authClient: oidcClient(),
+    projectId,
+    /* 라이브러리가 보는 자리가 판마다 달라서 둘 다 넘긴다.
+       authClient 만 넘겼을 때 gRPC 경로가 이 자격증명을 쓰지 않아
+       인증 없이 요청이 나갔고, Firestore 가 거부했다(PERMISSION_DENIED). */
+    auth: new GoogleAuth({ authClient: client, projectId }),
+    authClient: client,
+    /* 같은 토큰으로 REST 는 정상 동작하는 것을 운영에서 확인했다.
+       gRPC 대신 REST 로 말하게 해서 같은 길을 쓴다. */
+    preferRest: true,
   });
   return _db;
 }
