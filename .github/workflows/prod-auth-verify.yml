@@ -19,6 +19,7 @@ on:
       - oidc-prod-auth
       - fix-oidc-firestore
       - diag-oidc
+      - fix-firestore-auth
   pull_request:
     branches:
       - main
@@ -85,6 +86,9 @@ jobs:
             const d = rt.db();
             if (typeof d.collection !== 'function') throw new Error('Firestore 가 아니다');
             if (d.constructor.name !== 'Firestore') throw new Error('Firestore 가 아니다: ' + d.constructor.name);
+            const st = d._settings || {};
+            if (!st.auth) throw new Error('Firestore 에 자격증명이 꽂히지 않았다 (auth 없음)');
+            if (st.preferRest !== true) throw new Error('REST 경로로 설정되지 않았다');
             const a = rt.auth();
             if (typeof a.createCustomToken !== 'function') throw new Error('Auth 가 아니다');
             if (typeof a.revokeRefreshTokens !== 'function') throw new Error('세션 끊기를 할 수 없다');
