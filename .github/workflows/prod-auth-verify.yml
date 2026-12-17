@@ -93,6 +93,9 @@ jobs:
       - name: 고객용 서버 API 시험
         run: node test-auth/tests/test-customer-api.js
 
+      - name: 바깥에서 api 주소를 직접 부르면 어떻게 되는지
+        run: node test-auth/tests/test-api-surface.js
+
       - name: 결과 요약
         if: always()
         run: |
