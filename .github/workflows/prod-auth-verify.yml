@@ -18,6 +18,7 @@ on:
     branches:
       - oidc-prod-auth
       - fix-oidc-firestore
+      - diag-oidc
   pull_request:
     branches:
       - main

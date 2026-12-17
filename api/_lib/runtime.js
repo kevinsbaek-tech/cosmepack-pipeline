@@ -59,7 +59,40 @@ function oidcClient() {
     },
     { scopes: ["https://www.googleapis.com/auth/cloud-platform"] }
   );
+  if (!_client) throw new Error("OIDC 자격증명을 만들지 못했습니다 (설정 형식 문제)");
   return _client;
+}
+
+/* 임시 진단 — 오류가 났을 때 **어떤 신분으로** 접속했는지만 남긴다.
+   토큰·비밀번호는 찍지 않는다. 원인이 잡히면 지운다. */
+async function diag() {
+  const out = {};
+  try {
+    const c = oidcClient();
+    out.클라이언트 = c && c.constructor ? c.constructor.name : String(c);
+    out.가장설정됨 = Boolean(c && c.serviceAccountImpersonationUrl);
+    out.서비스계정 = process.env.GCP_SERVICE_ACCOUNT_EMAIL || "(없음)";
+    out.프로젝트 = process.env.GCP_PROJECT_ID || "(없음)";
+    out.풀 = (process.env.GCP_WORKLOAD_IDENTITY_POOL_ID || "") + "/" + (process.env.GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID || "");
+    out.프로젝트번호 = process.env.GCP_PROJECT_NUMBER || "(없음)";
+
+    /* 실제로 누가 되었는지 — 접근 토큰으로 자기 자신을 물어본다.
+       응답에 토큰은 들어 있지 않다. */
+    const token = await c.getAccessToken();
+    out.토큰받음 = Boolean(token && token.token);
+    const res = await fetch(
+      "https://cloudresourcemanager.googleapis.com/v1/projects/" + (process.env.GCP_PROJECT_ID || ""),
+      { headers: { authorization: "Bearer " + token.token } }
+    );
+    out.신분확인요청 = res.status;
+    if (!res.ok) {
+      const t = await res.text();
+      out.신분확인응답 = String(t).slice(0, 300);
+    }
+  } catch (e) {
+    out.진단실패 = String((e && e.message) || e).slice(0, 300);
+  }
+  return out;
 }
 
 /* ── Firestore — 직접 연결 (firebase-admin 을 거치지 않는다) ─────────── */
@@ -231,6 +264,7 @@ function guard(handler) {
       await handler(req, res);
     } catch (e) {
       console.error("API 오류:", e && e.stack ? e.stack : e);
+      try { console.error("진단:", JSON.stringify(await diag())); } catch (e2) { /* 진단은 거들 뿐 */ }
       if (!res.headersSent) send(res, 500, { ok: false, message: "서버 오류" });
     }
   };
