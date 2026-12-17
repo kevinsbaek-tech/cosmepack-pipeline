@@ -17,6 +17,7 @@ on:
   push:
     branches:
       - oidc-prod-auth
+      - fix-oidc-firestore
   pull_request:
     branches:
       - main
@@ -65,6 +66,28 @@ jobs:
               console.log('읽힘 —', f);
             }
             console.log('api 함수 ' + files.length + '개 모두 읽힘');
+          "
+
+      # 이번에 실제로 터진 오류를 막는 검사.
+      # firebase-admin 의 Firestore 는 키 없는 OIDC 자격증명을 받아들이지 않는다.
+      # 가짜 환경변수로 만들어만 봐도(네트워크 없이) 그 잘못이 바로 드러난다.
+      - name: 자격증명 연결 확인 (Firestore·Auth 를 만들어만 본다)
+        env:
+          GCP_PROJECT_ID: zz-check
+          GCP_PROJECT_NUMBER: "1"
+          GCP_WORKLOAD_IDENTITY_POOL_ID: zz
+          GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID: zz
+          GCP_SERVICE_ACCOUNT_EMAIL: zz@zz.iam.gserviceaccount.com
+        run: |
+          node -e "
+            const rt = require('./api/_lib/runtime.js');
+            const d = rt.db();
+            if (typeof d.collection !== 'function') throw new Error('Firestore 가 아니다');
+            if (d.constructor.name !== 'Firestore') throw new Error('Firestore 가 아니다: ' + d.constructor.name);
+            const a = rt.auth();
+            if (typeof a.createCustomToken !== 'function') throw new Error('Auth 가 아니다');
+            if (typeof a.revokeRefreshTokens !== 'function') throw new Error('세션 끊기를 할 수 없다');
+            console.log('자격증명 연결 OK — Firestore 와 Auth 가 키 없이 만들어진다');
           "
 
       - name: 서비스 계정 키가 들어 있지 않은지 확인
