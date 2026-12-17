@@ -13,6 +13,7 @@
 "use strict";
 
 const admin = require("firebase-admin");
+const { Firestore } = require("@google-cloud/firestore");
 const { ExternalAccountClient } = require("google-auth-library");
 const { getVercelOidcToken } = require("@vercel/oidc");
 
@@ -26,17 +27,22 @@ function need(key) {
 }
 
 /* ── Google 자격증명 (키 없음) ──────────────────────────────────────── */
-let _app = null;
-function app() {
-  if (_app) return _app;
+/* ⚠️ firebase-admin 의 Firestore 는 **서비스 계정 인증서나 기본 자격증명만**
+      받아들인다. 키 없는 OIDC 방식(ExternalAccountClient)은 둘 중 어느 쪽도
+      아니어서 "Failed to initialize Google Cloud Firestore client ..." 로 막힌다.
+      그래서 Firestore 는 firebase-admin 을 거치지 않고 직접 연결하고,
+      firebase-admin 은 **인증(Auth)에만** 쓴다. Auth 는 접근 토큰만 쓰므로
+      이 자격증명으로 문제없이 돈다. */
+let _client = null;
+function oidcClient() {
+  if (_client) return _client;
 
-  const projectId = need("GCP_PROJECT_ID");
   const projectNumber = need("GCP_PROJECT_NUMBER");
   const poolId = need("GCP_WORKLOAD_IDENTITY_POOL_ID");
   const providerId = need("GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID");
   const saEmail = need("GCP_SERVICE_ACCOUNT_EMAIL");
 
-  const client = ExternalAccountClient.fromJSON(
+  _client = ExternalAccountClient.fromJSON(
     {
       type: "external_account",
       audience:
@@ -53,7 +59,25 @@ function app() {
     },
     { scopes: ["https://www.googleapis.com/auth/cloud-platform"] }
   );
+  return _client;
+}
 
+/* ── Firestore — 직접 연결 (firebase-admin 을 거치지 않는다) ─────────── */
+let _db = null;
+function db() {
+  if (_db) return _db;
+  _db = new Firestore({
+    projectId: need("GCP_PROJECT_ID"),
+    authClient: oidcClient(),
+  });
+  return _db;
+}
+
+/* ── 인증(Auth) — firebase-admin, 접근 토큰만 쓴다 ───────────────────── */
+let _app = null;
+function app() {
+  if (_app) return _app;
+  const client = oidcClient();
   const credential = {
     getAccessToken: async () => {
       const got = await client.getAccessToken();
@@ -62,17 +86,15 @@ function app() {
       return { access_token: got.token, expires_in: Math.max(60, left) };
     },
   };
-
   _app = admin.initializeApp({
     credential,
-    projectId,
+    projectId: need("GCP_PROJECT_ID"),
     /* 이 값이 있어야 커스텀 토큰을 **원격 서명**으로 만든다 (키 불필요). */
-    serviceAccountId: saEmail,
+    serviceAccountId: need("GCP_SERVICE_ACCOUNT_EMAIL"),
   });
   return _app;
 }
 
-const db = () => app().firestore();
 const auth = () => app().auth();
 
 /* ── 업무 처리에 넘길 연결고리 ─────────────────────────────────────── */
