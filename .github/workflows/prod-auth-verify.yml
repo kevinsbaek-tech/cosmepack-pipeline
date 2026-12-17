@@ -20,6 +20,7 @@ on:
       - fix-oidc-firestore
       - diag-oidc
       - fix-firestore-auth
+      - firestore-rest
   pull_request:
     branches:
       - main
@@ -84,11 +85,9 @@ jobs:
           node -e "
             const rt = require('./api/_lib/runtime.js');
             const d = rt.db();
-            if (typeof d.collection !== 'function') throw new Error('Firestore 가 아니다');
-            if (d.constructor.name !== 'Firestore') throw new Error('Firestore 가 아니다: ' + d.constructor.name);
-            const st = d._settings || {};
-            if (!st.auth) throw new Error('Firestore 에 자격증명이 꽂히지 않았다 (auth 없음)');
-            if (st.preferRest !== true) throw new Error('REST 경로로 설정되지 않았다');
+            for (const m of ['get', 'patch', 'create']) {
+              if (typeof d[m] !== 'function') throw new Error('Firestore REST 층이 아니다: ' + m + ' 없음');
+            }
             const a = rt.auth();
             if (typeof a.createCustomToken !== 'function') throw new Error('Auth 가 아니다');
             if (typeof a.revokeRefreshTokens !== 'function') throw new Error('세션 끊기를 할 수 없다');
@@ -120,6 +119,9 @@ jobs:
 
       - name: 고객용 서버 API 시험
         run: node test-auth/tests/test-customer-api.js
+
+      - name: Firestore REST 층 시험
+        run: node test-auth/tests/test-firestore-rest.js
 
       - name: 바깥에서 api 주소를 직접 부르면 어떻게 되는지
         run: node test-auth/tests/test-api-surface.js
