@@ -13,8 +13,8 @@
 "use strict";
 
 const admin = require("firebase-admin");
-const { Firestore } = require("@google-cloud/firestore");
-const { ExternalAccountClient, GoogleAuth } = require("google-auth-library");
+const { makeFirestoreRest } = require("./firestore-rest.js");
+const { ExternalAccountClient } = require("google-auth-library");
 const { getVercelOidcToken } = require("@vercel/oidc");
 
 const LOCK_MS = 10 * 60 * 1000;
@@ -63,66 +63,14 @@ function oidcClient() {
   return _client;
 }
 
-/* 임시 진단 — 오류가 났을 때 **어떤 신분으로** 접속했는지만 남긴다.
-   토큰·비밀번호는 찍지 않는다. 원인이 잡히면 지운다. */
-async function diag() {
-  const out = {};
-  try {
-    const c = oidcClient();
-    out.클라이언트 = c && c.constructor ? c.constructor.name : String(c);
-    out.가장설정됨 = Boolean(c && c.serviceAccountImpersonationUrl);
-    out.서비스계정 = process.env.GCP_SERVICE_ACCOUNT_EMAIL || "(없음)";
-    out.프로젝트 = process.env.GCP_PROJECT_ID || "(없음)";
-    out.풀 = (process.env.GCP_WORKLOAD_IDENTITY_POOL_ID || "") + "/" + (process.env.GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID || "");
-    out.프로젝트번호 = process.env.GCP_PROJECT_NUMBER || "(없음)";
-
-    /* 실제로 누가 되었는지 — 접근 토큰으로 자기 자신을 물어본다.
-       응답에 토큰은 들어 있지 않다. */
-    const token = await c.getAccessToken();
-    out.토큰받음 = Boolean(token && token.token);
-    const res = await fetch(
-      "https://cloudresourcemanager.googleapis.com/v1/projects/" + (process.env.GCP_PROJECT_ID || ""),
-      { headers: { authorization: "Bearer " + token.token } }
-    );
-    out.신분확인요청 = res.status;
-    if (!res.ok) {
-      const t = await res.text();
-      out.신분확인응답 = String(t).slice(0, 300);
-    }
-
-    /* Firestore 가 왜 거부하는지는 REST 응답이 문장으로 알려 준다.
-       (gRPC 는 "Missing or insufficient permissions." 한 줄뿐이라 좁힐 수 없다)
-       없는 문서를 읽는 요청이라 운영 자료를 건드리지 않는다. */
-    const fsRes = await fetch(
-      "https://firestore.googleapis.com/v1/projects/" + (process.env.GCP_PROJECT_ID || "") +
-        "/databases/(default)/documents/invoices/zz-진단용-없는번호",
-      { headers: { authorization: "Bearer " + token.token } }
-    );
-    out.파이어스토어요청 = fsRes.status;
-    const ft = await fsRes.text();
-    out.파이어스토어응답 = String(ft).slice(0, 500);
-  } catch (e) {
-    out.진단실패 = String((e && e.message) || e).slice(0, 300);
-  }
-  return out;
-}
-
-/* ── Firestore — 직접 연결 (firebase-admin 을 거치지 않는다) ─────────── */
+/* ── Firestore — REST 로 직접 (라이브러리를 거치지 않는다) ──────────── */
 let _db = null;
 function db() {
   if (_db) return _db;
-  const client = oidcClient();
-  const projectId = need("GCP_PROJECT_ID");
-  _db = new Firestore({
-    projectId,
-    /* 라이브러리가 보는 자리가 판마다 달라서 둘 다 넘긴다.
-       authClient 만 넘겼을 때 gRPC 경로가 이 자격증명을 쓰지 않아
-       인증 없이 요청이 나갔고, Firestore 가 거부했다(PERMISSION_DENIED). */
-    auth: new GoogleAuth({ authClient: client, projectId }),
-    authClient: client,
-    /* 같은 토큰으로 REST 는 정상 동작하는 것을 운영에서 확인했다.
-       gRPC 대신 REST 로 말하게 해서 같은 길을 쓴다. */
-    preferRest: true,
+  _db = makeFirestoreRest(need("GCP_PROJECT_ID"), async () => {
+    const got = await oidcClient().getAccessToken();
+    if (!got || !got.token) throw new Error("접근 토큰을 받지 못했습니다");
+    return got.token;
   });
   return _db;
 }
@@ -160,36 +108,32 @@ function makeDeps() {
     now: () => Date.now(),
 
     getAccount: async (username) => {
-      const snap = await fsdb.collection("accounts").doc(username).get();
-      if (!snap.exists) return null;
-      const a = snap.data();
-      const sec = await fsdb.collection("staff_secrets").doc(username).get();
+      const a = await fsdb.get("accounts", username);
+      if (!a) return null;
+      const sec = await fsdb.get("staff_secrets", username);
       return {
         username,
         name: a.name || "",
         role: a.role || "staff",                                  // 화면 표시용
         active: a.active !== false,
-        secretHash: sec.exists ? String(sec.data().hash || "") : "",
+        secretHash: sec ? String(sec.hash || "") : "",
         /* ★ 진짜 권한 — 잠긴 저장소에서만 읽는다 */
-        secretRole: sec.exists ? String(sec.data().role || "") : "",
+        secretRole: sec ? String(sec.role || "") : "",
       };
     },
 
     putAccount: async (username, v) => {
-      await fsdb.collection("accounts").doc(username).set(
-        { username, name: v.name || "", role: v.role || "staff", active: v.active !== false },
-        { merge: true }
-      );
+      await fsdb.patch("accounts", username, {
+        username, name: v.name || "", role: v.role || "staff", active: v.active !== false,
+      });
     },
 
     putSecretHash: async (username, hash) => {
-      await fsdb.collection("staff_secrets").doc(username).set(
-        { hash, updatedAt: new Date().toISOString() }, { merge: true }
-      );
+      await fsdb.patch("staff_secrets", username, { hash, updatedAt: new Date().toISOString() });
     },
 
     putSecretRole: async (username, role) => {
-      await fsdb.collection("staff_secrets").doc(username).set({ role }, { merge: true });
+      await fsdb.patch("staff_secrets", username, { role });
     },
 
     mintToken: async (uid, claims) => {
@@ -204,9 +148,7 @@ function makeDeps() {
 
     log: async (e) => {
       try {
-        await fsdb.collection("audit_log").add(
-          Object.assign({ at: new Date().toISOString() }, e)
-        );
+        await fsdb.create("audit_log", Object.assign({ at: new Date().toISOString() }, e));
       } catch (err) { /* 기록 실패가 업무를 막지 않는다 */ }
     },
 
@@ -214,11 +156,10 @@ function makeDeps() {
        메모리에 두면 잠금이 사실상 동작하지 않으므로 잠긴 저장소에 둔다.
        (없는 아이디로는 기록을 만들지 않는다 — 쓰레기 문서가 생기지 않게.) */
     recordAttempt: async (username, ok) => {
-      const ref = fsdb.collection("staff_secrets").doc(username);
-      const snap = await ref.get();
-      if (!snap.exists) return { fails: 0, lockedUntil: 0, first: Date.now() };
+      const row = await fsdb.get("staff_secrets", username);
+      if (!row) return { fails: 0, lockedUntil: 0, first: Date.now() };
 
-      const d = (snap.data() || {}).attempt || {};
+      const d = row.attempt || {};
       const s = {
         fails: Number(d.fails || 0),
         lockedUntil: Number(d.lockedUntil || 0),
@@ -228,24 +169,19 @@ function makeDeps() {
 
       if (ok) {
         const reset = { fails: 0, lockedUntil: 0, first: Date.now() };
-        await ref.set({ attempt: reset }, { merge: true });
+        await fsdb.patch("staff_secrets", username, { attempt: reset });
         return reset;
       }
       if (Date.now() - s.first > LOCK_MS) { s.fails = 0; s.first = Date.now(); }
       s.fails += 1;
       if (s.fails >= LOCK_FAILS) s.lockedUntil = Date.now() + LOCK_MS;
-      await ref.set({ attempt: s }, { merge: true });
+      await fsdb.patch("staff_secrets", username, { attempt: s });
       return s;
     },
 
-    getDoc: async (collection, id) => {
-      const snap = await fsdb.collection(collection).doc(id).get();
-      return snap.exists ? Object.assign({ id: snap.id }, snap.data()) : null;
-    },
+    getDoc: async (collection, id) => fsdb.get(collection, id),
 
-    updateDoc: async (collection, id, patch) => {
-      await fsdb.collection(collection).doc(id).set(patch, { merge: true });
-    },
+    updateDoc: async (collection, id, patch) => fsdb.patch(collection, id, patch),
   };
 }
 
@@ -285,7 +221,6 @@ function guard(handler) {
       await handler(req, res);
     } catch (e) {
       console.error("API 오류:", e && e.stack ? e.stack : e);
-      try { console.error("진단:", JSON.stringify(await diag())); } catch (e2) { /* 진단은 거들 뿐 */ }
       if (!res.headersSent) send(res, 500, { ok: false, message: "서버 오류" });
     }
   };
