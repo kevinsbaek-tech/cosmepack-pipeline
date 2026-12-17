@@ -89,6 +89,18 @@ async function diag() {
       const t = await res.text();
       out.신분확인응답 = String(t).slice(0, 300);
     }
+
+    /* Firestore 가 왜 거부하는지는 REST 응답이 문장으로 알려 준다.
+       (gRPC 는 "Missing or insufficient permissions." 한 줄뿐이라 좁힐 수 없다)
+       없는 문서를 읽는 요청이라 운영 자료를 건드리지 않는다. */
+    const fsRes = await fetch(
+      "https://firestore.googleapis.com/v1/projects/" + (process.env.GCP_PROJECT_ID || "") +
+        "/databases/(default)/documents/invoices/zz-진단용-없는번호",
+      { headers: { authorization: "Bearer " + token.token } }
+    );
+    out.파이어스토어요청 = fsRes.status;
+    const ft = await fsRes.text();
+    out.파이어스토어응답 = String(ft).slice(0, 500);
   } catch (e) {
     out.진단실패 = String((e && e.message) || e).slice(0, 300);
   }
