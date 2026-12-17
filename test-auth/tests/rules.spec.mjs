@@ -215,6 +215,9 @@ await check("★익명이 비밀번호 해시를 쓰지 못한다",
 await check("★익명이 잠긴 권한을 고치지 못한다",
   () => assertFails(setDoc(doc(tDb(transAnon), "staff_secrets", "kim"), { role: "admin" }, { merge: true })));
 await check("★익명이 비밀번호 해시를 지우지 못한다", () => assertFails(deleteDoc(doc(tDb(transAnon), "staff_secrets", "kim"))));
+await check("★익명이 기록을 읽지 못한다", () => assertFails(getDoc(doc(tDb(transAnon), "audit_log", "L1"))));
+await check("★익명이 기록을 남기지도 못한다 (서버만 남긴다)",
+  () => assertFails(setDoc(doc(tDb(transAnon), "audit_log", "L2"), { event: "가짜" })));
 await check("★익명이 기록을 고치지 못한다",
   () => assertFails(setDoc(doc(tDb(transAnon), "audit_log", "L1"), { event: "지움" }, { merge: true })));
 await check("★익명이 기록을 지우지 못한다", () => assertFails(deleteDoc(doc(tDb(transAnon), "audit_log", "L1"))));
@@ -234,6 +237,7 @@ await check("★그래서 전환 규칙 글에 그 구멍과 대책이 적혀 �
 await check("★넓은 허용 규칙의 조건 자체에 staff_secrets 예외가 들어 있다", () => {
   const code = TRANS_RULES.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
   assert.match(code, /col\s*!=\s*'staff_secrets'/);
+  assert.match(code, /col\s*!=\s*'audit_log'/);
   /* 조건 없는 전면 허용이 남아 있으면 안 된다 */
   assert.equal(/allow\s+read\s*,\s*write\s*:\s*if\s+request\.auth\s*!=\s*null\s*;/.test(code), false);
 });
