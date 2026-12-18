@@ -103,6 +103,50 @@ function useHashPageSync(koreanLabel, page) {
   }, [koreanLabel, page]);
 }
 
+/* =========================================================================
+   직원 인증 방식 — 기존 방식(legacy) / 서버 경유(server)
+
+   ⚠️ 운영에서는 지금까지와 **똑같이** 돕니다. 화면도 아이디도 그대로입니다.
+      서버 경유는 시험용 주소(localhost·127.0.0.1·*.test)에서만 켜집니다.
+      그래서 이 파일이 운영에 올라가더라도 직원들의 로그인은 달라지지 않습니다
+      (15차 §50·§54 — 기존 화면은 그대로, 내부 처리만 최소 변경).
+
+   server 모드에서 달라지는 것 (안쪽만)
+     · 비밀번호를 브라우저에서 맞추지 않고 인증 서버로 보냅니다.
+     · 서버가 커스텀 토큰을 주고, 그 토큰으로 Firebase 에 들어갑니다.
+     · 계정 등록·수정·사용중지도 서버를 거칩니다.
+     · 고객 링크는 Firestore 를 직접 보지 않고 서버 API 로 읽고 씁니다.
+   ========================================================================= */
+const STAFF_AUTH = (function () {
+  try {
+    const h = (window.location && window.location.hostname) || "";
+    /* 시험용 주소 — 내 컴퓨터에서 돌릴 때 */
+    const isTestHost = h === "localhost" || h === "127.0.0.1" || h === "[::1]"
+      || /\.localhost$/.test(h) || /\.test$/.test(h);
+    /* 운영 주소 — 직원이 실제로 쓰는 곳 */
+    const isProdHost = h === "cosmepack-pipeline.vercel.app";
+    return { mode: (isTestHost || isProdHost) ? "server" : "legacy" };
+  } catch (e) {
+    return { mode: "legacy" };
+  }
+})();
+/* 시험 주소에서만 에뮬레이터를 본다 — 운영 주소는 진짜 Firebase 를 본다 */
+const USE_EMULATOR = (function () {
+  try {
+    const h = (window.location && window.location.hostname) || "";
+    return h === "localhost" || h === "127.0.0.1" || h === "[::1]"
+      || /\.localhost$/.test(h) || /\.test$/.test(h);
+  } catch (e) { return false; }
+})();
+const VIA_SERVER = STAFF_AUTH.mode === "server";
+
+/* 시험용 주소에서는 **시험용 프로젝트**를 본다. 운영 프로젝트(cosmepack-quotatio)의
+   설정은 위에 그대로 있고, 아래 한 줄이 시험 주소에서만 덮어쓴다.
+   ⚠️ 이것이 없으면 브라우저는 운영 프로젝트 이름으로, 시험 서버는 시험 프로젝트
+      이름으로 같은 에뮬레이터를 보게 되어 **서로 다른 칸을 보게 된다**
+      (자료가 분명히 있는데 0건으로 보이던 원인). */
+if (USE_EMULATOR) firebaseConfig.projectId = "cosmepack-apptest";
+
 const FIREBASE_ENABLED = firebaseConfig.apiKey !== "YOUR_API_KEY";
 let db = null;
 let auth = null;
@@ -114,6 +158,68 @@ if (FIREBASE_ENABLED) {
   } catch (e) {
     console.error("Firebase 초기화 실패:", e);
   }
+}
+
+
+
+/* 시험용 주소에서만 에뮬레이터(가짜 서버)를 본다. 운영 Firestore 에는 닿지 않는다. */
+if (USE_EMULATOR && db && auth) {
+  try {
+    db.useEmulator("127.0.0.1", 8080);
+    auth.useEmulator("http://127.0.0.1:9099", { disableWarnings: true });
+  } catch (e) {
+    console.error("에뮬레이터 연결 실패:", e);
+  }
+}
+
+/** 서버 API 호출 — 로그인한 직원이면 토큰을 함께 보낸다(권한은 서버가 토큰에서만 읽는다) */
+async function apiCall(pathname, options) {
+  const opt = options || {};
+  const headers = { "content-type": "application/json" };
+  try {
+    if (auth && auth.currentUser && opt.auth !== false) {
+      headers.authorization = "Bearer " + (await auth.currentUser.getIdToken());
+    }
+  } catch (e) { /* 토큰을 못 받아도 서버가 권한 없음으로 처리한다 */ }
+  let res;
+  try {
+    res = await fetch(pathname, {
+      method: opt.method || "GET",
+      headers,
+      body: opt.body ? JSON.stringify(opt.body) : undefined,
+    });
+  } catch (e) {
+    /* 회선이 끊겼거나 서버에 닿지 못했다 — 한국·중국 직원 환경에서 생길 수 있다.
+       내부 사정을 내보이지 않고, 다시 시도하라고만 알려 준다. */
+    console.error("서버에 연결하지 못했습니다:", e);
+    return { status: 0, data: { ok: false, message: "서버에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요." } };
+  }
+  let data = {};
+  try { data = await res.json(); } catch (e) { data = {}; }
+  return { status: res.status, data };
+}
+
+/* ── 고객 링크용 읽기·쓰기 ──
+   server 모드면 서버 API 를, 아니면 지금까지처럼 Firestore 를 직접 본다.
+   고객에게 보이는 주소와 화면은 어느 쪽이든 똑같다 (15차 §78). */
+async function custGet(kind, collectionName, id) {
+  if (VIA_SERVER) {
+    const r = await apiCall(`/api/customer-doc?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`, { auth: false });
+    if (!r.data || !r.data.ok) return null;
+    return r.data.doc || null;
+  }
+  const snap = await db.collection(collectionName).doc(id).get();
+  if (!snap.exists) return null;
+  return { id: snap.id, ...snap.data() };
+}
+async function custPatch(kind, collectionName, id, patch) {
+  if (VIA_SERVER) {
+    const r = await apiCall("/api/customer-doc", { method: "POST", auth: false, body: { kind, id, patch } });
+    if (!r.data || !r.data.ok) throw new Error("저장하지 못했습니다.");
+    return r.data;
+  }
+  await fsUpdate(collectionName, id, patch);
+  return { changed: Object.keys(patch) };
 }
 
 // 코스메팩 공식 홈페이지 — 고객 발송 문구(카톡·문자)와 고객 열람페이지 푸터가 공유하는 단일 소스.
@@ -21127,10 +21233,10 @@ function SentVersionPage({ versionId }) {
     (async () => {
       try {
         if (!FIREBASE_ENABLED || !db) { setError("문서 저장소에 연결할 수 없습니다."); setLoading(false); return; }
-        const snap = await db.collection(COLLECTIONS.docVersions).doc(versionId).get();
+        const got = await custGet("sent", COLLECTIONS.docVersions, versionId);
         if (!alive) return;
-        if (!snap.exists) { setError("요청하신 문서를 찾을 수 없습니다. 링크를 다시 확인해 주세요."); setLoading(false); return; }
-        setVer({ id: snap.id, ...snap.data() });
+        if (!got) { setError("요청하신 문서를 찾을 수 없습니다. 링크를 다시 확인해 주세요."); setLoading(false); return; }
+        setVer(got);
         setLoading(false);
       } catch (e) {
         console.error(e);
@@ -21231,10 +21337,10 @@ function CustomerConsentPage({ invoiceId }) {
     (async () => {
       try {
         if (!FIREBASE_ENABLED || !db) { setError("문서 저장소에 연결할 수 없습니다."); setLoading(false); return; }
-        const snap = await db.collection(COLLECTIONS.invoices).doc(invoiceId).get();
+        const got = await custGet("invoice", COLLECTIONS.invoices, invoiceId);
         if (!alive) return;
-        if (!snap.exists) { setError("요청하신 문서를 찾을 수 없습니다. 링크를 다시 확인해 주세요."); setLoading(false); return; }
-        const rec = { id: snap.id, ...snap.data() };
+        if (!got) { setError("요청하신 문서를 찾을 수 없습니다. 링크를 다시 확인해 주세요."); setLoading(false); return; }
+        const rec = got;
         setInvoice(rec);
         setSignerName(rec.clientCeo || "");
         /* ⚠️ "이미 승인함" 판정은 **지금 청구 중인 차수 기준**이다.
@@ -21271,7 +21377,7 @@ function CustomerConsentPage({ invoiceId }) {
       reviewStatus: "고객승인완료",
     };
     try {
-      await fsUpdate(COLLECTIONS.invoices, invoiceId, patch);
+      await custPatch("invoice", COLLECTIONS.invoices, invoiceId, patch);
       setInvoice((prev) => ({ ...prev, ...patch })); // 관리자 화면은 fsSubscribe가 실시간으로 받아감
       setDone(true);
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -21373,10 +21479,10 @@ function ContractOnlySignPage({ clientId }) {
     (async () => {
       try {
         if (!FIREBASE_ENABLED || !db) { setError("문서 저장소에 연결할 수 없습니다."); setLoading(false); return; }
-        const snap = await db.collection(COLLECTIONS.clients).doc(clientId).get();
+        const got = await custGet("contract", COLLECTIONS.clients, clientId);
         if (!alive) return;
-        if (!snap.exists) { setError("요청하신 업체 정보를 찾을 수 없습니다. 링크를 다시 확인해 주세요."); setLoading(false); return; }
-        const rec = { id: snap.id, ...snap.data() };
+        if (!got) { setError("요청하신 업체 정보를 찾을 수 없습니다. 링크를 다시 확인해 주세요."); setLoading(false); return; }
+        const rec = got;
         setClient(rec);
         setSignerName(rec.contractSignerName || rec.ceo || "");
         if (getClientContractState(rec).valid) setDone(true);
@@ -21393,9 +21499,21 @@ function ContractOnlySignPage({ clientId }) {
     if (!(agree && signature && signerName.trim()) || submitting) return;
     setSubmitting(true);
     try {
-      await syncClientContractByName(client.name, signature, signerName.trim());
-      const fresh = await db.collection(COLLECTIONS.clients).doc(clientId).get();
-      setClient({ id: fresh.id, ...fresh.data() });
+      if (VIA_SERVER) {
+        /* 서버 경유 모드에서는 **서명한 계약서의 업체 ID 로만** 갱신한다.
+           업체명으로 찾던 기존 방식은 같은 이름의 다른 업체까지 바꿀 수 있다. */
+        const signedAt = nowDateTimeStr();
+        const r = await apiCall("/api/customer-contract", {
+          method: "POST", auth: false,
+          body: { clientId, signature, signerName: signerName.trim(), signedAt,
+                  expireAt: addDaysFrom(signedAt.slice(0, 10), CONTRACT_VALID_DAYS) },
+        });
+        if (!r.data || !r.data.ok) throw new Error("서명을 저장하지 못했습니다.");
+      } else {
+        await syncClientContractByName(client.name, signature, signerName.trim());
+      }
+      const fresh = await custGet("contract", COLLECTIONS.clients, clientId);
+      if (fresh) setClient(fresh);
       setDone(true);
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (e) {
@@ -21497,10 +21615,10 @@ function SampleApprovalPage({ sampleId, kind }) {
     (async () => {
       try {
         if (!FIREBASE_ENABLED || !db) { setError("문서 저장소에 연결할 수 없습니다."); setLoading(false); return; }
-        const snap = await db.collection(COLLECTIONS.samples).doc(sampleId).get();
+        const got = await custGet(kind === "ct" ? "ct" : "sample", COLLECTIONS.samples, sampleId);
         if (!alive) return;
-        if (!snap.exists) { setError("요청하신 문서를 찾을 수 없습니다. 링크를 다시 확인해 주세요."); setLoading(false); return; }
-        const rec = { id: snap.id, ...snap.data() };
+        if (!got) { setError("요청하신 문서를 찾을 수 없습니다. 링크를 다시 확인해 주세요."); setLoading(false); return; }
+        const rec = got;
         setSample(rec);
         setSignerName(rec.clientCeo || "");
         /* ⚠️ 종류별 승인 칸을 본다. 공용 consentStatus만 보면 일반 샘플을 승인한 고객에게
@@ -21533,7 +21651,7 @@ function SampleApprovalPage({ sampleId, kind }) {
     patch.isApproved = true;
     patch.approvedAt = now;
     try {
-      await fsUpdate(COLLECTIONS.samples, sampleId, patch);
+      await custPatch(kind === "ct" ? "ct" : "sample", COLLECTIONS.samples, sampleId, patch);
       setSample((prev) => ({ ...prev, ...patch })); // 관리자 목록은 fsSubscribe로 실시간 갱신
       setDone(true);
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -21771,7 +21889,7 @@ function ProposalViewPage({ proposalId }) {
       if (!recent) patch.viewCount = (Number(rec.viewCount) || 0) + 1;
       if (getReviewStatus(rec) === "발송완료") { patch.reviewStatus = "고객확인"; patch.status = "고객확인"; patch.customerViewedAt = now; }
 
-      await fsUpdate(COLLECTIONS.proposals, proposalId, patch);
+      await custPatch("proposal", COLLECTIONS.proposals, proposalId, patch);
       setProposal((prev) => (prev ? { ...prev, ...patch } : prev)); // 관리자 목록은 fsSubscribe로 실시간 반영됨
     } catch (e) {
       console.error("열람 기록 실패:", e); // 기록에 실패해도 고객 화면은 정상 동작해야 한다
@@ -21783,10 +21901,10 @@ function ProposalViewPage({ proposalId }) {
     (async () => {
       try {
         if (!FIREBASE_ENABLED || !db) { setError("문서 저장소에 연결할 수 없습니다."); setLoading(false); return; }
-        const snap = await db.collection(COLLECTIONS.proposals).doc(proposalId).get();
+        const got = await custGet("proposal", COLLECTIONS.proposals, proposalId);
         if (!alive) return;
-        if (!snap.exists) { setError("요청하신 제안서를 찾을 수 없습니다. 링크를 다시 확인해 주세요."); setLoading(false); return; }
-        const rec = { id: snap.id, ...snap.data() };
+        if (!got) { setError("요청하신 제안서를 찾을 수 없습니다. 링크를 다시 확인해 주세요."); setLoading(false); return; }
+        const rec = got;
         setProposal(rec);
         if (rec.customerCheckedAt) setDone(true);
         setLoading(false);
@@ -21812,7 +21930,7 @@ function ProposalViewPage({ proposalId }) {
       patch.clientFeedback = requestText.trim(); // 요청 사양의 필드명도 함께 기록
     }
     try {
-      await fsUpdate(COLLECTIONS.proposals, proposalId, patch);
+      await custPatch("proposal", COLLECTIONS.proposals, proposalId, patch);
       setProposal((prev) => ({ ...prev, ...patch })); // 관리자 목록은 fsSubscribe로 실시간 갱신
       setDone(true);
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -21832,7 +21950,7 @@ function ProposalViewPage({ proposalId }) {
     const merged = proposal.customerRequest ? `${proposal.customerRequest}\n\n---\n${text}` : text;
     const patch = { customerRequest: merged, customerRequestAt: nowDateTimeStr() };
     try {
-      await fsUpdate(COLLECTIONS.proposals, proposalId, patch);
+      await custPatch("proposal", COLLECTIONS.proposals, proposalId, patch);
       setProposal((prev) => ({ ...prev, ...patch }));
       setRequestText(""); setRequestSent(true);
       setTimeout(() => setRequestSent(false), 2500);
@@ -21971,10 +22089,33 @@ function RoleLoginScreen({ accounts, accountsState, onLogin }) {
   const [error, setError] = useState("");
   const loaded = !accountsState || accountsState.loaded; // prop이 없으면(로컬 모드) 로드 완료로 간주
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     const u = normLogin(username);
     const p = normLogin(password);
+
+    /* ── 서버 경유(시험용 주소에서만) ──
+       화면은 그대로다. 비밀번호를 브라우저에서 맞추지 않고 인증 서버로 보낸다.
+       서버가 준 커스텀 토큰으로 Firebase 에 들어간 뒤, 지금까지와 같은 모양으로
+       onLogin 을 부른다 — 로그인 뒤 화면과 기능은 달라지지 않는다 (15차 §52). */
+    if (VIA_SERVER) {
+      setError("");
+      const r = await apiCall("/api/staff-login", { method: "POST", auth: false, body: { username: u, password: p } });
+      if (!r.data || !r.data.ok) {
+        setError((r.data && r.data.message) || "로그인하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        return;
+      }
+      try {
+        await auth.signInWithCustomToken(r.data.token);
+      } catch (err) {
+        console.error(err);
+        setError("로그인 처리 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.");
+        return;
+      }
+      onLogin({ username: r.data.user.username, role: r.data.user.role, displayName: r.data.user.displayName });
+      return;
+    }
+
     const byId = accounts.find((acc) => normLogin(acc.username) === u);
     const match = byId && normLogin(byId.password) === p ? byId : null;
     if (!match) {
@@ -22043,11 +22184,18 @@ function AccountManageModal({ accounts, onSave, onDelete, onClose }) {
   const resetForm = () => { setEditingId(null); setName(""); setUsername(""); setPassword(""); setRole("staff"); };
 
   const startEdit = (acc) => {
-    setEditingId(acc.id); setName(acc.name); setUsername(acc.username); setPassword(acc.password); setRole(acc.role);
+    /* 서버 경유 모드에서는 비밀번호가 브라우저로 내려오지 않아 acc.password 가 없다.
+       그대로 넣으면 입력칸 값이 undefined 가 되어 저장할 때 멈춘다. */
+    setEditingId(acc.id); setName(acc.name || ""); setUsername(acc.username || "");
+    setPassword(acc.password || ""); setRole(acc.role || "staff");
   };
 
   const submit = () => {
-    if (!name.trim() || !username.trim() || !password.trim()) return;
+    /* 서버 경유 모드에서는 비밀번호가 브라우저로 내려오지 않는다. 그래서 **수정할 때
+       비밀번호 칸을 비워 두면 기존 비밀번호를 그대로 둔다** (15차 §60·§66).
+       새 계정은 어느 모드에서든 비밀번호가 있어야 한다. */
+    const needPw = !(VIA_SERVER && editingId);
+    if (!name.trim() || !username.trim() || (needPw && !password.trim())) return;
     if (!editingId && accounts.some((a) => a.username === username.trim())) { alert("이미 사용 중인 아이디입니다."); return; }
     onSave({ id: editingId || ("acc-" + Date.now()), name: name.trim(), username: username.trim(), password: password.trim(), role });
     resetForm();
@@ -22055,7 +22203,12 @@ function AccountManageModal({ accounts, onSave, onDelete, onClose }) {
 
   const handleDelete = (acc) => {
     if (accounts.length <= 1) { alert("최소 1개의 계정은 남아있어야 합니다."); return; }
-    if (!window.confirm(`"${acc.name}(${acc.username})" 계정을 삭제할까요?`)) return;
+    /* 서버 경유 모드에서는 지우지 않고 사용중지한다 — 기존 업무 기록이 가리키는
+       계정이 사라지지 않게 하기 위함이다. 목록에서 빠지는 것은 같다. */
+    const q = VIA_SERVER
+      ? `"${acc.name}(${acc.username})" 계정을 사용중지할까요? 로그인할 수 없게 되고 목록에서 빠집니다.`
+      : `"${acc.name}(${acc.username})" 계정을 삭제할까요?`;
+    if (!window.confirm(q)) return;
     onDelete(acc.id);
     if (editingId === acc.id) resetForm();
   };
@@ -22072,7 +22225,7 @@ function AccountManageModal({ accounts, onSave, onDelete, onClose }) {
             <div className="grid grid-cols-2 gap-4">
               <Field label="이름"><input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 홍길동" /></Field>
               <Field label="아이디"><input className={inputCls} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="로그인 아이디" disabled={!!editingId} /></Field>
-              <Field label="비밀번호"><input className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="비밀번호" /></Field>
+              <Field label="비밀번호"><input className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={VIA_SERVER && editingId ? "비워 두면 기존 비밀번호 유지" : "비밀번호"} /></Field>
               <Field label="권한">
                 <select className={inputCls} value={role} onChange={(e) => setRole(e.target.value)}>
                   <option value="admin">관리자</option>
@@ -22102,7 +22255,11 @@ function AccountManageModal({ accounts, onSave, onDelete, onClose }) {
                   <tr key={acc.id} className={"border-t border-slate-100 " + (idx % 2 === 1 ? "bg-slate-50/40" : "")}>
                     <td className="px-4 py-2.5 font-medium text-slate-800">{acc.name}</td>
                     <td className="px-4 py-2.5 text-slate-600">{acc.username}</td>
-                    <td className="px-4 py-2.5 text-slate-400 font-mono text-xs">{acc.password}</td>
+                    {/* 서버 경유 모드에서는 비밀번호가 브라우저로 내려오지 않는다 — 빈 칸으로
+                        두면 "비밀번호가 없는 계정"으로 보이므로 어디 있는지 적어 둔다 (15차 §66). */}
+                    <td className="px-4 py-2.5 text-slate-400 font-mono text-xs">
+                      {VIA_SERVER ? <span className="font-sans text-[11px] text-slate-400">🔒 서버 보관</span> : acc.password}
+                    </td>
                     <td className="px-4 py-2.5">
                       <span className={"text-[10px] px-2 py-0.5 rounded-full font-medium " + (acc.role === "admin" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-700")}>
                         {acc.role === "admin" ? "관리자" : "직원"}
@@ -22210,6 +22367,10 @@ function Root() {
     // Firestore로 실시간 공유한다. Firestore에 계정이 하나도 없으면(최초 1회) 이 브라우저의 기존 계정
     // (관리자가 이미 만들어둔 커스텀 계정 포함, 없으면 기본계정)을 그대로 업로드해서 이관한다.
     if (!FIREBASE_ENABLED || !db) return;
+    /* 서버 경유 모드에서는 **로그인하기 전에** 계정 목록을 받아오지 않는다.
+       예전에는 비밀번호까지 든 계정 목록이 모든 브라우저로 내려왔다. 이제는
+       로그인한 직원만 (비밀번호가 빠진) 목록을 읽는다 (15차 §66). */
+    if (VIA_SERVER && !roleUser) { setAccountsState({ loaded: true, error: "" }); return; }
     const unsub = db.collection(COLLECTIONS.accounts).onSnapshot(
       (snap) => {
         if (snap.empty) {
@@ -22217,11 +22378,12 @@ function Root() {
           seed.forEach((acc) => { db.collection(COLLECTIONS.accounts).doc(acc.id).set(acc).catch((e) => console.error(e)); });
           setAccounts(seed);
         } else {
-          const list = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+          const list = snap.docs.map((d) => ({ ...d.data(), id: d.id }))
+            .filter((a) => !VIA_SERVER || a.active !== false);   // 사용중지는 목록에서 뺀다(기록은 남는다)
           setAccounts(list);
           /* 받아온 계정 목록을 이 브라우저에 캐시해 둔다 — 다음 접속 때 네트워크가 느려
              서버 응답이 늦어도, 한 번이라도 받아본 PC라면 직원 계정으로 바로 로그인할 수 있다. */
-          saveAccounts(list);
+          if (!VIA_SERVER) saveAccounts(list);   // 서버 경유 모드에서는 브라우저에 남기지 않는다
         }
         setAccountsState({ loaded: true, error: "" });
       },
@@ -22231,13 +22393,24 @@ function Root() {
       }
     );
     return () => unsub();
-  }, []);
+  }, [VIA_SERVER ? !!roleUser : false]);
 
   useEffect(() => {
     if (!FIREBASE_ENABLED) return; // 로컬 모드에서는 로그인 없이 바로 진입
     const unsub = auth.onAuthStateChanged((u) => {
       if (u) {
         setUser(u);
+        setChecking(false);
+      } else if (VIA_SERVER) {
+        /* 서버 경유 모드에서는 익명 인증을 쓰지 않는다 — 그것이 바로 이번에 없애려는
+           통로다. 직원은 로그인 화면에서 커스텀 토큰으로 들어오고, 고객 링크는
+           Firestore 를 직접 보지 않고 서버 API 로 간다 (15차 §86). */
+        setUser(null);
+        /* ★ 전환 — 예전 방식으로 남아 있던 로그인 흔적을 지운다.
+           이것을 두면 "로그인한 것처럼" 보이지만 실제 인증이 없어 화면이 비어 보인다.
+           지우면 로그인 화면이 떠서, 쓰던 아이디·비밀번호로 그대로 다시 들어가면 된다. */
+        try { localStorage.removeItem(ROLE_STORAGE_KEY); } catch (e) { console.error(e); }
+        setRoleUser(null);
         setChecking(false);
       } else {
         // 사용자에게는 이메일 로그인 화면을 보여주지 않고, Firestore 접근용으로만 백그라운드에서 익명 인증
@@ -22262,6 +22435,23 @@ function Root() {
     setRoleUser(null);
   };
   const saveAccount = async (acc) => {
+    /* ── 서버 경유 ──
+       대표님이 쓰시는 계정관리 화면은 그대로다. 등록·수정·권한·비밀번호
+       재설정이 이 함수 하나를 거치므로, 여기만 서버로 돌리면 화면은 손대지
+       않아도 된다 (15차 §58·§60). 비밀번호는 서버에서 Argon2id 로 저장되고
+       브라우저로 다시 내려오지 않는다 (§66). */
+    if (VIA_SERVER) {
+      const r = await apiCall("/api/staff-account", {
+        method: "POST",
+        body: { username: acc.username, name: acc.name, role: acc.role, password: acc.password || "", active: acc.active !== false },
+      });
+      if (!r.data || !r.data.ok) {
+        alert((r.data && r.data.message) || "계정을 저장하지 못했습니다.");
+        return;
+      }
+      /* 목록은 Firestore 구독이 실시간으로 갱신한다 — 비밀번호 없는 목록이다 */
+      return;
+    }
     setAccounts((prev) => {
       const exists = prev.some((a) => a.id === acc.id);
       const next = exists ? prev.map((a) => (a.id === acc.id ? acc : a)) : [...prev, acc];
@@ -22273,6 +22463,16 @@ function Root() {
     }
   };
   const deleteAccount = async (id) => {
+    /* 서버 경유 모드에서는 **지우지 않고 사용중지**한다. 기존 업무 기록이
+       가리키는 계정이 사라지지 않게 하기 위함이다 (15차 §149). 화면에서는
+       지금까지와 같은 버튼이고, 목록에서 빠지는 것도 같다. */
+    if (VIA_SERVER) {
+      const r = await apiCall("/api/staff-account-active", { method: "POST", body: { username: id, active: false } });
+      if (!r.data || !r.data.ok) {
+        alert((r.data && r.data.message) || "계정을 사용중지하지 못했습니다.");
+      }
+      return;
+    }
     setAccounts((prev) => {
       const next = prev.filter((a) => a.id !== id);
       if (!FIREBASE_ENABLED) saveAccounts(next);

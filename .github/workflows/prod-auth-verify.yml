@@ -23,6 +23,7 @@ on:
       - firestore-rest
       - rules-transition
       - staff-transition
+      - staff-login-switch
   pull_request:
     branches:
       - main
@@ -109,6 +110,9 @@ jobs:
 
       - name: 훅 순서 검사 (흰 화면 예방)
         run: node tests/test-hook-order.js
+
+      - name: 로그인 모드 판별 시험 (운영=서버 / 에뮬레이터 안 봄)
+        run: node tests/test-login-mode.js
 
       - name: 발송 확정본 구조 시험 (기존)
         run: node tests/test-snapshot.js
