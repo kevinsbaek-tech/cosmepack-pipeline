@@ -4,7 +4,7 @@
 
 const path = require("path");
 const api = require(path.join(__dirname, "..", "..", "api", "_lib", "customer-api.js"));
-const { getCustomerDoc, patchCustomerDoc, signContract, scrub, NEVER_SEND, COLLECTION_OF } = api;
+const { getCustomerDoc, patchCustomerDoc, signContract, scrub, NEVER_SEND, COLLECTION_OF, CUSTOMER_CHARGES } = api;
 
 let pass = 0; const fails = [];
 function ok(name, cond) { if (cond) pass += 1; else fails.push(name); }
@@ -228,6 +228,56 @@ const SENT = {
     const again = await signContract({ clientId: "C1", signature: SIGN, signerName: "다른사람" }, w.deps);
     eq("★이미 서명된 계약은 덮어쓰지 않는다", again.already, true);
     eq("기존 서명자가 그대로다", w.docs.get("clients/C1").contractSignerName, "백상선");
+  }
+
+  /* ═══════ 7-2. 내부 원가·이익이 고객에게 나가지 않는다 (2026-12-18 운영에서 발견) ═══════ */
+  {
+    /* 운영에서 실제로 새어 나가던 모양 그대로 */
+    const 실제모양 = {
+      id: "INV1",
+      clientName: "가나다화장품",
+      grandTotal: 5000000,
+      totalAmount: 5000000,
+      items: [{
+        name: "핸드크림 50ml",
+        quantity: 5000,
+        unitPrice: 964,
+        ctProductionCost: 120000,      // 고객에게 청구하는 금액 — 보내야 한다
+        ctExpressCost: 35000,          // 고객에게 청구하는 금액 — 보내야 한다
+        calcSnapshot: {
+          unitCostKrw: 656.42, totalCostPerUnit: 712.93, profitPerUnit: 307.06,
+          profitRate: 30.1, totalProfit: 1535313, autoMarginRate: 0.3, marginOverride: null,
+          rmbBase: 3.2, rmbShip: 120,
+        },
+        historyList: [{ previousMarginRate: 0.3, changedAt: "2026-10-01" }],
+      }],
+    };
+    const 보낸것 = scrub(실제모양);
+    const 글 = JSON.stringify(보낸것);
+
+    ok("★품목 안 calcSnapshot 이 통째로 빠진다", 보낸것.items[0].calcSnapshot === undefined);
+    ok("★품목 수정 이력(historyList)이 빠진다", 보낸것.items[0].historyList === undefined);
+    for (const 샌것 of ["unitCostKrw", "totalCostPerUnit", "profitPerUnit", "profitRate",
+                        "totalProfit", "autoMarginRate", "marginOverride", "previousMarginRate"]) {
+      ok(`★${샌것} 가 고객 응답에 없다`, 글.indexOf(샌것) < 0);
+    }
+    ok("★원가 금액(656.42)이 글자로도 남지 않는다", 글.indexOf("656.42") < 0);
+    ok("★이익 금액(1535313)이 글자로도 남지 않는다", 글.indexOf("1535313") < 0);
+
+    /* 반대로, 고객에게 보여야 하는 것은 그대로 남아야 한다 */
+    eq("고객 청구금액(CT 제작 실비)은 그대로 간다", 보낸것.items[0].ctProductionCost, 120000);
+    eq("고객 청구금액(특송비)은 그대로 간다", 보낸것.items[0].ctExpressCost, 35000);
+    eq("품목명은 그대로 간다", 보낸것.items[0].name, "핸드크림 50ml");
+    eq("단가는 그대로 간다", 보낸것.items[0].unitPrice, 964);
+    eq("합계금액은 그대로 간다", 보낸것.grandTotal, 5000000);
+    eq("업체명은 그대로 간다", 보낸것.clientName, "가나다화장품");
+    for (const c of CUSTOMER_CHARGES) ok(`청구금액 ${c} 는 막지 않는다`, api.hiddenFromCustomer(c) === false);
+
+    /* 새로 생기는 칸도 이름만으로 막힌다 */
+    ok("★새 원가 칸이 생겨도 자동으로 막힌다", scrub({ 새원가칸costKrw2: 1 }).새원가칸costKrw2 === undefined);
+    ok("★새 이익 칸이 생겨도 자동으로 막힌다", scrub({ someProfitThing: 1 }).someProfitThing === undefined);
+    ok("★한글 '원가' 칸도 막힌다", scrub({ 원가합계: 1 }).원가합계 === undefined);
+    ok("★깊이 들어 있어도 막힌다", JSON.stringify(scrub({ a: { b: { c: [{ unitCost: 9 }] } } })).indexOf("unitCost") < 0);
   }
 
   /* ═══════ 8. 없는 문서에는 쓰지 않는다 ═══════ */

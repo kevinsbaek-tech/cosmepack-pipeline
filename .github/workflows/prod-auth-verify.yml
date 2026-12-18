@@ -28,6 +28,7 @@ on:
       - final-rules
       - rest-recovery
       - load-queue
+      - customer-cost-leak
   pull_request:
     branches:
       - main

@@ -127,6 +127,38 @@ const WRITE_ONCE = Object.freeze([
   "depositApprovedAt", "interimApprovedAt", "balanceApprovedAt",
 ]);
 
+/* ───────── 내부 원가·이익을 고객에게 내보내지 않는다 ─────────
+   ⚠️ 2026-12-18 운영에서 발견
+      /api/customer-doc?kind=invoice 가 품목마다 calcSnapshot 을 그대로 내보내고 있었다.
+      그 안에는 unitCostKrw(원가) · totalCostPerUnit · profitPerUnit · profitRate ·
+      totalProfit · autoMarginRate 가 들어 있다. 고객 링크는 로그인이 없으므로
+      링크를 받은 고객이 우리 원가와 이익을 볼 수 있었다.
+
+      위 NEVER_SEND 는 **칸 이름을 하나하나 적어 둔 목록**이라, 새로 생긴 칸이나
+      중첩된 덩어리는 걸러지지 않았다. 그래서 두 가지를 더한다.
+        ① 내부 계산·이력 덩어리는 통째로 뺀다
+        ② 이름에 원가·이익·마진이 들어가면 뺀다 (새 칸이 생겨도 자동으로 막힌다)
+      단, 이름에 cost 가 들어가도 **고객에게 청구하는 금액**은 보내야 한다. */
+
+const INTERNAL_BLOCKS = Object.freeze([
+  "calcSnapshot",      // 2단계 제안가 계산값 — 원가·이익·마진이 전부 들어 있다
+  "historyList",       // 품목 수정 이력 — previousMarginRate 가 들어 있다
+  "priceHistory", "priceTiers", "marginTable", "difficultyMargins",
+]);
+
+/* 이름에 cost 가 들어가지만 고객 인보이스에 **표시되는 청구 금액** */
+const CUSTOMER_CHARGES = Object.freeze(["ctProductionCost", "ctExpressCost"]);
+
+const INTERNAL_NAME = /cost|profit|margin|원가|이익|마진/i;
+
+/** 이 칸을 고객에게 보내도 되는가 */
+function hiddenFromCustomer(key) {
+  if (NEVER_SEND.indexOf(key) >= 0) return true;
+  if (INTERNAL_BLOCKS.indexOf(key) >= 0) return true;
+  if (CUSTOMER_CHARGES.indexOf(key) >= 0) return false;
+  return INTERNAL_NAME.test(key);
+}
+
 const MAX_TEXT = 4000;
 const MAX_SIGN = 400000;   // 서명 이미지(data URL) — 넉넉하되 무한정은 아니다
 
@@ -138,7 +170,7 @@ function scrub(value, depth) {
   if (typeof value !== "object") return value;
   const out = {};
   for (const k of Object.keys(value)) {
-    if (NEVER_SEND.indexOf(k) >= 0) continue;
+    if (hiddenFromCustomer(k)) continue;
     out[k] = scrub(value[k], d + 1);
   }
   return out;
@@ -277,6 +309,7 @@ async function signContract(input, deps) {
 }
 
 module.exports = {
-  KINDS, NEVER_SEND, WRITABLE, WRITE_ONCE, COLLECTION_OF, INVOICE_TIERS,
+  KINDS, NEVER_SEND, INTERNAL_BLOCKS, CUSTOMER_CHARGES, hiddenFromCustomer,
+  WRITABLE, WRITE_ONCE, COLLECTION_OF, INVOICE_TIERS,
   scrub, cleanValue, getCustomerDoc, patchCustomerDoc, signContract,
 };
