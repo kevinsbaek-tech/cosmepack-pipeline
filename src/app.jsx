@@ -876,13 +876,16 @@ async function fsRestChangedSince(collectionName, sinceIso) {
   if (!res.ok) throw new Error("변경분 조회 실패 HTTP " + res.status);
   const rows = await res.json();
   const out = [];
+  let readTime = "";
   (Array.isArray(rows) ? rows : []).forEach((r) => {
-    if (!r || !r.document || !r.document.name) return;
+    if (!r) return;
+    if (r.readTime && r.readTime > readTime) readTime = r.readTime;   // 서버가 읽은 시각
+    if (!r.document || !r.document.name) return;
     const id = String(r.document.name).split("/").pop();
     if (r.document.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), r.document.updateTime);
     out.push(Object.assign({ id: id }, fsDecFields(r.document.fields || {})));
   });
-  return { rows: out, 너무많음: out.length >= FS_DELTA_LIMIT };
+  return { rows: out, readTime: readTime, 너무많음: out.length >= FS_DELTA_LIMIT };
 }
 
 /* ── 문서 하나 받아오기 ── */
@@ -1079,10 +1082,16 @@ function fsSubscribe(collectionName, onData, onError) {
     return 늦은것;
   };
 
+  /* 아직 아무 자료에도 서버 표시가 없을 수 있다(저장이 한 번도 일어나지 않은 자료).
+     그럴 때도 변경분 조회는 할 수 있다 — 아주 옛날을 기준으로 물으면 되고,
+     그 응답이 알려 주는 **서버가 읽은 시각**을 다음 기준으로 삼는다.
+     이러면 직원 컴퓨터 시계를 쓰지 않으면서도 빈틈이 생기지 않는다. */
+  const FS_MARK_BEGIN = "1970-01-01T00:00:00.000000Z";
+
   const 전체받기 = async () => {
     const list = await fsRestList(collectionName);
     current = 정렬(list);
-    mark = 가장늦은표시(list);            // 아직 아무 자료에도 표시가 없으면 빈 값 — 다음 저장부터 잡힌다
+    mark = 가장늦은표시(list) || FS_MARK_BEGIN;
     lastFullAt = Date.now();
     deltaFails = 0;
     FS_LOADED_OK.set(collectionName, true);
@@ -1090,17 +1099,13 @@ function fsSubscribe(collectionName, onData, onError) {
   };
 
   const 변경분받기 = async () => {
-    if (!mark) {
-      /* 아직 서버 표시가 하나도 없다 — 비교 기준이 없으므로 전체를 다시 맞춘다 */
-      await 전체받기();
-      return;
-    }
-    const { rows, 너무많음 } = await fsRestChangedSince(collectionName, mark);
+    const { rows, readTime, 너무많음 } = await fsRestChangedSince(collectionName, mark || FS_MARK_BEGIN);
     if (너무많음) { await 전체받기(); return; }      // 따라잡기를 포기하고 전체를 다시 맞춘다
     deltaFails = 0;
+    /* 서버가 읽은 시각까지는 확실히 다 받았다 — 다음에는 그 뒤로만 물으면 된다 */
+    const 새기준 = readTime || 가장늦은표시(rows);
+    if (새기준 && 새기준 > mark) mark = 새기준;
     if (!rows.length) return;                        // 바뀐 게 없으면 화면을 건드리지 않는다
-    const 새표시 = 가장늦은표시(rows);
-    if (새표시 && 새표시 > mark) mark = 새표시;
     const 묶음 = new Map(current.map((x) => [x.id, x]));
     rows.forEach((r) => 묶음.set(r.id, r));          // 새로 생긴 것·바뀐 것 모두 반영된다
     current = 정렬([...묶음.values()]);

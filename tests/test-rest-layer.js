@@ -627,10 +627,14 @@ async function ok(name, fn) {
     assert.equal(조건.op, "GREATER_THAN_OR_EQUAL", "경계에 걸친 자료를 빠뜨릴 수 있다");
   });
 
-  await ok("38 ★아직 서버 표시가 없으면 변경분 대신 전체를 받는다", async () => {
-    let 전체횟수 = 0, 변경분횟수 = 0;
-    const f = fakeFetch((url) => {
-      if (url.indexOf(":runQuery") >= 0) { 변경분횟수 += 1; return { status: 200, body: [] }; }
+  await ok("38 ★서버 표시가 하나도 없어도 변경분으로 따라간다 (전체를 또 받지 않는다)", async () => {
+    let 전체횟수 = 0, 물어본기준 = [];
+    const f = fakeFetch((url, o) => {
+      if (url.indexOf(":runQuery") >= 0) {
+        물어본기준.push(JSON.parse(o.body).structuredQuery.where.fieldFilter.value.timestampValue);
+        /* 바뀐 자료가 없을 때 Firestore 는 "읽은 시각"만 돌려준다 */
+        return { status: 200, body: [{ readTime: "2026-12-19T09:00:00.000000Z" }] };
+      }
       전체횟수 += 1;
       return { status: 200, body: { documents: [{ name: "x/y/c/a", updateTime: "T1", fields: {} }] } };   // 표시 없음
     });
@@ -639,9 +643,13 @@ async function ok(name, fn) {
     await new Promise((r) => setTimeout(r, 40));
     env.fsRefreshCollection("clients");
     await new Promise((r) => setTimeout(r, 40));
+    env.fsRefreshCollection("clients");
+    await new Promise((r) => setTimeout(r, 40));
     stop();
-    assert.equal(변경분횟수, 0, "기준도 없는데 변경분을 물었다");
-    assert.equal(전체횟수, 2, "전체를 다시 받지 않았다");
+    assert.equal(전체횟수, 1, "전체를 또 받았다 (" + 전체횟수 + "번)");
+    assert.equal(물어본기준.length, 2, "변경분을 묻지 않았다");
+    assert.equal(물어본기준[0], "1970-01-01T00:00:00.000000Z", "처음 기준이 잘못됐다");
+    assert.equal(물어본기준[1], "2026-12-19T09:00:00.000000Z", "서버가 읽은 시각을 다음 기준으로 삼지 않았다");
   });
 
   await ok("39 ★한 칸만 고쳐 저장해도 목록에서 생략한 큰 칸이 지워지지 않는다", async () => {

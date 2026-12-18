@@ -37,6 +37,7 @@ on:
       - delta-sync
       - list-detail
       - sync-servertime
+      - sent-pdf-store
   pull_request:
     branches:
       - main
