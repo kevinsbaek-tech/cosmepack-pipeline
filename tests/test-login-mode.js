@@ -94,6 +94,13 @@ eq("★브라우저에 캐시된 계정 목록도 지운다",
 eq("★익명 세션을 끊은 뒤에는 로그인한 것으로 두지 않는다",
   /setRoleUser\(null\)[\s\S]{0,200}auth\.signOut/.test(authBlock), true);
 
+/* ── 로그아웃이 실제 인증까지 끊는지 ── */
+const logoutStart = html.indexOf("const handleFullLogout");
+eq("로그아웃 처리 부분이 있다", logoutStart >= 0, true);
+const logoutBlock = html.slice(logoutStart, logoutStart + 700);
+eq("★로그아웃이 실제 인증을 끊는다", /VIA_SERVER && auth\) auth\.signOut/.test(logoutBlock), true);
+eq("★로그아웃이 흔적도 지운다", logoutBlock.indexOf("removeItem(ROLE_STORAGE_KEY)") >= 0, true);
+
 console.log("");
 console.log("로그인 모드 판별 — 통과 " + pass + "건 / 실패 " + fails.length + "건");
 if (fails.length) {

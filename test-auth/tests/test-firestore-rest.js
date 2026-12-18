@@ -9,7 +9,7 @@
 
 const assert = require("assert");
 const path = require("path");
-const { makeFirestoreRest, encode, decode, encodeFields, decodeFields } =
+const { makeFirestoreRest, encode, decode, encodeFields, decodeFields, DELETE_FIELD } =
   require(path.join(__dirname, "..", "..", "api", "_lib", "firestore-rest.js"));
 
 let pass = 0;
@@ -179,6 +179,24 @@ const token = async () => "ZZ-가짜토큰";
       assert.equal(f.calls[0].opts.headers.authorization, "Bearer ZZ-가짜토큰");
     });
   }
+
+  /* ── 칸 지우기 — 평문 비밀번호를 없앨 때 쓴다 ── */
+  await ok("16 지울 칸은 mask 에만 넣고 값에서는 뺀다", async () => {
+    const f = fakeFetch({ status: 200, body: {} });
+    await makeFirestoreRest("p", token, f).patch("accounts", "acc-1", { password: DELETE_FIELD });
+    assert.ok(f.calls[0].url.indexOf("updateMask.fieldPaths=password") >= 0, "mask 에 password 가 없다");
+    const body = JSON.parse(f.calls[0].opts.body);
+    assert.deepEqual(body.fields, {}, "값에 password 가 남아 있다");
+  });
+
+  await ok("17 지우기와 바꾸기를 한 번에 보낼 수 있다", async () => {
+    const f = fakeFetch({ status: 200, body: {} });
+    await makeFirestoreRest("p", token, f).patch("accounts", "acc-1", { password: DELETE_FIELD, name: "홍길동" });
+    const body = JSON.parse(f.calls[0].opts.body);
+    assert.deepEqual(body.fields, { name: { stringValue: "홍길동" } });
+    assert.ok(f.calls[0].url.indexOf("updateMask.fieldPaths=password") >= 0);
+    assert.ok(f.calls[0].url.indexOf("updateMask.fieldPaths=name") >= 0);
+  });
 
   console.log("");
   console.log("Firestore REST 층 — 통과 " + pass + "건 / 실패 " + fails.length + "건");

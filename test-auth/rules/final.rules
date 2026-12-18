@@ -1,0 +1,57 @@
+/* 코스메팩 영업운영관리 — **최종** Firestore 보안 규칙 ((default) 데이터베이스)
+ *
+ *  무엇이 달라지는가 (전환 기간 규칙 → 이 규칙)
+ *    · 익명 접근을 더 이상 받지 않습니다. 서버가 발급한 **직원 토큰**만 받습니다.
+ *    · 그래서 accounts 의 권한을 바깥에서 고칠 수 있던 구멍이 닫힙니다.
+ *    · accounts 는 직원이 **읽기만** 할 수 있고, 쓰기는 서버만 합니다.
+ *      (서버는 관리자 권한으로 접속하므로 이 규칙을 거치지 않습니다)
+ *    · staff_secrets 와 audit_log 는 전과 같이 아무도 읽고 쓸 수 없습니다.
+ *
+ *  고객용 링크는 어떻게 되는가
+ *    고객 화면은 Firestore 를 직접 보지 않고 서버 API(/api/customer-doc,
+ *    /api/customer-contract)로 갑니다. 그래서 익명 접근을 닫아도 고객 링크는
+ *    그대로 열립니다. (운영에서 발송본·인보이스·샘플·CT샘플 모두 확인함)
+ *
+ *  되돌리기
+ *    문제가 생기더라도 **익명에게 전부 열어 주던 예전 규칙으로 돌아가지 않습니다.**
+ *    그 규칙은 새로 저장한 인증정보까지 드러냅니다. 문제는 서버 쪽에서 고칩니다.
+ */
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /* 서버가 발급한 직원 토큰인가 — 익명 사용자는 여기서 걸러진다 */
+    function isStaff() {
+      return request.auth != null
+        && request.auth.token.staff == true
+        && request.auth.token.provider == 'cosmepack-staff';
+    }
+
+    /* 직원 명단 — 직원은 읽기만. 등록·수정·사용중지는 모두 서버를 거친다.
+       (예전에는 누구나 여기 role 을 admin 으로 고칠 수 있었다) */
+    match /accounts/{doc=**} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
+    /* 비밀번호 보관소 — 아무도 읽지도 쓰지도 못한다. 서버만 쓴다. */
+    match /staff_secrets/{doc=**} {
+      allow read, write: if false;
+    }
+
+    /* 기록 — 아무도 읽지도, 남기지도, 지우지도 못한다. 서버만 남긴다. */
+    match /audit_log/{doc=**} {
+      allow read, write: if false;
+    }
+
+    /* 그 밖의 업무 자료 — 로그인한 직원만.
+       ⚠️ 규칙은 하나라도 허용하면 허용된다. 그래서 위에서 막은 셋을
+          **이 조건 안에서** 다시 빼야 한다. 아래 예외를 지우면 안 된다. */
+    match /{col}/{doc=**} {
+      allow read, write: if isStaff()
+        && col != 'accounts'
+        && col != 'staff_secrets'
+        && col != 'audit_log';
+    }
+  }
+}

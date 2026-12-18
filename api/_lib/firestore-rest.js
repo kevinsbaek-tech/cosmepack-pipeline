@@ -33,9 +33,13 @@ function encode(v) {
   }
 }
 
+/** 이 값을 주면 그 칸을 **지운다** (Firestore 는 mask 에만 넣고 값에서 빼면 지워진다) */
+const DELETE_FIELD = Object.freeze({ __deleteField: true });
+function isDelete(v) { return v === DELETE_FIELD || (v && v.__deleteField === true); }
+
 function encodeFields(obj) {
   const out = {};
-  for (const k of Object.keys(obj || {})) out[k] = encode(obj[k]);
+  for (const k of Object.keys(obj || {})) { if (!isDelete(obj[k])) out[k] = encode(obj[k]); }
   return out;
 }
 
@@ -112,6 +116,7 @@ function makeFirestoreRest(projectId, getToken, fetchImpl) {
       const res = await doFetch(docUrl(collection, id) + "?" + mask, {
         method: "PATCH",
         headers: await headers(),
+        /* 지울 칸은 mask 에만 들어가고 fields 에서는 빠진다 → Firestore 가 그 칸을 지운다 */
         body: JSON.stringify({ fields: encodeFields(patch) }),
       });
       if (!res.ok) throw new FirestoreRestError(res.status, await res.text(), "저장");
@@ -159,4 +164,4 @@ function makeFirestoreRest(projectId, getToken, fetchImpl) {
   };
 }
 
-module.exports = { makeFirestoreRest, encode, encodeFields, decode, decodeFields, FirestoreRestError };
+module.exports = { makeFirestoreRest, encode, encodeFields, decode, decodeFields, FirestoreRestError, DELETE_FIELD};
