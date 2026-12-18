@@ -238,12 +238,12 @@ const SENT = {
       clientName: "가나다화장품",
       grandTotal: 5000000,
       totalAmount: 5000000,
+      ctProductionCost: 120000,        // 고객에게 청구하는 금액 — 보내야 한다 (문서 윗단에 저장된다)
+      ctExpressCost: 35000,            // 고객에게 청구하는 금액 — 보내야 한다
       items: [{
         name: "핸드크림 50ml",
         quantity: 5000,
         unitPrice: 964,
-        ctProductionCost: 120000,      // 고객에게 청구하는 금액 — 보내야 한다
-        ctExpressCost: 35000,          // 고객에게 청구하는 금액 — 보내야 한다
         calcSnapshot: {
           unitCostKrw: 656.42, totalCostPerUnit: 712.93, profitPerUnit: 307.06,
           profitRate: 30.1, totalProfit: 1535313, autoMarginRate: 0.3, marginOverride: null,
@@ -265,8 +265,8 @@ const SENT = {
     ok("★이익 금액(1535313)이 글자로도 남지 않는다", 글.indexOf("1535313") < 0);
 
     /* 반대로, 고객에게 보여야 하는 것은 그대로 남아야 한다 */
-    eq("고객 청구금액(CT 제작 실비)은 그대로 간다", 보낸것.items[0].ctProductionCost, 120000);
-    eq("고객 청구금액(특송비)은 그대로 간다", 보낸것.items[0].ctExpressCost, 35000);
+    eq("고객 청구금액(CT 제작 실비)은 그대로 간다", 보낸것.ctProductionCost, 120000);
+    eq("고객 청구금액(특송비)은 그대로 간다", 보낸것.ctExpressCost, 35000);
     eq("품목명은 그대로 간다", 보낸것.items[0].name, "핸드크림 50ml");
     eq("단가는 그대로 간다", 보낸것.items[0].unitPrice, 964);
     eq("합계금액은 그대로 간다", 보낸것.grandTotal, 5000000);
@@ -278,6 +278,69 @@ const SENT = {
     ok("★새 이익 칸이 생겨도 자동으로 막힌다", scrub({ someProfitThing: 1 }).someProfitThing === undefined);
     ok("★한글 '원가' 칸도 막힌다", scrub({ 원가합계: 1 }).원가합계 === undefined);
     ok("★깊이 들어 있어도 막힌다", JSON.stringify(scrub({ a: { b: { c: [{ unitCost: 9 }] } } })).indexOf("unitCost") < 0);
+  }
+
+  /* ═══════ 7-3. 품목은 **보낼 칸만** 나간다 (허용 목록) ═══════ */
+  {
+    /* 운영 응답에 실제로 들어 있던 칸들을 그대로 넣는다 */
+    const 품목 = {
+      id: "i1", productName: "핸드크림 50ml", name: "핸드크림",
+      image: "data:image/png;base64,AAA", specSize: "50ml", spec: "사이즈: 50ml",
+      material: "PE", category: "튜브용기", quantity: 5000, moqQuantity: 3000,
+      unitPrice: 964, totalPrice: 4820000, amount: 4820000, leadTime: "45일",
+      notes: "고객 요청 사항", label: "A안", labelEdited: true,
+      altGroupId: "g1", altSelected: true, originProductId: "p9",
+      /* ↓ 여기부터는 내부 정보 — 고객에게 나가면 안 된다 */
+      factory: "万美包装", factoryContact: "13800000000", wechatGroup: "万美-BKBRO",
+      link: "https://detail.1688.com/offer/123.html", factoryLink: "https://1688.com/shop",
+      rmbCost: 3.2, totalShippingRmb: 120, unitShippingRmb: 0.024,
+      cbm: 1.8, isCustomPrice: true, specRaw: "원본 재원 전체",
+      calcSnapshot: { unitCostKrw: 656.42, totalProfit: 1535313 },
+      historyList: [{ previousMarginRate: 0.3 }],
+      새로생긴칸: "앞으로 누가 칸을 하나 더 넣어도",
+      someNewInternalField: "자동으로 막혀야 한다",
+    };
+    const 보낸것 = scrub({ id: "INV1", items: [품목] });
+    const 간품목 = 보낸것.items[0];
+    const 글 = JSON.stringify(보낸것);
+
+    /* 고객에게 보여야 하는 것 — 하나도 빠지면 안 된다 */
+    for (const [k, v] of [["productName","핸드크림 50ml"],["name","핸드크림"],["specSize","50ml"],
+                          ["spec","사이즈: 50ml"],["material","PE"],["category","튜브용기"],
+                          ["quantity",5000],["moqQuantity",3000],["unitPrice",964],
+                          ["totalPrice",4820000],["amount",4820000],["leadTime","45일"],
+                          ["notes","고객 요청 사항"],["label","A안"],["labelEdited",true],
+                          ["altGroupId","g1"],["altSelected",true],["originProductId","p9"],["id","i1"]]) {
+      eq(`품목의 ${k} 는 그대로 간다`, 간품목[k], v);
+    }
+    ok("발송 당시 사진은 그대로 간다", 간품목.image === "data:image/png;base64,AAA");
+
+    /* 내부 정보 — 하나도 나가면 안 된다 */
+    for (const 샐뻔한것 of ["factory", "factoryContact", "wechatGroup", "link", "factoryLink",
+                            "rmbCost", "totalShippingRmb", "unitShippingRmb", "cbm",
+                            "isCustomPrice", "specRaw", "calcSnapshot", "historyList"]) {
+      ok(`★품목의 ${샐뻔한것} 가 고객 응답에 없다`, 간품목[샐뻔한것] === undefined);
+    }
+    ok("★공장명(万美包装)이 글자로도 남지 않는다", 글.indexOf("万美包装") < 0);
+    ok("★위챗 단체방명이 글자로도 남지 않는다", 글.indexOf("万美-BKBRO") < 0);
+    ok("★1688 제품 링크가 글자로도 남지 않는다", 글.indexOf("1688.com") < 0);
+    ok("★공장 연락처가 글자로도 남지 않는다", 글.indexOf("13800000000") < 0);
+
+    /* ★ 허용 목록의 핵심 — 새 칸은 적지 않는 한 자동으로 막힌다 */
+    ok("★앞으로 새 칸이 생겨도 자동으로 막힌다 (한글 이름)", 간품목.새로생긴칸 === undefined);
+    ok("★앞으로 새 칸이 생겨도 자동으로 막힌다 (영문 이름)", 간품목.someNewInternalField === undefined);
+    ok("★막힌 칸의 값도 글자로 남지 않는다", 글.indexOf("자동으로 막혀야 한다") < 0);
+
+    /* 발송 확정본은 snapshot.items 안에 들어 있다 — 거기도 걸러져야 한다 */
+    const 확정본 = scrub({ id: "V1", snapshot: { clientName: "가나다", items: [품목] } });
+    eq("발송 확정본 안의 품목도 품명은 그대로 간다", 확정본.snapshot.items[0].productName, "핸드크림 50ml");
+    ok("★발송 확정본 안의 품목에서도 공장명이 빠진다", 확정본.snapshot.items[0].factory === undefined);
+    ok("★발송 확정본 안의 품목에서도 1688 링크가 빠진다", JSON.stringify(확정본).indexOf("1688.com") < 0);
+
+    /* CT 청구금액은 품목이 아니라 문서 윗단에 있다 — 그대로 가야 한다 */
+    const ct = scrub({ id: "S1", ctProductionCost: 120000, ctExpressCost: 35000, items: [품목] });
+    eq("CT 제작 실비는 그대로 간다", ct.ctProductionCost, 120000);
+    eq("CT 특송비는 그대로 간다", ct.ctExpressCost, 35000);
   }
 
   /* ═══════ 8. 없는 문서에는 쓰지 않는다 ═══════ */
