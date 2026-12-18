@@ -24,6 +24,7 @@ on:
       - rules-transition
       - staff-transition
       - staff-login-switch
+      - anon-session-cutoff
   pull_request:
     branches:
       - main

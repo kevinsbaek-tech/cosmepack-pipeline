@@ -22398,6 +22398,21 @@ function Root() {
   useEffect(() => {
     if (!FIREBASE_ENABLED) return; // 로컬 모드에서는 로그인 없이 바로 진입
     const unsub = auth.onAuthStateChanged((u) => {
+      if (u && VIA_SERVER && u.isAnonymous) {
+        /* ★ 전환 — 예전에 받아 둔 **익명 인증 세션**을 끊는다.
+           브라우저에 남은 로그인 흔적(ROLE_STORAGE_KEY)을 지우는 것과, 실제 서버
+           인증을 끊는 것은 다른 일이다. 익명 세션이 살아 있으면 로그인하지 않아도
+           자료가 그대로 보이므로, 이번 전환에서 반드시 끊어야 한다.
+           끊고 나면 로그인 화면이 뜨고, 쓰던 아이디·비밀번호로 그대로 들어가면 된다. */
+        try { localStorage.removeItem(ROLE_STORAGE_KEY); } catch (e) { console.error(e); }
+        /* 예전에 브라우저에 캐시해 둔 계정 목록도 함께 지운다 — 거기에 비밀번호가 들어 있었다 */
+        try { localStorage.removeItem(ACCOUNTS_STORAGE_KEY); } catch (e) { console.error(e); }
+        setRoleUser(null);
+        setUser(null);
+        setChecking(false);
+        auth.signOut().catch((e) => console.error("익명 세션 정리 실패:", e));
+        return;
+      }
       if (u) {
         setUser(u);
         setChecking(false);
