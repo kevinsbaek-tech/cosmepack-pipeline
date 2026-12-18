@@ -107,6 +107,12 @@ function makeDeps() {
   return {
     now: () => Date.now(),
 
+    /* 저장소(Storage)에 쓸 접근 토큰. Firestore 와 같은 키 없는 OIDC 자격을 쓴다. */
+    getAccessToken: async () => (await oidcClient().getAccessToken()).token,
+
+    /* 서버가 Firestore 를 직접 읽을 때 쓴다 (발송용 PDF 를 만들 때 제안서를 읽는다) */
+    fsdb,
+
     /* 전환 1회 허용 여부 — 전원 전환이 끝나면 ALLOW_LEGACY_MIGRATION=0 으로 닫는다 */
     allowLegacyMigration: process.env.ALLOW_LEGACY_MIGRATION !== "0",
 

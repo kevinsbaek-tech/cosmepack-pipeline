@@ -1,5 +1,14 @@
 {
   "rewrites": [
-    { "source": "/agree", "destination": "/index.html" }
-  ]
+    {
+      "source": "/agree",
+      "destination": "/index.html"
+    }
+  ],
+  "functions": {
+    "api/proposal-pdf.js": {
+      "memory": 2048,
+      "maxDuration": 60
+    }
+  }
 }

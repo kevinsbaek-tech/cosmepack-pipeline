@@ -15,6 +15,8 @@ const assert = require("assert");
 const crypto = require("crypto");
 const { makePdfStore, pdfPath, sha256Hex, pathBelongsToClient } = require("../../api/_lib/pdf-store.js");
 const { renderProposalHtml, safeImage } = require("../../api/_lib/proposal-pdf-template.js");
+const { makeProposalPdf } = require("../../api/_lib/proposal-pdf.js");
+const { scrub } = require("../../api/_lib/customer-api.js");
 
 let pass = 0;
 const fails = [];
@@ -161,9 +163,9 @@ const PDF = Buffer.from("%PDF-1.7\n코스메팩 제안서 견본\n%%EOF");
     const html = renderProposalHtml({
       code: "P-2026-1219-01", clientName: "(주)에스켈코스메틱",
       issuedDate: "2026-12-19", validUntil: "2027-01-18",
-      greeting: "안녕하십니까.\n코스메팩입니다.",
-      terms: "계약금 30% / 중도금 40% / 잔금 30%",
-      totalAmount: 10010000, vat: 1001000, grandTotal: 11011000,
+      greeting: ["안녕하십니까.", "코스메팩입니다."],
+      terms: ["계약금 30% / 중도금 40% / 잔금 30%"],
+      totalAmount: 10010000,
       supplier: { company: "주식회사 비케이브로", ceo: "백상선", bizNo: "000-00-00000", tel: "02-000-0000" },
       items: [{ productName: "핸드크림 튜브용기 50ml", specSize: "50ml", material: "PE 2겹",
                 quantity: 5000, unitPrice: 964, totalPrice: 4820000, notes: "실크 2도",
@@ -171,14 +173,14 @@ const PDF = Buffer.from("%PDF-1.7\n코스메팩 제안서 견본\n%%EOF");
     });
     for (const 있어야할것 of ["제품공급제안서", "P-2026-1219-01", "(주)에스켈코스메틱", "貴下",
                               "2026-12-19", "2027-01-18", "안녕하십니까.", "코스메팩입니다.",
-                              "거래조건", "계약금 30% / 중도금 40% / 잔금 30%",
+                              "참고사항", "계약금 30% / 중도금 40% / 잔금 30%",
                               "핸드크림 튜브용기 50ml", "50ml", "PE 2겹",
-                              "5,000", "964", "4,820,000", "10,010,000", "1,001,000", "11,011,000",
+                              "5,000", "964", "4,820,000", "10,010,000",
                               "주식회사 비케이브로", "백상선", "000-00-00000", "02-000-0000",
                               "data:image/png;base64,iVBORw0KGgo="]) {
       assert.ok(html.indexOf(있어야할것) >= 0, "빠진 내용: " + 있어야할것);
     }
-    assert.ok(html.indexOf("안녕하십니까.<br>코스메팩입니다.") >= 0, "인사말 줄바꿈이 살아 있지 않다");
+    assert.ok((html.match(/◎/g) || []).length >= 2, "인사말이 ◎ 로 나뉘어 들어가지 않았다");
   });
 
   await ok("14 ★원가·이익·공장 정보가 섞여 들어와도 찍히지 않는다", () => {
@@ -199,6 +201,149 @@ const PDF = Buffer.from("%PDF-1.7\n코스메팩 제안서 견본\n%%EOF");
     assert.ok(/@page\s*{\s*size:\s*A4 portrait;\s*margin:\s*8mm 12mm;/.test(html), "A4 설정이 다르다");
     assert.ok(html.indexOf("186mm") >= 0, "인쇄 폭이 기존과 다르다");
     assert.ok(/Noto Sans KR/.test(html) && /Noto Sans SC|Microsoft YaHei/.test(html), "한글·중문 글꼴 지정이 없다");
+  });
+
+  /* ═══════ 5. 서버 문구가 화면 문구와 한 글자도 다르지 않다 ═══════ */
+  await ok("16 ★서버의 인사말·참고사항·공급자 정보가 화면과 똑같다", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const src = fs.readFileSync(path.join(__dirname, "..", "..", "src", "app.jsx"), "utf8");
+    const doc = require("../../api/_lib/proposal-doc.js");
+    const 떼어내기 = (name) => {
+      const i = src.indexOf("const " + name + " = ");
+      const start = src.indexOf("=", i) + 1;
+      let j = start, depth = 0;
+      for (;; j++) {
+        const c = src[j];
+        if (c === "[" || c === "{") depth++;
+        else if (c === "]" || c === "}") { depth--; if (depth === 0) break; }
+      }
+      return eval("(" + src.slice(start, j + 1) + ")");
+    };
+    assert.deepEqual(doc.GREETING, 떼어내기("GREETING"), "인사말이 화면과 다르다");
+    assert.deepEqual(doc.TERMS, 떼어내기("TERMS"), "참고사항이 화면과 다르다");
+    assert.deepEqual(doc.SUPPLIER, 떼어내기("SUPPLIER"), "공급자 정보가 화면과 다르다");
+  });
+
+  await ok("17 저장된 문구가 있으면 그 값을 쓰고, 없으면 기본 문구를 쓴다", () => {
+    const doc = require("../../api/_lib/proposal-doc.js");
+    assert.deepEqual(doc.resolveGreeting({ greeting: ["고친 인사말"] }), ["고친 인사말"]);
+    assert.deepEqual(doc.resolveGreeting({}), doc.GREETING);
+    assert.deepEqual(doc.resolveGreeting({ greeting: [] }), doc.GREETING, "빈 배열을 저장된 값으로 봤다");
+    assert.deepEqual(doc.resolveTerms({ terms: ["고친 참고사항"] }), ["고친 참고사항"]);
+    assert.equal(doc.resolveSupplier({ supplier: { tel: "02-111-1111" } }).tel, "02-111-1111");
+    assert.equal(doc.resolveSupplier({ supplier: { tel: "02-111-1111" } }).company, doc.SUPPLIER.company,
+      "일부만 고쳤는데 나머지 칸이 비었다");
+  });
+
+  await ok("18 ★운영 인쇄본과 같은 표 구성이다", () => {
+    const html = renderProposalHtml({ clientName: "가나다", items: [{ productName: "크림" }] });
+    for (const 머리 of ["No", "제품사진", "제품명", "재원", "주문수량", "단가(ea)", "금액(₩)", "비고"]) {
+      assert.ok(html.indexOf(">" + 머리 + "<") >= 0, "표 머리글이 다르다: " + 머리);
+    }
+    for (const 칸 of ["사업자번호", "업체명", "대표", "주소", "업태", "종목", "전화", "팩스"]) {
+      assert.ok(html.indexOf(칸) >= 0, "공급자 표에 빠진 칸: " + 칸);
+    }
+    assert.ok(html.indexOf("제품공급제안서") >= 0 && html.indexOf("貴下") >= 0);
+    assert.ok(html.indexOf("(브랜드명: 코스메팩)") >= 0, "하단 브랜드 표기가 없다");
+    assert.ok(/font-size:\s*20px;\s*font-weight:\s*700/.test(html), "제목 크기·굵기가 다르다");
+    assert.ok(/body\s*{[^}]*font-size:\s*14px/.test(html), "본문 크기가 다르다");
+    assert.ok(/table\.items\s*{[^}]*font-size:\s*12px/.test(html), "표 글자 크기가 다르다");
+    assert.ok(html.indexOf("max-height: 96px") >= 0, "제품 사진 크기가 다르다");
+  });
+
+  /* ═══════ 6. 발송용 PDF 만들기 — 브라우저 값을 믿지 않는다 ═══════ */
+  const 운영제안서 = {
+    id: "P1", clientId: "C1", code: "PROP-1", clientName: "로맨틱어스",
+    totalAmount: 2100000, createdAt: "2026-08-05", validUntil: "2026-09-04",
+    items: [{ productName: "60ml 튜브용기", specSize: "35파이", material: "PE 2겹",
+      quantity: 5000, unitPrice: 420, totalPrice: 2100000, notes: "4도 옵셋",
+      factory: "万美包装", wechatGroup: "万美-BKBRO", link: "https://detail.1688.com/offer/1.html",
+      calcSnapshot: { unitCostKrw: 300, totalProfit: 600000 } }],
+  };
+  const 만들기 = (바꿀것) => {
+    const 쓴것 = [];
+    const deps = Object.assign({
+      getProposal: async (id) => (id === "P1" ? JSON.parse(JSON.stringify(운영제안서)) : null),
+      scrub,
+      renderPdf: async (html) => { 쓴것.push(html); return Buffer.from("%PDF-1.7 " + html.length); },
+      store: { save: async (a) => ({ path: `sent-pdf/${a.clientId}/${a.proposalId}/${a.versionId}.pdf`,
+        sha256: sha256Hex(a.bytes), size: a.bytes.length, bucket: "zz", generation: "1" }) },
+      log: async () => {},
+    }, 바꿀것 || {});
+    return { 만들기: makeProposalPdf(deps), 쓴것, deps };
+  };
+
+  await ok("19 ★로그인하지 않으면 만들지 않는다", async () => {
+    const { 만들기: f } = 만들기();
+    const r = await f({ proposalId: "P1", staff: null });
+    assert.equal(r.ok, false);
+    assert.equal(r.status, 401);
+  });
+
+  await ok("20 ★고객사·금액·품목을 브라우저에서 받지 않는다 (서버가 직접 읽는다)", async () => {
+    let 읽은번호 = null;
+    const { 만들기: f } = 만들기({ getProposal: async (id) => { 읽은번호 = id; return JSON.parse(JSON.stringify(운영제안서)); } });
+    const r = await f({
+      proposalId: "P1", staff: { username: "백상선" },
+      /* 브라우저가 거짓말을 섞어 보내도 */
+      clientId: "다른고객", totalAmount: 99999999, items: [{ productName: "조작" }],
+    }, { versionId: "v1" });
+    assert.equal(r.ok, true, r.message);
+    assert.equal(읽은번호, "P1", "서버가 제안서를 직접 읽지 않았다");
+    assert.equal(r.clientId, "C1", "브라우저가 보낸 고객사를 썼다");
+    assert.equal(r.path, "sent-pdf/C1/P1/v1.pdf");
+  });
+
+  await ok("21 ★PDF 에 원가·공장 정보가 들어가지 않는다", async () => {
+    const { 만들기: f, 쓴것 } = 만들기();
+    await f({ proposalId: "P1", staff: { username: "백상선" } }, { versionId: "v1" });
+    const html = 쓴것[0];
+    for (const 새면안될것 of ["万美包装", "万美-BKBRO", "1688.com", "calcSnapshot", "unitCostKrw", "600000"]) {
+      assert.ok(html.indexOf(새면안될것) < 0, "PDF 양식에 들어갔다: " + 새면안될것);
+    }
+    assert.ok(html.indexOf("60ml 튜브용기") >= 0 && html.indexOf("2,100,000") >= 0, "고객 내용이 빠졌다");
+  });
+
+  await ok("22 ★같은 발송본을 두 번 보관하려 하면 막힌다 (중복 클릭 보호)", async () => {
+    const { 만들기: f } = 만들기({ store: { save: async () => { throw new Error("이미 보관된 발송본입니다."); } } });
+    const r = await f({ proposalId: "P1", staff: { username: "백상선" } }, { versionId: "v1" });
+    assert.equal(r.ok, false);
+    assert.equal(r.status, 409);
+  });
+
+  await ok("23 ★보관에 실패하면 발송 대상으로 내보내지 않는다", async () => {
+    const { 만들기: f } = 만들기({ store: { save: async () => { throw new Error("저장소 오류"); } } });
+    const r = await f({ proposalId: "P1", staff: { username: "백상선" } });
+    assert.equal(r.ok, false, "보관에 실패했는데 성공으로 돌려줬다");
+    assert.ok(!r.path && !r.sha256, "보관되지 않았는데 경로·지문을 돌려줬다");
+  });
+
+  await ok("24 ★돌려주는 파일과 보관한 파일이 같다 (지문 일치)", async () => {
+    let 보관한것 = null;
+    const { 만들기: f } = 만들기({ store: { save: async (a) => { 보관한것 = Buffer.from(a.bytes);
+      return { path: "p", sha256: sha256Hex(a.bytes), size: a.bytes.length }; } } });
+    const r = await f({ proposalId: "P1", staff: { username: "백상선" } });
+    assert.equal(r.ok, true);
+    assert.equal(sha256Hex(r.bytes), r.sha256, "돌려준 파일의 지문이 다르다");
+    assert.ok(보관한것.equals(r.bytes), "보관한 파일과 돌려준 파일이 다르다");
+  });
+
+  await ok("25 없는 제안서·고객사 미연결은 거절한다", async () => {
+    const { 만들기: f } = 만들기();
+    const a = await f({ proposalId: "없음", staff: { username: "백상선" } });
+    assert.equal(a.status, 404);
+    const { 만들기: g } = 만들기({ getProposal: async () => ({ id: "P2", code: "X", items: [] }) });
+    const b = await g({ proposalId: "P2", staff: { username: "백상선" } });
+    assert.equal(b.ok, false);
+    assert.equal(b.status, 409, "고객사가 없는데 보관했다");
+  });
+
+  await ok("26 ★발송본 번호가 매번 달라 기존 PDF 를 덮지 않는다", () => {
+    const { newVersionId } = require("../../api/_lib/proposal-pdf.js");
+    const 번호들 = new Set();
+    for (let i = 0; i < 50; i++) 번호들.add(newVersionId(Date.now()));
+    assert.equal(번호들.size, 50, "발송본 번호가 겹친다");
   });
 
   console.log("");

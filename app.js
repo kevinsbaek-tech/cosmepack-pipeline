@@ -638,6 +638,29 @@
       fsGateLeave();
     }
   }
+  async function createSentPdf(proposalId) {
+    const u = auth && auth.currentUser;
+    if (!u) return { ok: false, message: "로그인이 필요합니다." };
+    const res = await fetch("/api/proposal-pdf", {
+      method: "POST",
+      headers: { authorization: "Bearer " + await u.getIdToken(), "content-type": "application/json" },
+      body: JSON.stringify({ proposalId })
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.ok) return { ok: false, message: j && j.message || "PDF 보관 실패 HTTP " + res.status };
+    return j;
+  }
+  function downloadSentPdf(info) {
+    const bin = atob(info.pdfBase64 || "");
+    const buf = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([buf], { type: "application/pdf" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = info.fileName || "제안서.pdf";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1e4);
+  }
   const FS_LIST_FIELDS = {
     excel_archive: [
       "fileName",
@@ -6340,6 +6363,7 @@ ${body}
     const curSnapshot = buildDocSnapshot(invoice, { isProposal: docKind === "proposal" });
     const restoredVer = resolveActiveVersion(versions || [], invoice.id, myTier, curSnapshot);
     const [sentVer, setSentVer] = useState(restoredVer);
+    const [sentPdf, setSentPdf] = useState(null);
     const [busy, setBusy] = useState(false);
     const [reason, setReason] = useState("");
     const [recorded, setRecorded] = useState(!!(restoredVer && restoredVer.sentAt));
@@ -6361,7 +6385,21 @@ ${body}
           message,
           reissueReason: reason
         });
-        if (v) setSentVer(v);
+        if (!v) return;
+        if ((docKind || "invoice") === "proposal") {
+          const pdf = await createSentPdf(invoice && invoice.id);
+          if (!pdf.ok) {
+            setSendErr("발송용 PDF 보관에 실패했습니다. " + (pdf.message || "") + " 발송완료로 넘어가지 않습니다.");
+            return;
+          }
+          setSentPdf(pdf);
+          try {
+            downloadSentPdf(pdf);
+          } catch (e) {
+            console.error(e);
+          }
+        }
+        setSentVer(v);
       } finally {
         setBusy(false);
       }
@@ -6432,7 +6470,7 @@ ${body}
           setSendErr("");
           try {
             if (onMarkSent) {
-              const ok = await onMarkSent(sentVer, "카카오톡");
+              const ok = await onMarkSent(sentVer, "카카오톡", sentPdf);
               if (!ok) {
                 setSendErr("발송 이력을 저장하지 못했습니다. 발송완료로 기록하지 않았습니다. 잠시 후 다시 시도해 주세요.");
                 return;
@@ -14370,9 +14408,17 @@ ${sample}${plans.length > 5 ? `
         return null;
       }
     };
-    const markVersionSent = async (version, channel) => {
+    const markVersionSent = async (version, channel, pdf) => {
       if (!version || !version.id) return false;
+      const 지금것 = docVersions.find((v) => String(v.id) === String(version.id));
+      if (지금것 && String(지금것.sentAt || "").trim() !== "") return true;
       const patch = { sentAt: nowDateTimeStr(), sentBy: roleUser && roleUser.displayName || "", sentChannel: channel || "카카오톡" };
+      if (pdf && pdf.path && pdf.sha256) {
+        patch.sentPdfPath = String(pdf.path);
+        patch.sentPdfSha256 = String(pdf.sha256);
+        patch.sentPdfSize = Number(pdf.size) || 0;
+        patch.sentPdfAt = nowDateTimeStr();
+      }
       setDocVersions((prev) => prev.map((v) => v.id === version.id ? { ...v, ...patch } : v));
       try {
         if (typeof version.id === "string") await fsUpdate(COLLECTIONS.docVersions, version.id, patch);

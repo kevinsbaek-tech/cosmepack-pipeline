@@ -829,6 +829,37 @@ async function fsRestList(collectionName) {
       실제로 필요할 때만 그 문서 하나를 통째로 받아온다.
       ⚠️ 저장된 자료 자체는 전혀 바뀌지 않는다 — 받아오는 범위만 달라진다. */
 
+/* ── 발송용 PDF ──
+   ① 서버가 제안서를 직접 읽어 PDF 를 만들고 ② Storage 에 보관한 뒤
+   ③ **보관된 그 파일을** 직원 PC 로 내려준다. 그래서 고객에게 보내는 파일과
+   서버 보관본이 같은 파일이다(지문 SHA-256 으로 대조한다).
+   ⚠️ 발송완료를 누를 때 PDF 를 새로 만들지 않는다. */
+async function createSentPdf(proposalId) {
+  const u = auth && auth.currentUser;
+  if (!u) return { ok: false, message: "로그인이 필요합니다." };
+  const res = await fetch("/api/proposal-pdf", {
+    method: "POST",
+    headers: { authorization: "Bearer " + (await u.getIdToken()), "content-type": "application/json" },
+    body: JSON.stringify({ proposalId: proposalId }),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok || !j.ok) return { ok: false, message: (j && j.message) || ("PDF 보관 실패 HTTP " + res.status) };
+  return j;
+}
+
+/** 서버가 보관한 바이트를 그대로 파일로 내려받는다 (다시 만들지 않는다) */
+function downloadSentPdf(info) {
+  const bin = atob(info.pdfBase64 || "");
+  const buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  const url = URL.createObjectURL(new Blob([buf], { type: "application/pdf" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = info.fileName || "제안서.pdf";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 const FS_LIST_FIELDS = {
   excel_archive: [
     "fileName", "uploadedAt", "clientName", "totalAmount", "itemCount",
@@ -7831,6 +7862,7 @@ function InvoiceApprovalSendModal({ invoice, onClose, onSent, titleText, sendLab
   const curSnapshot = buildDocSnapshot(invoice, { isProposal: docKind === "proposal" });
   const restoredVer = resolveActiveVersion(versions || [], invoice.id, myTier, curSnapshot);
   const [sentVer, setSentVer] = useState(restoredVer);
+  const [sentPdf, setSentPdf] = useState(null);   // 서버에 보관한 발송용 PDF (경로·지문)
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState("");
   /* 이미 실제 발송까지 기록된 건이면 ③도 '기록됨'으로 열린다 — 같은 발송을 두 번 기록하지 않는다 */
@@ -7851,7 +7883,21 @@ function InvoiceApprovalSendModal({ invoice, onClose, onSent, titleText, sendLab
         tier: myTier,
         tierLabel: stageInfo.label, message: message, reissueReason: reason,
       });
-      if (v) setSentVer(v);          // 실패하면 null이 와서 다음 단계로 넘어가지 않는다
+      if (!v) return;                // 실패하면 null이 와서 다음 단계로 넘어가지 않는다
+
+      /* 제안서는 발송용 PDF 를 서버에서 만들어 보관하고, **보관된 그 파일**을 내려받는다.
+         ⚠️ 보관이나 무결성 확인에 실패하면 발송 단계로 넘어가지 않는다 —
+            고객에게 보낸 파일과 보관본이 다른 채로 공개되는 일을 막는다. */
+      if ((docKind || "invoice") === "proposal") {
+        const pdf = await createSentPdf(invoice && invoice.id);
+        if (!pdf.ok) {
+          setSendErr("발송용 PDF 보관에 실패했습니다. " + (pdf.message || "") + " 발송완료로 넘어가지 않습니다.");
+          return;
+        }
+        setSentPdf(pdf);
+        try { downloadSentPdf(pdf); } catch (e) { console.error(e); }
+      }
+      setSentVer(v);
     } finally { setBusy(false); }
   };
   const copy = (text, label) => {
@@ -8003,7 +8049,7 @@ function InvoiceApprovalSendModal({ invoice, onClose, onSent, titleText, sendLab
               setBusy(true); setSendErr("");
               try {
                 if (onMarkSent) {
-                  const ok = await onMarkSent(sentVer, "카카오톡");
+                  const ok = await onMarkSent(sentVer, "카카오톡", sentPdf);
                   if (!ok) { setSendErr("발송 이력을 저장하지 못했습니다. 발송완료로 기록하지 않았습니다. 잠시 후 다시 시도해 주세요."); return; }
                 }
                 if (onSent) {
@@ -19459,9 +19505,21 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
 
   /* 실제로 고객에게 보냈다는 기록 — 문구 복사와는 별개다(지시서 §7).
      직원이 문구를 복사만 했다고 발송 성공으로 보지 않는다. */
-  const markVersionSent = async (version, channel) => {
+  const markVersionSent = async (version, channel, pdf) => {
     if (!version || !version.id) return false;
+    /* ⚠️ 이미 발송완료로 기록된 발송본은 다시 기록하지 않는다 (중복 클릭·재시도 보호) */
+    const 지금것 = docVersions.find((v) => String(v.id) === String(version.id));
+    if (지금것 && String(지금것.sentAt || "").trim() !== "") return true;
     const patch = { sentAt: nowDateTimeStr(), sentBy: (roleUser && roleUser.displayName) || "", sentChannel: channel || "카카오톡" };
+    /* 실제로 고객에게 보낸 PDF 를 이 발송본에 묶는다.
+       ⚠️ 여기서 PDF 를 새로 만들지 않는다 — 발송 전에 이미 만들어 보관한 그 파일이다.
+       ⚠️ 이 세 칸이 있는 발송본만 파트너센터 공개 대상이 된다. */
+    if (pdf && pdf.path && pdf.sha256) {
+      patch.sentPdfPath = String(pdf.path);
+      patch.sentPdfSha256 = String(pdf.sha256);
+      patch.sentPdfSize = Number(pdf.size) || 0;
+      patch.sentPdfAt = nowDateTimeStr();
+    }
     setDocVersions((prev) => prev.map((v) => (v.id === version.id ? { ...v, ...patch } : v)));
     try {
       if (typeof version.id === "string") await fsUpdate(COLLECTIONS.docVersions, version.id, patch);
