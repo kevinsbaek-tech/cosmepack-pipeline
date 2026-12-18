@@ -196,8 +196,11 @@ async function ok(name, fn) {
     const put = f.calls.find((c) => c.url.indexOf(":commit") >= 0);
     assert.ok(put, "저장 요청이 나가지 않았다");
     const w = JSON.parse(put.opts.body).writes[0];
-    assert.deepEqual(w.updateMask.fieldPaths.sort(), ["_syncAt", "name"], "보낸 칸만 고치도록 하지 않았다");
+    assert.deepEqual(w.updateMask.fieldPaths, ["name"], "보낸 칸만 고치도록 하지 않았다");
     assert.equal(w.update.fields.name.stringValue, "새이름");
+    /* 맞춤 표시는 **서버 시각**으로 찍는다 — 직원 컴퓨터 시계를 쓰지 않는다 */
+    assert.ok((w.updateTransforms || []).some((t) => t.fieldPath === "_syncAt" && t.setToServerValue === "REQUEST_TIME"),
+      "맞춤 표시를 서버 시각으로 찍지 않는다");
   });
 
   /* ── 9. 보내지 않은 칸은 건드리지 않는다 ── */
@@ -206,9 +209,9 @@ async function ok(name, fn) {
     const env = makeEnv(f);
     await env.fsRestSet("clients", "c1", { memo: "메모만" });
     const w = JSON.parse(f.calls[0].opts.body).writes[0];
-    /* 보낸 칸 + 변경분 비교용 표시(_syncAt) 만 고친다 — 다른 칸은 건드리지 않는다 */
-    assert.deepEqual(w.updateMask.fieldPaths.sort(), ["_syncAt", "memo"], "고칠 칸이 다르다: " + w.updateMask.fieldPaths.join(","));
-    assert.ok(w.update.fields._syncAt && w.update.fields._syncAt.stringValue, "맞춤 표시가 비어 있다");
+    /* 보낸 칸만 고친다 — 다른 칸은 건드리지 않는다 (맞춤 표시는 서버가 따로 찍는다) */
+    assert.deepEqual(w.updateMask.fieldPaths, ["memo"], "고칠 칸이 다르다: " + w.updateMask.fieldPaths.join(","));
+    assert.ok(!w.update.fields._syncAt, "맞춤 표시를 값으로도 보냈다");
   });
 
   /* ── 10. 다른 직원이 먼저 고친 자료 보호 ── */
@@ -434,7 +437,9 @@ async function ok(name, fn) {
     return { f, env: makeEnv(f) };
   };
   const 목록응답 = (docs, token) => ({ status: 200, body: token ? { documents: docs, nextPageToken: token } : { documents: docs } });
-  const 문서 = (id, 칸) => ({ name: "x/y/c/" + id, updateTime: "T" + id, fields: 칸 || {} });
+  const 서버표시 = (t) => ({ _syncAt: { timestampValue: t } });
+  const 문서 = (id, 칸) => ({ name: "x/y/c/" + id, updateTime: "T" + id,
+    fields: Object.assign({}, 서버표시("2026-12-19T00:00:00.000000Z"), 칸 || {}) });
 
   await ok("25 ★두 번째부터는 전체가 아니라 바뀐 것만 받아온다", async () => {
     const { f, env } = 변경분환경((url) => url.indexOf(":runQuery") >= 0
@@ -456,7 +461,7 @@ async function ok(name, fn) {
       if (url.indexOf(":runQuery") >= 0) {
         단계 += 1;
         return { status: 200, body: 단계 === 1
-          ? [{ document: 문서("b", { name: { stringValue: "다른직원이 고침" } }) }]
+          ? [{ document: { name: "x/y/c/b", updateTime: "Tb", fields: Object.assign({}, 서버표시("2026-12-19T01:00:00.000000Z"), { name: { stringValue: "다른직원이 고침" } }) } }]
           : [] };
       }
       return 목록응답([문서("a", { name: { stringValue: "가" } }), 문서("b", { name: { stringValue: "나" } })]);
@@ -477,7 +482,9 @@ async function ok(name, fn) {
     const { env } = 변경분환경((url) => {
       if (url.indexOf(":runQuery") >= 0) {
         단계 += 1;
-        return { status: 200, body: 단계 === 1 ? [{ document: 문서("c", { name: { stringValue: "새 업체" } }) }] : [] };
+        return { status: 200, body: 단계 === 1
+          ? [{ document: { name: "x/y/c/c", updateTime: "Tc", fields: Object.assign({}, 서버표시("2026-12-19T01:00:00.000000Z"), { name: { stringValue: "새 업체" } }) } }]
+          : [] };
       }
       return 목록응답([문서("a"), 문서("b")]);
     });
@@ -594,6 +601,65 @@ async function ok(name, fn) {
     assert.ok(/full\.fileData/.test(받기), "받아온 원본을 쓰지 않는다");
     const 적용 = SRC.slice(SRC.indexOf("const applyExcelToPipeline"), SRC.indexOf("const applyExcelToPipeline") + 700);
     assert.ok(/fsEnsureFull\(COLLECTIONS\.excelArchive, rawItem\)/.test(적용), "적용이 품목 전체를 받아오지 않는다");
+  });
+
+  /* ── 37~ : 서버 시각 기준 · 생략한 칸 보호 ── */
+  await ok("37 ★변경분 기준은 서버가 찍어 준 시각이다 (직원 컴퓨터 시계를 쓰지 않는다)", async () => {
+    let 질의본문 = null;
+    const f = fakeFetch((url, o) => {
+      if (url.indexOf(":runQuery") >= 0) { 질의본문 = JSON.parse(o.body); return { status: 200, body: [] }; }
+      return { status: 200, body: { documents: [
+        { name: "x/y/c/a", updateTime: "T1", fields: { _syncAt: { timestampValue: "2026-12-19T03:00:00.000000Z" } } },
+        { name: "x/y/c/b", updateTime: "T2", fields: { _syncAt: { timestampValue: "2026-12-19T05:30:00.000000Z" } } },
+      ] } };
+    });
+    const env = makeEnv(f);
+    const stop = env.fsSubscribe("clients", () => {}, () => {});
+    await new Promise((r) => setTimeout(r, 40));
+    env.fsRefreshCollection("clients");
+    await new Promise((r) => setTimeout(r, 40));
+    stop();
+    assert.ok(질의본문, "변경분을 묻지 않았다");
+    const 조건 = 질의본문.structuredQuery.where.fieldFilter;
+    assert.equal(조건.field.fieldPath, "_syncAt");
+    assert.ok(조건.value.timestampValue, "시각이 아니라 글자로 비교한다");
+    assert.equal(조건.value.timestampValue, "2026-12-19T05:30:00.000000Z", "가장 늦은 서버 시각을 기준으로 삼지 않았다");
+    assert.equal(조건.op, "GREATER_THAN_OR_EQUAL", "경계에 걸친 자료를 빠뜨릴 수 있다");
+  });
+
+  await ok("38 ★아직 서버 표시가 없으면 변경분 대신 전체를 받는다", async () => {
+    let 전체횟수 = 0, 변경분횟수 = 0;
+    const f = fakeFetch((url) => {
+      if (url.indexOf(":runQuery") >= 0) { 변경분횟수 += 1; return { status: 200, body: [] }; }
+      전체횟수 += 1;
+      return { status: 200, body: { documents: [{ name: "x/y/c/a", updateTime: "T1", fields: {} }] } };   // 표시 없음
+    });
+    const env = makeEnv(f);
+    const stop = env.fsSubscribe("clients", () => {}, () => {});
+    await new Promise((r) => setTimeout(r, 40));
+    env.fsRefreshCollection("clients");
+    await new Promise((r) => setTimeout(r, 40));
+    stop();
+    assert.equal(변경분횟수, 0, "기준도 없는데 변경분을 물었다");
+    assert.equal(전체횟수, 2, "전체를 다시 받지 않았다");
+  });
+
+  await ok("39 ★한 칸만 고쳐 저장해도 목록에서 생략한 큰 칸이 지워지지 않는다", async () => {
+    const f = fakeFetch((url) => url.indexOf(":commit") >= 0
+      ? { status: 200, body: { writeResults: [{ updateTime: "T9" }] } }
+      : { status: 200, body: { documents: [] } });
+    const env = makeEnv(f);
+    const stop = env.fsSubscribe("excel_archive", () => {}, () => {});
+    await new Promise((r) => setTimeout(r, 40));
+    stop();
+    /* 목록에는 parsedItems·fileData 가 없다. 그 상태에서 한 칸만 고쳐 저장한다. */
+    await env.fsUpdate("excel_archive", "E1", { pipelineApplied: true });
+    const w = JSON.parse(f.calls.find((c) => c.url.indexOf(":commit") >= 0).opts.body).writes[0];
+    assert.deepEqual(w.updateMask.fieldPaths, ["pipelineApplied"], "고칠 칸이 더 있다: " + w.updateMask.fieldPaths.join(","));
+    assert.ok(w.update.fields.parsedItems === undefined, "품목 전체를 빈 값으로 보냈다");
+    assert.ok(w.update.fields.fileData === undefined, "엑셀 원본을 빈 값으로 보냈다");
+    assert.ok(!w.updateMask.fieldPaths.includes("parsedItems"), "품목 전체가 지워진다");
+    assert.ok(!w.updateMask.fieldPaths.includes("fileData"), "엑셀 원본이 지워진다");
   });
 
   console.log("");

@@ -112,12 +112,20 @@ function makeFirestoreRest(projectId, getToken, fetchImpl) {
     async patch(collection, id, patch) {
       const keys = Object.keys(patch || {});
       if (keys.length === 0) return;
-      const mask = keys.map((k) => "updateMask.fieldPaths=" + encodeURIComponent(k)).join("&");
-      const res = await doFetch(docUrl(collection, id) + "?" + mask, {
-        method: "PATCH",
+      /* 직원 화면이 "바뀐 것만" 받아올 때 쓰는 표시를 서버에서도 남긴다.
+         이게 없으면 고객이 누른 동의·서명 같은 변경이 직원 화면에
+         15분 뒤(전체 재동기화) 에야 보인다. 서버 시각으로 찍는다. */
+      const name = docUrl(collection, id).replace(/^https:\/\/firestore\.googleapis\.com\/v1\//, "");
+      const write = {
+        update: { name: name, fields: encodeFields(patch) },
+        updateMask: { fieldPaths: keys },
+        updateTransforms: [{ fieldPath: "_syncAt", setToServerValue: "REQUEST_TIME" }],
+      };
+      const res = await doFetch(root + ":commit", {
+        method: "POST",
         headers: await headers(),
         /* 지울 칸은 mask 에만 들어가고 fields 에서는 빠진다 → Firestore 가 그 칸을 지운다 */
-        body: JSON.stringify({ fields: encodeFields(patch) }),
+        body: JSON.stringify({ writes: [write] }),
       });
       if (!res.ok) throw new FirestoreRestError(res.status, await res.text(), "저장");
     },

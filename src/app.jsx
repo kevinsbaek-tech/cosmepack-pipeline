@@ -867,7 +867,8 @@ async function fsRestChangedSince(collectionName, sinceIso) {
     method: "POST", headers: headers,
     body: JSON.stringify({ structuredQuery: {
       from: [{ collectionId: collectionName }],
-      where: { fieldFilter: { field: { fieldPath: "_syncAt" }, op: "GREATER_THAN", value: { stringValue: sinceIso } } },
+      where: { fieldFilter: { field: { fieldPath: "_syncAt" },
+        op: "GREATER_THAN_OR_EQUAL", value: { timestampValue: sinceIso } } },
       limit: FS_DELTA_LIMIT,
       ...(FS_LIST_FIELDS[collectionName] ? { select: { fields: FS_LIST_FIELDS[collectionName].map((f) => ({ fieldPath: f })) } } : {}),
     } }),
@@ -935,7 +936,7 @@ async function fsRestSet(collectionName, id, data, opts) {
         달라 비교에 쓸 수 없다. 그래서 **기존 칸은 그대로 두고** 비교용 칸을 따로 남긴다.
         예전 문서에는 이 칸이 없지만, 그 문서들은 이미 처음 전체 조회로 받아 둔 것이라
         변경분에 나타날 필요가 없다. */
-  if (o.sync !== false) clean._syncAt = new Date().toISOString();
+  if (o.sync !== false) clean._syncAt = { __serverTime: true };   // 서버 시각으로 채운다
 
   /* 서버 시각으로 채울 칸을 가려낸다 */
   const serverTimeFields = [];
@@ -1030,7 +1031,6 @@ async function fsDelete(collectionName, id) {
 const FS_REFRESH_MIN_MS = 20000;      // 같은 자료를 20초 안에 거듭 불러오지 않는다
 const FS_DELTA_EVERY_MS = 60000;      // 1분마다 "바뀐 것만" 확인한다
 const FS_FULL_EVERY_MS = 15 * 60000;  // 15분마다 전체를 다시 맞춘다 (삭제도 여기서 반영된다)
-const FS_SAFETY_MS = 5000;            // 시계 차이를 감안해 조금 겹쳐서 받아온다
 
 /* 직원이 지금 무언가를 쓰고 있는가 — 쓰는 중에는 목록을 갈아끼우지 않는다.
    (작성 중인 내용이 사라지거나 덮어써지는 일을 막는다) */
@@ -1070,11 +1070,19 @@ function fsSubscribe(collectionName, onData, onError) {
     return db_ - da;
   });
 
+  /* 비교 기준은 **서버가 찍어 준 시각** 중 가장 늦은 것으로 삼는다.
+     직원 컴퓨터 시계가 틀어져 있어도(한국·중국 어디서 접속하든) 변경분을 빠뜨리지 않는다.
+     경계에 걸친 자료를 한 번 더 받아오더라도 같은 문서는 덮어쓰기만 하므로 문제가 없다. */
+  const 가장늦은표시 = (list) => {
+    let 늦은것 = "";
+    list.forEach((x) => { const v = x && x._syncAt; if (typeof v === "string" && v > 늦은것) 늦은것 = v; });
+    return 늦은것;
+  };
+
   const 전체받기 = async () => {
-    const 지금 = new Date(Date.now() - FS_SAFETY_MS).toISOString();
     const list = await fsRestList(collectionName);
     current = 정렬(list);
-    mark = 지금;
+    mark = 가장늦은표시(list);            // 아직 아무 자료에도 표시가 없으면 빈 값 — 다음 저장부터 잡힌다
     lastFullAt = Date.now();
     deltaFails = 0;
     FS_LOADED_OK.set(collectionName, true);
@@ -1082,12 +1090,17 @@ function fsSubscribe(collectionName, onData, onError) {
   };
 
   const 변경분받기 = async () => {
-    const 지금 = new Date(Date.now() - FS_SAFETY_MS).toISOString();
+    if (!mark) {
+      /* 아직 서버 표시가 하나도 없다 — 비교 기준이 없으므로 전체를 다시 맞춘다 */
+      await 전체받기();
+      return;
+    }
     const { rows, 너무많음 } = await fsRestChangedSince(collectionName, mark);
     if (너무많음) { await 전체받기(); return; }      // 따라잡기를 포기하고 전체를 다시 맞춘다
-    mark = 지금;
     deltaFails = 0;
     if (!rows.length) return;                        // 바뀐 게 없으면 화면을 건드리지 않는다
+    const 새표시 = 가장늦은표시(rows);
+    if (새표시 && 새표시 > mark) mark = 새표시;
     const 묶음 = new Map(current.map((x) => [x.id, x]));
     rows.forEach((r) => 묶음.set(r.id, r));          // 새로 생긴 것·바뀐 것 모두 반영된다
     current = 정렬([...묶음.values()]);
