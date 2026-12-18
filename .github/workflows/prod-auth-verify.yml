@@ -139,7 +139,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '25'
 
       - name: 보안 규칙 시험 (에뮬레이터 — 전환 규칙·최종 규칙)
         if: matrix.node == 22
