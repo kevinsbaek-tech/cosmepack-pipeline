@@ -79,6 +79,21 @@ eq("시험용 프로젝트 이름은 한 줄에서만 쓰인다", apptestLines.l
 eq("그 한 줄은 에뮬레이터 조건 안에 있다",
   apptestLines[0].indexOf("USE_EMULATOR") >= 0, true);
 
+/* ── 전환: 예전 익명 인증 세션을 끊는다 ──
+   흔적 지우기(localStorage)와 실제 인증 끊기(signOut)는 다른 일이다.
+   둘 다 있어야 한다. */
+const authBlockStart = html.indexOf("auth.onAuthStateChanged((u) => {");
+eq("인증 상태 처리 부분이 있다", authBlockStart >= 0, true);
+const authBlock = html.slice(authBlockStart, authBlockStart + 2000);
+
+eq("★익명 세션을 가려낸다", /u && VIA_SERVER && u\.isAnonymous/.test(authBlock), true);
+eq("★익명 세션을 실제로 끊는다(signOut)", authBlock.indexOf("auth.signOut()") >= 0, true);
+eq("★로그인 흔적을 지운다", authBlock.indexOf("removeItem(ROLE_STORAGE_KEY)") >= 0, true);
+eq("★브라우저에 캐시된 계정 목록도 지운다",
+  authBlock.indexOf("removeItem(ACCOUNTS_STORAGE_KEY)") >= 0, true);
+eq("★익명 세션을 끊은 뒤에는 로그인한 것으로 두지 않는다",
+  /setRoleUser\(null\)[\s\S]{0,200}auth\.signOut/.test(authBlock), true);
+
 console.log("");
 console.log("로그인 모드 판별 — 통과 " + pass + "건 / 실패 " + fails.length + "건");
 if (fails.length) {
