@@ -26,6 +26,7 @@ on:
       - staff-login-switch
       - anon-session-cutoff
       - final-rules
+      - rest-recovery
   pull_request:
     branches:
       - main
@@ -122,6 +123,9 @@ jobs:
       - name: 되돌림 감지 시험 (기존)
         run: node tests/mutation-check.js
 
+      - name: 일반 조회 자료 계층 시험 (조회 실패·0건 구분, 동시 수정 보호)
+        run: node tests/test-rest-layer.js
+
       - name: 직원 인증 서버 시험
         run: node test-auth/tests/test-staff-auth.js
 
@@ -149,6 +153,14 @@ jobs:
             --project cosmepack-rules-test \
             --config test-auth/firebase.json \
             "node test-auth/tests/rules.spec.mjs"
+
+      - name: 일반 조회 실제 DB 시험 (에뮬레이터 — 최종 규칙 그대로)
+        if: matrix.node == 22
+        run: |
+          npx firebase emulators:exec --only firestore \
+            --project cosmepack-rules-test \
+            --config test-auth/firebase.final.json \
+            "node test-auth/tests/rest-e2e.mjs"
 
       - name: 결과 요약
         if: always()

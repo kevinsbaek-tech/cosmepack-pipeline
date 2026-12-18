@@ -208,9 +208,7 @@ async function custGet(kind, collectionName, id) {
     if (!r.data || !r.data.ok) return null;
     return r.data.doc || null;
   }
-  const snap = await db.collection(collectionName).doc(id).get();
-  if (!snap.exists) return null;
-  return { id: snap.id, ...snap.data() };
+  return await fsRestGet(collectionName, id);
 }
 async function custPatch(kind, collectionName, id, patch) {
   if (VIA_SERVER) {
@@ -653,42 +651,337 @@ function pruneUndefined(value) {
   }
   return value;
 }
+/* ═══════════════════════════════════════════════════════════════════════
+   Firestore 자료 계층 — 일반 조회(HTTPS)
+   ───────────────────────────────────────────────────────────────────────
+   ⚠️ 2026-12-18 긴급 복구
+      Firestore 의 **실시간 구독(WebChannel)** 이 서버에서 resource-exhausted 로
+      거부되어 목록이 전혀 오지 않는 장애가 났다. 같은 로그인·같은 보안 규칙으로
+      **일반 HTTPS 조회는 정상**임을 운영에서 확인했다.
+      그래서 읽기·쓰기 모두 일반 조회(REST)로 옮긴다. 장애가 난 실시간 경로는
+      이 파일 어디에서도 쓰지 않는다.
+
+   지키는 것
+      · 보안 규칙·직원 로그인 토큰은 지금 그대로다. 권한이 넓어지지 않는다.
+      · **조회 실패와 "자료 0건"을 구분**한다. 실패하면 화면의 기존 자료를 그대로 둔다.
+      · 조회가 실패한 자료는 **저장을 막는다** — 빈 화면을 저장해 덮어쓰는 사고를 막는다.
+      · 다른 직원이 먼저 고친 자료는 **덮어쓰지 않는다**(수정시각 확인 후 저장).
+      · 새로고침을 강요하지 않는다 — 화면으로 돌아오면 자동으로 다시 불러온다.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+const FS_HOST = () => {
+  /* 시험 환경(로컬 에뮬레이터)에서는 에뮬레이터로, 운영에서는 Firestore 로 보낸다 */
+  if (typeof USE_EMULATOR !== "undefined" && USE_EMULATOR) {
+    return (typeof FS_EMULATOR_HOST !== "undefined" && FS_EMULATOR_HOST) || "http://127.0.0.1:8080";
+  }
+  return "https://firestore.googleapis.com";
+};
+const FS_DOCS_BASE = () =>
+  FS_HOST() + "/v1/projects/" + firebaseConfig.projectId + "/databases/(default)/documents";
+
+/* 로그인한 직원의 토큰을 붙인다. 로그인 전이면 아무 요청도 보내지 않는다. */
+async function fsHeaders() {
+  const u = (typeof auth !== "undefined" && auth) ? auth.currentUser : null;
+  if (!u) return null;
+  return { authorization: "Bearer " + (await u.getIdToken()), "content-type": "application/json" };
+}
+
+/* ── 값 변환 (Firestore 표현 ↔ 자바스크립트 값) ── */
+function fsEnc(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (v instanceof Date) return { timestampValue: v.toISOString() };
+  const t = typeof v;
+  if (t === "string") return { stringValue: v };
+  if (t === "boolean") return { booleanValue: v };
+  if (t === "number") return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(fsEnc) } };
+  if (t === "object") {
+    /* Firestore Timestamp 객체(과거 자료)도 그대로 보존한다 */
+    if (typeof v.toDate === "function") { try { return { timestampValue: v.toDate().toISOString() }; } catch (e) {} }
+    const fields = {};
+    Object.keys(v).forEach((k) => { if (v[k] !== undefined) fields[k] = fsEnc(v[k]); });
+    return { mapValue: { fields } };
+  }
+  return { nullValue: null };
+}
+function fsDec(v) {
+  if (!v || typeof v !== "object") return null;
+  if ("nullValue" in v) return null;
+  if ("stringValue" in v) return v.stringValue;
+  if ("booleanValue" in v) return v.booleanValue;
+  if ("integerValue" in v) return Number(v.integerValue);
+  if ("doubleValue" in v) return Number(v.doubleValue);
+  if ("timestampValue" in v) return v.timestampValue;
+  if ("bytesValue" in v) return v.bytesValue;
+  if ("arrayValue" in v) return ((v.arrayValue && v.arrayValue.values) || []).map(fsDec);
+  if ("mapValue" in v) return fsDecFields((v.mapValue && v.mapValue.fields) || {});
+  if ("referenceValue" in v) return v.referenceValue;
+  if ("geoPointValue" in v) return v.geoPointValue;
+  return null;
+}
+function fsEncFields(o) {
+  const out = {};
+  Object.keys(o || {}).forEach((k) => { if (o[k] !== undefined) out[k] = fsEnc(o[k]); });
+  return out;
+}
+function fsDecFields(f) {
+  const out = {};
+  Object.keys(f || {}).forEach((k) => { out[k] = fsDec(f[k]); });
+  return out;
+}
+
+/* ── 다른 직원이 먼저 고쳤는지 보기 위해 문서별 수정시각을 기억해 둔다 ── */
+const FS_UPDATED_AT = new Map();                 // "컬렉션/문서" → updateTime
+const fsStampKey = (c, id) => c + "/" + id;
+
+/* ── 컬렉션별 "마지막 조회가 성공했는가" — 실패하면 저장을 막는다 ── */
+const FS_LOADED_OK = new Map();                  // 컬렉션 → true/false
+function fsIsLoaded(collectionName) { return FS_LOADED_OK.get(collectionName) === true; }
+
+/* 저장이 막히거나 충돌했을 때 **반드시 직원 눈에 보이게** 알린다.
+   화면 곳곳의 저장 버튼마다 처리하지 않아도 되도록 여기서 한 번에 알린다.
+   (같은 말이 쏟아지지 않도록 3초에 한 번만 띄운다) */
+class FsConflictError extends Error {}
+let fsLastNoticeAt = 0;
+function fsNotify(message) {
+  const now = Date.now();
+  if (now - fsLastNoticeAt < 3000) return;
+  fsLastNoticeAt = now;
+  try { window.alert(message); } catch (e) { console.error(message); }
+}
+
+function fsAssertLoaded(collectionName) {
+  if (FS_LOADED_OK.has(collectionName) && FS_LOADED_OK.get(collectionName) !== true) {
+    fsNotify("자료를 아직 정상적으로 불러오지 못했습니다.\n\n지금 저장하면 화면에 비어 있는 내용이 서버에 덮어써질 수 있어 저장을 멈췄습니다.\n화면 위쪽 경고가 사라진 뒤(자료를 다시 불러온 뒤) 저장해 주세요.");
+    throw new Error("자료를 아직 정상적으로 불러오지 못했습니다. 화면이 갱신된 뒤에 저장해 주세요.");
+  }
+}
+
+/* 다른 직원이 먼저 고쳤을 때 — 덮어쓰지 않고, 최신 내용을 불러온 뒤 알린다 */
+function fsHandleConflict(collectionName, err) {
+  if (!(err instanceof FsConflictError)) return false;
+  fsRefreshCollection(collectionName);
+  fsNotify("다른 직원이 이 자료를 먼저 수정했습니다.\n\n먼저 수정한 내용을 덮어쓰지 않으려고 저장을 멈췄습니다.\n최신 내용을 다시 불러왔으니 확인하신 뒤 다시 저장해 주세요.");
+  return true;
+}
+
+/* ── 문서 ID 만들기 (Firestore 와 같은 20자) ── */
+const FS_ID_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+function fsNewId() {
+  let out = "";
+  const buf = new Uint8Array(20);
+  (window.crypto || window.msCrypto).getRandomValues(buf);
+  for (let i = 0; i < 20; i++) out += FS_ID_CHARS[buf[i] % FS_ID_CHARS.length];
+  return out;
+}
+
+/* ── 목록 전체 받아오기 (쪽 단위로 나눠 받는다) ── */
+async function fsRestList(collectionName) {
+  const headers = await fsHeaders();
+  if (!headers) throw new Error("로그인 확인 전");
+  const out = [];
+  let pageToken = "";
+  for (let guard = 0; guard < 200; guard++) {
+    const url = FS_DOCS_BASE() + "/" + encodeURIComponent(collectionName) +
+      "?pageSize=300" + (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : "");
+    const res = await fetch(url, { headers: headers });
+    if (!res.ok) throw new Error("조회 실패 HTTP " + res.status);
+    const json = await res.json();
+    (json.documents || []).forEach((d) => {
+      const id = String(d.name || "").split("/").pop();
+      if (d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
+      out.push(Object.assign({ id: id }, fsDecFields(d.fields || {})));
+    });
+    pageToken = json.nextPageToken || "";
+    if (!pageToken) break;
+  }
+  return out;
+}
+
+/* ── 문서 하나 받아오기 ── */
+async function fsRestGet(collectionName, id) {
+  const headers = await fsHeaders();
+  if (!headers) throw new Error("로그인 확인 전");
+  const res = await fetch(FS_DOCS_BASE() + "/" + encodeURIComponent(collectionName) + "/" + encodeURIComponent(id), { headers: headers });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error("조회 실패 HTTP " + res.status);
+  const d = await res.json();
+  if (d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
+  return Object.assign({ id: id }, fsDecFields(d.fields || {}));
+}
+
+/* ── 칸 하나로 찾기 ── */
+async function fsRestFindBy(collectionName, field, value) {
+  const headers = await fsHeaders();
+  if (!headers) throw new Error("로그인 확인 전");
+  const res = await fetch(FS_DOCS_BASE() + ":runQuery", {
+    method: "POST", headers: headers,
+    body: JSON.stringify({ structuredQuery: {
+      from: [{ collectionId: collectionName }],
+      where: { fieldFilter: { field: { fieldPath: field }, op: "EQUAL", value: fsEnc(value) } },
+    } }),
+  });
+  if (!res.ok) throw new Error("조회 실패 HTTP " + res.status);
+  const rows = await res.json();
+  const out = [];
+  (Array.isArray(rows) ? rows : []).forEach((r) => {
+    if (!r || !r.document || !r.document.name) return;
+    const id = String(r.document.name).split("/").pop();
+    if (r.document.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), r.document.updateTime);
+    out.push(Object.assign({ id: id }, fsDecFields(r.document.fields || {})));
+  });
+  return out;
+}
+
+/* ── 저장 (보낸 칸만 고친다 — 보내지 않은 칸은 그대로 둔다) ──
+   · serverTimestamp 가 필요한 칸은 서버 시각으로 채운다.
+   · 그 문서를 우리가 불러온 적이 있으면 **그 뒤로 바뀌지 않았을 때만** 저장한다.
+     다른 직원이 먼저 고쳤으면 저장하지 않고 알려 준다. */
+async function fsRestSet(collectionName, id, data, opts) {
+  const o = opts || {};
+  const headers = await fsHeaders();
+  if (!headers) throw new Error("로그인 확인 전");
+  const clean = pruneUndefined({ ...data });
+  delete clean.id;
+
+  /* 서버 시각으로 채울 칸을 가려낸다 */
+  const serverTimeFields = [];
+  Object.keys(clean).forEach((k) => {
+    const v = clean[k];
+    if (v && typeof v === "object" && v.__serverTime === true) { serverTimeFields.push(k); delete clean[k]; }
+  });
+
+  const keys = Object.keys(clean);
+  const write = {
+    update: {
+      name: "projects/" + firebaseConfig.projectId + "/databases/(default)/documents/" + collectionName + "/" + id,
+      fields: fsEncFields(clean),
+    },
+    updateMask: { fieldPaths: keys },       // ← 보낸 칸만 고친다
+  };
+  if (serverTimeFields.length) {
+    write.updateTransforms = serverTimeFields.map((f) => ({ fieldPath: f, setToServerValue: "REQUEST_TIME" }));
+  }
+  /* 불러온 뒤로 바뀌지 않았을 때만 저장한다 — 다른 직원이 먼저 고쳤으면 멈춘다 */
+  const known = FS_UPDATED_AT.get(fsStampKey(collectionName, id));
+  if (o.guard !== false && known && !o.create) write.currentDocument = { updateTime: known };
+
+  const res = await fetch(FS_DOCS_BASE() + ":commit", {
+    method: "POST", headers: headers, body: JSON.stringify({ writes: [write] }),
+  });
+  if (!res.ok) {
+    /* 400/409 가 모두 "충돌"은 아니다 — 서버가 실패 이유를 뭐라고 했는지 보고 구분한다 */
+    let reason = "";
+    try { const j = await res.json(); reason = (j && j.error && (j.error.status || j.error.message)) || ""; } catch (e) {}
+    if (res.status === 409 || /FAILED_PRECONDITION|precondition/i.test(reason)) {
+      throw new FsConflictError("다른 직원이 먼저 수정했습니다.");
+    }
+    throw new Error("저장 실패 HTTP " + res.status + (reason ? " — " + reason : ""));
+  }
+  const j = await res.json().catch(() => null);
+  const wt = j && j.writeResults && j.writeResults[0] && j.writeResults[0].updateTime;
+  if (wt) FS_UPDATED_AT.set(fsStampKey(collectionName, id), wt);
+  else FS_UPDATED_AT.delete(fsStampKey(collectionName, id));   // 모르면 다음 저장 때 다시 확인한다
+}
+
+/* ── 지우기 ── */
+async function fsRestDelete(collectionName, id) {
+  const headers = await fsHeaders();
+  if (!headers) throw new Error("로그인 확인 전");
+  const res = await fetch(FS_DOCS_BASE() + "/" + encodeURIComponent(collectionName) + "/" + encodeURIComponent(id), { method: "DELETE", headers: headers });
+  if (!res.ok && res.status !== 404) throw new Error("삭제 실패 HTTP " + res.status);
+  FS_UPDATED_AT.delete(fsStampKey(collectionName, id));
+}
+
+/* ═══════════ 화면이 쓰는 함수들 (이름·사용법은 전과 같다) ═══════════ */
+
 async function fsAdd(collectionName, data) {
   if (!db) return { id: "local-" + Date.now(), local: true };
+  fsAssertLoaded(collectionName);
   const payload = pruneUndefined({ ...data });
-  if (!payload.createdAt) payload.createdAt = new Date().toISOString(); // orderBy 대상 필드는 항상 보장
-  payload._serverCreatedAt = firebase.firestore.FieldValue.serverTimestamp();
-  const ref = await db.collection(collectionName).add(payload);
-  return { id: ref.id };
+  if (!payload.createdAt) payload.createdAt = new Date().toISOString(); // 정렬 기준 칸은 항상 보장
+  payload._serverCreatedAt = { __serverTime: true };                    // 서버 시각으로 채운다
+  const id = fsNewId();
+  await fsRestSet(collectionName, id, payload, { create: true, guard: false });
+  fsRefreshCollection(collectionName);
+  return { id: id };
 }
+
 async function fsUpdate(collectionName, id, data) {
   if (!db) return;
-  // merge 모드에서 undefined 키를 빼면 "그 필드는 건드리지 않음"이 되어 의도와 일치한다
-  await db.collection(collectionName).doc(id).set(pruneUndefined(data), { merge: true });
+  fsAssertLoaded(collectionName);
+  try {
+    await fsRestSet(collectionName, id, pruneUndefined(data));
+  } catch (e) {
+    fsHandleConflict(collectionName, e);
+    throw e;
+  }
+  fsRefreshCollection(collectionName);
 }
+
 async function fsDelete(collectionName, id) {
   if (!db) return;
-  await db.collection(collectionName).doc(id).delete();
+  fsAssertLoaded(collectionName);
+  try {
+    await fsRestDelete(collectionName, id);
+  } catch (e) {
+    fsHandleConflict(collectionName, e);
+    throw e;
+  }
+  fsRefreshCollection(collectionName);
 }
-// 실시간 구독: onSnapshot으로 목록을 항상 최신 상태로 유지 (연결 안 됐으면 아무 것도 안 함 → 로컬 state만 사용)
-// orderBy를 서버 쿼리에 걸지 않음(createdAt 필드가 없는 기존 문서가 결과에서 통째로 제외되는 것을 방지) — 대신 받은 뒤 클라이언트에서 정렬
+
+/* 목록 불러오기 — 전에는 실시간 구독이었다. 지금은 일반 조회로 받아오고,
+   화면으로 돌아올 때 다시 불러온다(직원이 새로고침할 필요가 없다).
+   ⚠️ 실패하면 onData 를 부르지 않는다 → 화면의 기존 자료가 지워지지 않는다. */
+const FS_REFRESH_MIN_MS = 20000;   // 같은 자료를 20초 안에 거듭 불러오지 않는다
 function fsSubscribe(collectionName, onData, onError) {
   if (!db) return () => {};
-  return db.collection(collectionName).onSnapshot(
-    (snap) => {
-      const list = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+  let stopped = false;
+  let inFlight = false;
+  let lastAt = 0;
+  const run = async (force) => {
+    if (stopped || inFlight) return;
+    if (!force && Date.now() - lastAt < FS_REFRESH_MIN_MS) return;
+    inFlight = true;
+    try {
+      const list = await fsRestList(collectionName);
+      lastAt = Date.now();
+      FS_LOADED_OK.set(collectionName, true);
       list.sort((a, b) => {
         const da = parseCreatedAt(a.createdAt) || new Date(0);
         const db_ = parseCreatedAt(b.createdAt) || new Date(0);
         return db_ - da;
       });
       onData(list);
-    },
-    (err) => {
-      console.error(`${collectionName} 구독 오류:`, err);
-      if (onError) onError(collectionName, err);
+    } catch (err) {
+      FS_LOADED_OK.set(collectionName, false);
+      console.error(collectionName + " 조회 오류:", err);
+      if (onError) onError(collectionName, err);   // ← 기존 자료는 그대로 둔다
+    } finally {
+      inFlight = false;
     }
-  );
+  };
+  run(true);
+  const onBack = () => { if (!document.hidden) run(false); };
+  window.addEventListener("focus", onBack);
+  document.addEventListener("visibilitychange", onBack);
+  if (!fsRefreshers.has(collectionName)) fsRefreshers.set(collectionName, new Set());
+  fsRefreshers.get(collectionName).add(run);
+  return () => {
+    stopped = true;
+    const set = fsRefreshers.get(collectionName);
+    if (set) set.delete(run);
+    window.removeEventListener("focus", onBack);
+    document.removeEventListener("visibilitychange", onBack);
+  };
+}
+/* 저장 직후 **그 자료만** 바로 최신으로 맞춘다 (전체를 다시 읽지 않는다) */
+const fsRefreshers = new Map();   // 컬렉션 → 다시 불러오는 함수들
+function fsRefreshCollection(collectionName) {
+  const set = fsRefreshers.get(collectionName);
+  if (!set) return;
+  set.forEach((fn) => { try { fn(true); } catch (e) {} });
 }
 
 /* ===================== 구글 드라이브 썸네일 변환 ===================== */
@@ -16614,7 +16907,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
        기본값(230원)으로 되돌아갔다. 이제 DB가 원본이고 localStorage는 빠른 표시용 캐시일 뿐. */
     try {
       if (FIREBASE_ENABLED && db) {
-        await db.collection(COLLECTIONS.settings).doc("exchangeRate").set({ ...formatted, savedAt, logs: nextLogs });
+        await fsRestSet(COLLECTIONS.settings, "exchangeRate", { ...formatted, savedAt, logs: nextLogs }, { guard: false });
       }
     } catch (e) {
       console.error("환율 저장 실패:", e);
@@ -16659,9 +16952,9 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
   // 기준정보(물류비/마진율표/관세율/난이도차등율/로고)를 Firestore에서도 불러와 다른 기기와 동기화(최초 1회, 있으면 localStorage 캐시보다 우선 적용)
   useEffect(() => {
     if (!FIREBASE_ENABLED || !db) return;
-    db.collection(COLLECTIONS.settings).doc("pricingConfig").get().then((doc) => {
-      if (!doc.exists) return;
-      const data = doc.data() || {};
+    fsRestGet(COLLECTIONS.settings, "pricingConfig").then((doc) => {
+      if (!doc) return;
+      const data = doc || {};
       if (data.logistics) setLogistics(data.logistics);
       if (data.marginTable) setMarginTable((prev) => ({ ...prev, ...data.marginTable }));
       if (data.customsRates) setCustomsRates((prev) => ({ ...prev, ...data.customsRates }));
@@ -16678,9 +16971,9 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
      DB에 값이 없을 때만(문서 없음) 기존 캐시·기본값을 그대로 둔다. */
   useEffect(() => {
     if (!FIREBASE_ENABLED || !db) return;
-    db.collection(COLLECTIONS.settings).doc("exchangeRate").get().then((doc) => {
-      if (!doc.exists) return;
-      const data = doc.data() || {};
+    fsRestGet(COLLECTIONS.settings, "exchangeRate").then((doc) => {
+      if (!doc) return;
+      const data = doc || {};
       if (data.rmbToKrw) {
         const fromDb = {
           rmbToKrw: String(data.rmbToKrw),
@@ -16700,7 +16993,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
   const saveSettingsConfig = async () => {
     const payload = { logistics, marginTable, customsRates, difficultyMargins, supplierLogo, finishingOptions, shippingFees, shippingFeeNotes, savedAt: nowDateTimeStr() };
     try { localStorage.setItem(PRICING_SETTINGS_KEY, JSON.stringify(payload)); invalidatePricingSettingsCache(payload); } catch (e) { console.error(e); }
-    try { if (FIREBASE_ENABLED && db) await db.collection(COLLECTIONS.settings).doc("pricingConfig").set(payload); } catch (e) { console.error(e); }
+    try { if (FIREBASE_ENABLED && db) await fsRestSet(COLLECTIONS.settings, "pricingConfig", payload, { guard: false }); } catch (e) { console.error(e); }
   };
 
   // 배송비 설정만 별도로 즉시 저장(⚙️ 배송비 설정 모달에서 사용) — 다른 기준정보 항목은 건드리지 않고 배송비만 갱신
@@ -16710,7 +17003,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     const cache = loadPricingSettingsCache() || {};
     const payload = { ...cache, logistics, marginTable, customsRates, difficultyMargins, supplierLogo, finishingOptions, shippingFees: fees, shippingFeeNotes: notes, savedAt: nowDateTimeStr() };
     try { localStorage.setItem(PRICING_SETTINGS_KEY, JSON.stringify(payload)); invalidatePricingSettingsCache(payload); } catch (e) { console.error(e); }
-    try { if (FIREBASE_ENABLED && db) await db.collection(COLLECTIONS.settings).doc("pricingConfig").set(payload); } catch (e) { console.error(e); }
+    try { if (FIREBASE_ENABLED && db) await fsRestSet(COLLECTIONS.settings, "pricingConfig", payload, { guard: false }); } catch (e) { console.error(e); }
     setToast("배송비 설정을 저장했습니다.");
   };
 
@@ -17231,18 +17524,23 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       setFsErrors((prev) => (prev.some((e) => e.collection === collectionName) ? prev : [...prev, { collection: collectionName, message }]));
     };
     let gotAnyResponse = false;
-    const markResponded = (setter) => (list) => { gotAnyResponse = true; setter(list); };
-    const unsub1 = fsSubscribe(COLLECTIONS.sourcing, markResponded((list) => setSourcingItems(list)), handleFsError);
-    const unsub2 = fsSubscribe(COLLECTIONS.proposals, markResponded((list) => setProposalList(list)), handleFsError);
-    const unsub3 = fsSubscribe(COLLECTIONS.clients, markResponded((list) => setClientsList(list)), handleFsError);
-    const unsub4 = fsSubscribe(COLLECTIONS.factories, markResponded((list) => setFactoriesList(list)), handleFsError);
-    const unsub5 = fsSubscribe(COLLECTIONS.products, markResponded((list) => setProductsList(list)), handleFsError);
-    const unsub6 = fsSubscribe(COLLECTIONS.excelArchive, markResponded((list) => setExcelArchiveList(list)), handleFsError);
-    const unsub7 = fsSubscribe(COLLECTIONS.tasks, markResponded((list) => setTaskList(list)), handleFsError);
-    const unsub8 = fsSubscribe(COLLECTIONS.samples, markResponded((list) => setSampleList(list)), handleFsError);
-    const unsub9 = fsSubscribe(COLLECTIONS.sampleStock, markResponded((list) => setSampleStockList(list)), handleFsError);
-    const unsub10 = fsSubscribe(COLLECTIONS.invoices, markResponded((list) => setInvoiceList(list)), handleFsError);
-    const unsub11 = fsSubscribe(COLLECTIONS.docVersions, markResponded((list) => setDocVersions(list)), handleFsError);
+    /* 성공하면 그 자료의 오류 배너를 지운다 — 실패가 끝났는데 경고만 남는 일이 없도록 */
+    const markResponded = (collectionName, setter) => (list) => {
+      gotAnyResponse = true;
+      setFsErrors((prev) => prev.filter((e) => e.collection !== collectionName));
+      setter(list);
+    };
+    const unsub1 = fsSubscribe(COLLECTIONS.sourcing, markResponded(COLLECTIONS.sourcing, (list) => setSourcingItems(list)), handleFsError);
+    const unsub2 = fsSubscribe(COLLECTIONS.proposals, markResponded(COLLECTIONS.proposals, (list) => setProposalList(list)), handleFsError);
+    const unsub3 = fsSubscribe(COLLECTIONS.clients, markResponded(COLLECTIONS.clients, (list) => setClientsList(list)), handleFsError);
+    const unsub4 = fsSubscribe(COLLECTIONS.factories, markResponded(COLLECTIONS.factories, (list) => setFactoriesList(list)), handleFsError);
+    const unsub5 = fsSubscribe(COLLECTIONS.products, markResponded(COLLECTIONS.products, (list) => setProductsList(list)), handleFsError);
+    const unsub6 = fsSubscribe(COLLECTIONS.excelArchive, markResponded(COLLECTIONS.excelArchive, (list) => setExcelArchiveList(list)), handleFsError);
+    const unsub7 = fsSubscribe(COLLECTIONS.tasks, markResponded(COLLECTIONS.tasks, (list) => setTaskList(list)), handleFsError);
+    const unsub8 = fsSubscribe(COLLECTIONS.samples, markResponded(COLLECTIONS.samples, (list) => setSampleList(list)), handleFsError);
+    const unsub9 = fsSubscribe(COLLECTIONS.sampleStock, markResponded(COLLECTIONS.sampleStock, (list) => setSampleStockList(list)), handleFsError);
+    const unsub10 = fsSubscribe(COLLECTIONS.invoices, markResponded(COLLECTIONS.invoices, (list) => setInvoiceList(list)), handleFsError);
+    const unsub11 = fsSubscribe(COLLECTIONS.docVersions, markResponded(COLLECTIONS.docVersions, (list) => setDocVersions(list)), handleFsError);
     // 8초가 지나도 9개 컬렉션 중 단 하나도 응답(성공/실패 무관)이 없으면 — 권한거부 에러조차 안 뜬 것이므로
     // 네트워크/방화벽이 Firestore 접속 자체를 막고 있을 가능성이 높다고 보고 별도로 경고한다.
     const slowTimer = setTimeout(() => { if (FIREBASE_ENABLED && !gotAnyResponse) setFsSlowWarning(true); }, 8000);
@@ -21043,8 +21341,8 @@ async function syncClientContractByName(clientName, signature, signerName) {
     contractExpireAt: addDaysFrom(signedAt.slice(0, 10), CONTRACT_VALID_DAYS), // 계약서 제2조: 체결일로부터 1년
   };
   try {
-    const snap = await db.collection(COLLECTIONS.clients).where("name", "==", name).get();
-    await Promise.all(snap.docs.map((d) => d.ref.update(patch)));
+    const rows = await fsRestFindBy(COLLECTIONS.clients, "name", name);
+    await Promise.all(rows.map((r) => fsRestSet(COLLECTIONS.clients, r.id, patch, { guard: false })));
   } catch (e) {
     console.error("업체 계약상태 동기화 실패", e);
   }
@@ -22371,27 +22669,39 @@ function Root() {
        예전에는 비밀번호까지 든 계정 목록이 모든 브라우저로 내려왔다. 이제는
        로그인한 직원만 (비밀번호가 빠진) 목록을 읽는다 (15차 §66). */
     if (VIA_SERVER && !roleUser) { setAccountsState({ loaded: true, error: "" }); return; }
-    const unsub = db.collection(COLLECTIONS.accounts).onSnapshot(
-      (snap) => {
-        if (snap.empty) {
+    /* 계정 목록도 일반 조회로 받아온다 (실시간 구독을 쓰지 않는다).
+       ⚠️ 실패하면 기존 목록을 그대로 두고 실패로 표시한다 — 0건으로 덮지 않는다. */
+    let stopped = false;
+    const loadAccountsFromServer = async () => {
+      if (stopped) return;
+      try {
+        const list = await fsRestList(COLLECTIONS.accounts);
+        if (stopped) return;
+        if (!list.length && !VIA_SERVER) {
           const seed = loadAccounts();
-          seed.forEach((acc) => { db.collection(COLLECTIONS.accounts).doc(acc.id).set(acc).catch((e) => console.error(e)); });
+          for (const acc of seed) {
+            try { await fsRestSet(COLLECTIONS.accounts, acc.id, acc, { guard: false }); } catch (e) { console.error(e); }
+          }
           setAccounts(seed);
         } else {
-          const list = snap.docs.map((d) => ({ ...d.data(), id: d.id }))
-            .filter((a) => !VIA_SERVER || a.active !== false);   // 사용중지는 목록에서 뺀다(기록은 남는다)
-          setAccounts(list);
-          /* 받아온 계정 목록을 이 브라우저에 캐시해 둔다 — 다음 접속 때 네트워크가 느려
-             서버 응답이 늦어도, 한 번이라도 받아본 PC라면 직원 계정으로 바로 로그인할 수 있다. */
-          if (!VIA_SERVER) saveAccounts(list);   // 서버 경유 모드에서는 브라우저에 남기지 않는다
+          const shown = list.filter((a) => !VIA_SERVER || a.active !== false); // 사용중지는 목록에서 뺀다(기록은 남는다)
+          setAccounts(shown);
+          if (!VIA_SERVER) saveAccounts(shown);   // 서버 경유 모드에서는 브라우저에 남기지 않는다
         }
         setAccountsState({ loaded: true, error: "" });
-      },
-      (err) => {
-        console.error("accounts 구독 오류:", err);
+      } catch (err) {
+        if (stopped) return;
+        console.error("계정 목록 조회 오류:", err);
         setAccountsState({ loaded: false, error: (err && err.message) || "계정 목록을 불러오지 못했습니다." });
       }
-    );
+    };
+    loadAccountsFromServer();
+    const onBackAcc = () => { if (!document.hidden) loadAccountsFromServer(); };
+    window.addEventListener("focus", onBackAcc);
+    const unsub = () => {
+      stopped = true;
+      window.removeEventListener("focus", onBackAcc);
+    };
     return () => unsub();
   }, [VIA_SERVER ? !!roleUser : false]);
 
@@ -22477,7 +22787,7 @@ function Root() {
       return next;
     });
     if (FIREBASE_ENABLED && db) {
-      try { await db.collection(COLLECTIONS.accounts).doc(acc.id).set(acc); } catch (e) { console.error(e); }
+      try { await fsRestSet(COLLECTIONS.accounts, acc.id, acc, { guard: false }); } catch (e) { console.error(e); }
     }
   };
   const deleteAccount = async (id) => {
@@ -22497,7 +22807,7 @@ function Root() {
       return next;
     });
     if (FIREBASE_ENABLED && db) {
-      try { await db.collection(COLLECTIONS.accounts).doc(id).delete(); } catch (e) { console.error(e); }
+      try { await fsRestDelete(COLLECTIONS.accounts, id); } catch (e) { console.error(e); }
     }
   };
 

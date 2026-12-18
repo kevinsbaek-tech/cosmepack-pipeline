@@ -1,0 +1,237 @@
+/* 일반 조회(HTTPS) 자료 계층 — 실제 DB 상대 시험 (시험 환경 전용)
+ *
+ *  운영 DB 를 건드리지 않는다. 로컬 Firestore 에뮬레이터에 **운영과 같은 보안 규칙**을 올리고,
+ *  index.html 에서 떼어낸 진짜 자료 계층 코드로 읽고 쓴다.
+ *
+ *  확인하는 것 (대표님 지시서 5항)
+ *    · 일반 조회 정상 작동
+ *    · 조회 실패 및 연결 끊김 → 기존 자료를 지우지 않는다
+ *    · 여러 직원의 동시 수정과 저장 → 먼저 고친 자료를 덮어쓰지 않는다
+ *    · 기존 데이터 보존 → 보낸 칸만 고친다
+ *    · 관리자 및 일반 직원 권한
+ *
+ *  돌리는 법 (CI):
+ *    npx firebase emulators:exec --only firestore --project cosmepack-rules-test \
+ *      --config test-auth/firebase.json "node test-auth/tests/rest-e2e.mjs"
+ */
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import assert from "node:assert";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(HERE, "..", "..");
+const PROJECT = process.env.GCLOUD_PROJECT || "cosmepack-rules-test";
+const EMU = process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+const SRC = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+
+/* ── index.html 에서 자료 계층을 그대로 떼어낸다 ── */
+function cut(startMark, endMark) {
+  const i = SRC.indexOf(startMark);
+  if (i < 0) throw new Error("찾지 못함: " + startMark);
+  const j = SRC.indexOf(endMark, i);
+  return SRC.slice(i, j);
+}
+function cutNamed(name) {
+  const m = new RegExp("(^|\\n)(async\\s+)?function\\s+" + name + "\\s*\\(").exec(SRC);
+  if (!m) throw new Error("함수를 찾지 못함: " + name);
+  const start = m.index + (m[1] ? 1 : 0);
+  let i = SRC.indexOf("{", SRC.indexOf("(", start));
+  let depth = 0;
+  for (; i < SRC.length; i++) {
+    if (SRC[i] === "{") depth++;
+    else if (SRC[i] === "}") { depth--; if (depth === 0) break; }
+  }
+  return SRC.slice(start, i + 1);
+}
+const LAYER = cutNamed("pruneUndefined") + "\n" + cutNamed("parseCreatedAt") + "\n" +
+  cut("const FS_HOST = ()", "/* ===================== 구글 드라이브 썸네일 변환");
+
+/* ── 에뮬레이터가 받아 주는 직원 토큰 (서명 없는 시험용) ── */
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+function staffToken(uid, role) {
+  const now = Math.floor(Date.now() / 1000);
+  return [
+    b64({ alg: "none", typ: "JWT" }),
+    b64({
+      iss: "https://securetoken.google.com/" + PROJECT, aud: PROJECT,
+      sub: uid, user_id: uid, auth_time: now, iat: now, exp: now + 3600,
+      staff: true, provider: "cosmepack-staff", role: role,
+      firebase: { sign_in_provider: "custom", identities: {} },
+    }),
+    "",
+  ].join(".");
+}
+
+/* ── 자료 계층을 한 벌 만든다 (직원 한 명에 해당) ── */
+function makeClient(token) {
+  const sandbox = {
+    console, JSON, Object, Array, String, Number, Boolean, Math, Date, Map, Set, Error, Promise,
+    isNaN, parseInt, parseFloat, encodeURIComponent, decodeURIComponent, Uint8Array, Buffer,
+    setTimeout, clearTimeout, fetch,
+    db: {},
+    USE_EMULATOR: true,
+    FS_EMULATOR_HOST: "http://" + EMU,
+    firebaseConfig: { projectId: PROJECT },
+    auth: { currentUser: token ? { getIdToken: async () => token } : null },
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    window: {
+      addEventListener() {}, removeEventListener() {},
+      alert() {},
+      crypto: { getRandomValues: (a) => { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return a; } },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(LAYER, sandbox, { filename: "index.html(자료계층)" });
+  return sandbox;
+}
+
+/* ── 규칙을 거치지 않고 밑자료를 깔기 위한 관리 통로 ── */
+async function seed(collection, id, fields) {
+  const res = await fetch(
+    `http://${EMU}/v1/projects/${PROJECT}/databases/(default)/documents/${collection}/${id}`,
+    { method: "PATCH", headers: { authorization: "Bearer owner", "content-type": "application/json" }, body: JSON.stringify({ fields }) },
+  );
+  if (!res.ok) throw new Error("밑자료 넣기 실패 " + res.status + " " + (await res.text()));
+}
+const S = (v) => ({ stringValue: v });
+
+let pass = 0;
+const fails = [];
+async function ok(name, fn) {
+  try { await fn(); pass++; console.log("  ✓ " + name); }
+  catch (e) { fails.push(name + " — " + ((e && e.message) || e)); console.log("  ✗ " + name); }
+}
+
+/* ══════════════════════ 시험 ══════════════════════ */
+console.log("\n일반 조회 자료 계층 — 실제 DB(에뮬레이터) 시험\n");
+
+await seed("clients", "c1", { name: S("가나다화장품"), memo: S("원래 메모"), phone: S("010-0000-0000") });
+await seed("clients", "c2", { name: S("라마바코스메틱"), memo: S("둘째") });
+await seed("proposals", "p1", { title: S("제안서 하나"), clientId: S("c1") });
+
+const 관리자 = makeClient(staffToken("baek", "admin"));
+const 직원 = makeClient(staffToken("lee", "staff"));
+const 비로그인 = makeClient(null);
+
+await ok("1 직원 토큰으로 목록이 정상 조회된다", async () => {
+  const list = await 관리자.fsRestList("clients");
+  assert.equal(list.length, 2);
+  assert.ok(list.find((x) => x.id === "c1" && x.name === "가나다화장품"));
+});
+
+await ok("2 일반 직원도 업무 자료를 조회한다", async () => {
+  const list = await 직원.fsRestList("proposals");
+  assert.equal(list.length, 1);
+  assert.equal(list[0].title, "제안서 하나");
+});
+
+await ok("3 ★로그인하지 않으면 자료를 읽지 못한다", async () => {
+  let blocked = false;
+  try { await 비로그인.fsRestList("clients"); } catch (e) { blocked = true; }
+  assert.ok(blocked, "로그인 없이 자료가 읽혔다");
+});
+
+await ok("4 ★자료가 없는 컬렉션은 0건으로 돌아온다 (실패가 아니다)", async () => {
+  const list = await 관리자.fsRestList("samples");
+  assert.ok(Array.isArray(list));
+  assert.equal(list.length, 0);
+});
+
+await ok("5 저장한 내용이 실제로 반영된다", async () => {
+  await 관리자.fsRestSet("clients", "c1", { memo: "고친 메모" }, { guard: false });
+  const again = await 관리자.fsRestGet("clients", "c1");
+  assert.equal(again.memo, "고친 메모");
+});
+
+await ok("6 ★보낸 칸만 고치고 나머지 칸은 그대로 남는다", async () => {
+  const before = await 관리자.fsRestGet("clients", "c1");
+  await 관리자.fsRestSet("clients", "c1", { memo: "또 고침" });
+  const after = await 관리자.fsRestGet("clients", "c1");
+  assert.equal(after.memo, "또 고침");
+  assert.equal(after.name, before.name, "이름 칸이 사라졌다");
+  assert.equal(after.phone, before.phone, "연락처 칸이 사라졌다");
+});
+
+await ok("7 ★두 직원이 같은 자료를 고치면 나중 저장이 덮어쓰지 않는다", async () => {
+  await seed("clients", "c3", { name: S("동시수정시험"), memo: S("처음") });
+  const a = await 관리자.fsRestList("clients");      // 관리자가 불러온다
+  const b = await 직원.fsRestList("clients");        // 직원도 같은 시점에 불러온다
+  assert.ok(a.find((x) => x.id === "c3") && b.find((x) => x.id === "c3"));
+
+  await 관리자.fsRestSet("clients", "c3", { memo: "관리자가 먼저 고침" });   // 먼저 저장 → 성공
+
+  let conflict = false;
+  try { await 직원.fsRestSet("clients", "c3", { memo: "직원이 나중에 고침" }); }
+  catch (e) { conflict = /먼저 수정/.test(e.message); }
+  assert.ok(conflict, "나중 저장이 앞선 수정을 덮어썼다");
+
+  const now = await 관리자.fsRestGet("clients", "c3");
+  assert.equal(now.memo, "관리자가 먼저 고침", "앞선 수정 내용이 사라졌다");
+});
+
+await ok("8 다시 불러온 뒤에는 정상적으로 저장된다", async () => {
+  await 직원.fsRestList("clients");                                    // 최신 상태를 다시 받는다
+  await 직원.fsRestSet("clients", "c3", { memo: "직원이 다시 고침" });   // 이제는 성공해야 한다
+  const now = await 관리자.fsRestGet("clients", "c3");
+  assert.equal(now.memo, "직원이 다시 고침");
+});
+
+await ok("9 서버 시각이 필요한 칸이 실제로 채워진다", async () => {
+  const r = await 관리자.fsAdd("clients", { name: "새 업체", createdAt: new Date().toISOString() });
+  const made = await 관리자.fsRestGet("clients", r.id);
+  assert.ok(made, "새로 만든 자료를 찾지 못했다");
+  assert.ok(made._serverCreatedAt, "서버 시각 칸이 비어 있다");
+  await 관리자.fsRestDelete("clients", r.id);
+});
+
+await ok("10 ★연결이 끊기면 예외가 나고 기존 자료는 그대로다", async () => {
+  const 끊김 = makeClient(staffToken("baek", "admin"));
+  끊김.FS_EMULATOR_HOST = "http://127.0.0.1:65533";       // 아무도 없는 주소
+  let dataCalls = 0, errCalls = 0;
+  const stop = 끊김.fsSubscribe("clients", () => { dataCalls++; }, () => { errCalls++; });
+  await new Promise((r) => setTimeout(r, 800));
+  stop();
+  assert.equal(dataCalls, 0, "연결이 끊겼는데 목록을 덮어썼다");
+  assert.equal(errCalls, 1, "연결 끊김을 알리지 않았다");
+  const 살아있는 = await 관리자.fsRestList("clients");
+  assert.ok(살아있는.length >= 3, "원래 자료가 줄었다");
+});
+
+await ok("11 ★조회가 실패한 자료는 저장이 막힌다", async () => {
+  const 끊김 = makeClient(staffToken("baek", "admin"));
+  끊김.FS_EMULATOR_HOST = "http://127.0.0.1:65533";
+  const stop = 끊김.fsSubscribe("clients", () => {}, () => {});
+  await new Promise((r) => setTimeout(r, 800));
+  stop();
+  const before = await 관리자.fsRestGet("clients", "c1");
+  let blocked = false;
+  try { await 끊김.fsUpdate("clients", "c1", { memo: "빈 화면 덮어쓰기" }); }
+  catch (e) { blocked = /불러오지 못했습니다/.test(e.message); }
+  assert.ok(blocked, "실패 상태인데 저장이 막히지 않았다");
+  const now = await 관리자.fsRestGet("clients", "c1");
+  assert.equal(now.memo, before.memo, "기존 내용이 덮어써졌다");
+});
+
+await ok("12 ★직원 인증정보(staff_secrets)는 직원도 읽지 못한다", async () => {
+  await seed("staff_secrets", "someone", { role: S("staff") });
+  let blocked = false;
+  try { await 관리자.fsRestList("staff_secrets"); } catch (e) { blocked = true; }
+  assert.ok(blocked, "인증정보 저장소가 브라우저에서 읽혔다");
+});
+
+await ok("13 삭제가 정상 작동한다", async () => {
+  await seed("clients", "zz", { name: S("지울 업체") });
+  await 관리자.fsRestDelete("clients", "zz");
+  assert.equal(await 관리자.fsRestGet("clients", "zz"), null);
+});
+
+console.log("");
+console.log("실제 DB 시험 — 통과 " + pass + "건 / 실패 " + fails.length + "건");
+if (fails.length) {
+  for (const x of fails) console.log("  실패: " + x);
+  process.exit(1);
+}
+console.log("이상 없음");
