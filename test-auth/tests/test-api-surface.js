@@ -177,10 +177,13 @@ async function call(h, req) {
   });
 
   /* ── 로그인 ── */
-  await okAsync("5 안전한 해시로 옮기기 전에는 로그인 불가 → 토큰 안 나감", async () => {
+  await okAsync("5 전환 전 계정으로는 로그인 불가 → 토큰 안 나감", async () => {
     caller = null; minted = 0;
     const r = await call(handlers.staffLogin, { body: { username: "zzadmin", password: "무엇이든" } });
-    assert.equal(r.statusCode, 409, "상태 " + r.statusCode);
+    /* 잠긴 저장소에 자리가 없으면 401(아이디 존재 여부를 숨긴다),
+       자리는 있고 비밀번호만 옮겨지지 않았으면 409(다시 설정 안내).
+       어느 쪽이든 토큰은 나가지 않아야 한다. */
+    assert.ok(r.statusCode === 401 || r.statusCode === 409, "상태 " + r.statusCode);
     assert.equal(minted, 0, "토큰이 발급되었다");
     assert.ok(!r.body.token, "응답에 토큰이 들어 있다");
   });
