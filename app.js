@@ -692,13 +692,16 @@
     if (!res.ok) throw new Error("변경분 조회 실패 HTTP " + res.status);
     const rows = await res.json();
     const out = [];
+    let readTime = "";
     (Array.isArray(rows) ? rows : []).forEach((r) => {
-      if (!r || !r.document || !r.document.name) return;
+      if (!r) return;
+      if (r.readTime && r.readTime > readTime) readTime = r.readTime;
+      if (!r.document || !r.document.name) return;
       const id = String(r.document.name).split("/").pop();
       if (r.document.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), r.document.updateTime);
       out.push(Object.assign({ id }, fsDecFields(r.document.fields || {})));
     });
-    return { rows: out, 너무많음: out.length >= FS_DELTA_LIMIT };
+    return { rows: out, readTime, 너무많음: out.length >= FS_DELTA_LIMIT };
   }
   async function fsRestGet(collectionName, id) {
     const headers = await fsHeaders();
@@ -863,29 +866,26 @@
       });
       return 늦은것;
     };
+    const FS_MARK_BEGIN = "1970-01-01T00:00:00.000000Z";
     const 전체받기 = async () => {
       const list = await fsRestList(collectionName);
       current = 정렬(list);
-      mark = 가장늦은표시(list);
+      mark = 가장늦은표시(list) || FS_MARK_BEGIN;
       lastFullAt = Date.now();
       deltaFails = 0;
       FS_LOADED_OK.set(collectionName, true);
       onData(current);
     };
     const 변경분받기 = async () => {
-      if (!mark) {
-        await 전체받기();
-        return;
-      }
-      const { rows, 너무많음 } = await fsRestChangedSince(collectionName, mark);
+      const { rows, readTime, 너무많음 } = await fsRestChangedSince(collectionName, mark || FS_MARK_BEGIN);
       if (너무많음) {
         await 전체받기();
         return;
       }
       deltaFails = 0;
+      const 새기준 = readTime || 가장늦은표시(rows);
+      if (새기준 && 새기준 > mark) mark = 새기준;
       if (!rows.length) return;
-      const 새표시 = 가장늦은표시(rows);
-      if (새표시 && 새표시 > mark) mark = 새표시;
       const 묶음 = new Map(current.map((x) => [x.id, x]));
       rows.forEach((r) => 묶음.set(r.id, r));
       current = 정렬([...묶음.values()]);
