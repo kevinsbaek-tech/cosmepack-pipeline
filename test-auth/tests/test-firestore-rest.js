@@ -146,6 +146,40 @@ const token = async () => "ZZ-가짜토큰";
   });
 
   /* ── 결과 ── */
+  /* ── 칸 값으로 문서 찾기 — 운영 accounts 는 문서번호가 아이디가 아니다 ── */
+  await ok("13 아이디로 찾을 때 runQuery 로 보내고 문서번호까지 돌려준다", async () => {
+    const f = fakeFetch({
+      status: 200,
+      body: [{ document: {
+        name: "projects/p/databases/(default)/documents/accounts/acc-1785819837125",
+        fields: { username: { stringValue: "백상선" }, role: { stringValue: "admin" } },
+      } }],
+    });
+    const fsdb = makeFirestoreRest("p", token, f);
+    const got = await fsdb.findOneBy("accounts", "username", "백상선");
+    assert.ok(f.calls[0].url.indexOf(":runQuery") >= 0, "runQuery 주소가 아니다");
+    const body = JSON.parse(f.calls[0].opts.body);
+    assert.equal(body.structuredQuery.where.fieldFilter.field.fieldPath, "username");
+    assert.deepEqual(body.structuredQuery.where.fieldFilter.value, { stringValue: "백상선" });
+    assert.equal(body.structuredQuery.limit, 1);
+    assert.equal(got.id, "acc-1785819837125");
+    assert.equal(got.role, "admin");
+  });
+
+  await ok("14 찾는 문서가 없으면 null 이다", async () => {
+    const fsdb = makeFirestoreRest("p", token, fakeFetch({ status: 200, body: [{ readTime: "x" }] }));
+    assert.equal(await fsdb.findOneBy("accounts", "username", "없는사람"), null);
+  });
+
+  await ko_auth_header_check();
+  async function ko_auth_header_check() {
+    await ok("15 찾을 때도 토큰을 붙인다", async () => {
+      const f = fakeFetch({ status: 200, body: [] });
+      await makeFirestoreRest("p", token, f).findOneBy("accounts", "username", "아무개");
+      assert.equal(f.calls[0].opts.headers.authorization, "Bearer ZZ-가짜토큰");
+    });
+  }
+
   console.log("");
   console.log("Firestore REST 층 — 통과 " + pass + "건 / 실패 " + fails.length + "건");
   if (fails.length) {
@@ -153,4 +187,5 @@ const token = async () => "ZZ-가짜토큰";
     process.exit(1);
   }
   console.log("이상 없음");
+
 })();

@@ -117,6 +117,36 @@ function makeFirestoreRest(projectId, getToken, fetchImpl) {
       if (!res.ok) throw new FirestoreRestError(res.status, await res.text(), "저장");
     },
 
+    /**
+     * 한 칸의 값이 같은 문서 하나를 찾는다. 없으면 null.
+     * ⚠️ 운영의 accounts 는 문서 번호가 아이디가 아니라 acc-… 꼴이라,
+     *    아이디로 찾으려면 이 길이 필요하다.
+     */
+    async findOneBy(collection, field, value) {
+      const res = await doFetch(root + ":runQuery", {
+        method: "POST",
+        headers: await headers(),
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: collection }],
+            where: { fieldFilter: { field: { fieldPath: field }, op: "EQUAL", value: encode(value) } },
+            limit: 1,
+          },
+        }),
+      });
+      const text = await res.text();
+      if (!res.ok) throw new FirestoreRestError(res.status, text, "검색");
+      let rows = [];
+      try { rows = JSON.parse(text); } catch (e) { rows = []; }
+      for (const r of rows || []) {
+        if (r && r.document && r.document.name) {
+          const id = String(r.document.name).split("/").pop();
+          return Object.assign({ id }, decodeFields(r.document.fields || {}));
+        }
+      }
+      return null;
+    },
+
     /** 새 문서를 만든다(ID 는 Firestore 가 정한다). */
     async create(collection, data) {
       const res = await doFetch(root + "/" + encodeURIComponent(collection), {

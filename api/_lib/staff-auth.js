@@ -26,6 +26,15 @@
 
 const { verifyPassword, hashPassword, normLogin, dummyVerify } = require("./password");
 
+/** 글자 두 개를 길이에 상관없이 같은 시간 들여 비교한다 */
+function sameSecret(a, b) {
+  const x = String(a || ""), y = String(b || "");
+  let diff = x.length ^ y.length;
+  const n = Math.max(x.length, y.length);
+  for (let i = 0; i < n; i++) diff |= (x.charCodeAt(i) || 0) ^ (y.charCodeAt(i) || 0);
+  return diff === 0 && x.length > 0;
+}
+
 /** 토큰에 넣을 수 있는 권한 — 이 둘 말고는 받지 않는다 */
 const ROLES = Object.freeze(["admin", "staff"]);
 
@@ -81,7 +90,35 @@ async function staffLogin(input, deps) {
     return { ok: false, status: 403, code: "INACTIVE", message: "사용이 중지된 계정입니다. 관리자에게 문의해주세요." };
   }
 
-  const check = await verifyPassword(password, account.secretHash);
+  /* ★ 전환 대상만 들어온다.
+     잠긴 저장소(staff_secrets)에 자리가 없는 아이디는 로그인시키지 않는다.
+     쓰지 않는 기본 계정과, 바깥에서 accounts 에 몰래 끼워 넣은 계정을 함께 막는다.
+     (전환 기간에도 accounts 는 익명으로 고칠 수 있기 때문이다) */
+  if (!account.secretExists) {
+    await dummyVerify();
+    await deps.recordAttempt(username, false);
+    await deps.log({ event: "login_fail", reason: "not_enrolled", username, at: now });
+    return { ok: false, status: 401, code: "NO_ACCOUNT", message: "아이디 또는 비밀번호가 올바르지 않습니다." };
+  }
+
+  let check = await verifyPassword(password, account.secretHash);
+
+  /* ── 전환 1회 — 직원은 아무것도 하지 않는다 ──
+     자리는 있는데 아직 비밀번호가 옮겨지지 않은 상태라면, 지금까지 쓰던
+     비밀번호가 맞을 때 그 자리에서 Argon2id 로 바꿔 저장한다. 한 번 옮기면
+     해시가 생기므로 이 길은 다시 쓰이지 않는다.
+     환경변수 ALLOW_LEGACY_MIGRATION=0 으로 언제든 닫을 수 있다. */
+  if (!check.ok && check.kind === "none" && deps.allowLegacyMigration !== false) {
+    if (sameSecret(password, account.legacyPassword)) {
+      try {
+        await deps.putSecretHash(username, await hashPassword(password));
+        await deps.log({ event: "legacy_migrated", username, at: now });
+        check = { ok: true, kind: "argon2id" };
+      } catch (e) {
+        await deps.log({ event: "legacy_migrate_failed", username, at: now });
+      }
+    }
+  }
 
   /* 평문·SHA-256 으로 남아 있는 계정 — 통과시키지 않는다 (§320).
      대표님이 계정관리에서 비밀번호를 다시 정하면 그때 Argon2id 로 저장된다. */
