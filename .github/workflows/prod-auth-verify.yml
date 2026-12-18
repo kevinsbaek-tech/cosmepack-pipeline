@@ -134,6 +134,22 @@ jobs:
       - name: 바깥에서 api 주소를 직접 부르면 어떻게 되는지
         run: node test-auth/tests/test-api-surface.js
 
+      - name: 자바 준비 (Firestore 에뮬레이터용)
+        if: matrix.node == 22
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 보안 규칙 시험 (에뮬레이터 — 전환 규칙·최종 규칙)
+        if: matrix.node == 22
+        run: |
+          npm install --no-save @firebase/rules-unit-testing firebase-tools
+          npx firebase emulators:exec --only firestore \
+            --project cosmepack-rules-test \
+            --config test-auth/firebase.json \
+            "node test-auth/tests/rules.spec.mjs"
+
       - name: 결과 요약
         if: always()
         run: |
