@@ -32,6 +32,7 @@ on:
       - cost-leak-fix
       - precompile
       - allowlist
+      - paging
   pull_request:
     branches:
       - main

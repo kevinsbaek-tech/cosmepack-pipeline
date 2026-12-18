@@ -318,6 +318,112 @@ async function ok(name, fn) {
     assert.ok(크기들[크기들.length - 1] >= 5, "너무 잘게 쪼갰다");
   });
 
+  /* ── 18~ : 느린 회선에서도 요청 수가 폭증하지 않는다 (운영에서 확인한 문제) ── */
+  await ok("18 ★잘 되면 한 번에 받는 양을 단계적으로 늘린다", async () => {
+    const 크기들 = [];
+    const f = fakeFetch((url, o, n) => {
+      크기들.push(Number((/pageSize=(\d+)/.exec(url) || [])[1]));
+      return { status: 200, body: n < 8
+        ? { documents: [{ name: "x/y/c/d" + n, fields: {} }], nextPageToken: "T" + n }
+        : { documents: [{ name: "x/y/c/last", fields: {} }] } };
+    });
+    const env = makeEnv(f);
+    await env.fsRestList("proposals");
+    assert.ok(크기들.length >= 8, "쪽을 충분히 받지 않았다");
+    assert.ok(크기들[크기들.length - 1] > 크기들[0], "양을 늘리지 않았다: " + 크기들.join(","));
+    assert.ok(Math.max(...크기들) <= 300, "윗값을 넘었다: " + 크기들.join(","));
+  });
+
+  await ok("19 ★끊겼다가 살아나면 다시 늘어난다 (5건씩 수십 번 부르지 않는다)", async () => {
+    const 크기들 = [];
+    const f = fakeFetch((url, o, n) => {
+      const sz = Number((/pageSize=(\d+)/.exec(url) || [])[1]);
+      크기들.push(sz);
+      if (n <= 2) throw new Error("Failed to fetch");          // 처음 두 번 끊긴다
+      return { status: 200, body: n < 10
+        ? { documents: [{ name: "x/y/c/d" + n, fields: {} }], nextPageToken: "T" + n }
+        : { documents: [] } };
+    });
+    const env = makeEnv(f);
+    await env.fsRestList("proposals");
+    const 줄어든값 = Math.min(...크기들);
+    const 마지막 = 크기들[크기들.length - 1];
+    assert.ok(줄어든값 < 100, "끊겼는데 양을 줄이지 않았다: " + 크기들.join(","));
+    assert.ok(마지막 > 줄어든값, "살아났는데 양이 그대로다: " + 크기들.join(","));
+  });
+
+  await ok("20 ★지난번에 잘 되던 양을 기억해 다음 조회에 쓴다", async () => {
+    let 첫조회끝 = false;
+    const 크기들 = [];
+    const f = fakeFetch((url, o, n) => {
+      const sz = Number((/pageSize=(\d+)/.exec(url) || [])[1]);
+      크기들.push(sz);
+      if (!첫조회끝 && n <= 2) throw new Error("Failed to fetch");
+      return { status: 200, body: { documents: [] } };
+    });
+    const env = makeEnv(f);
+    await env.fsRestList("proposals");
+    첫조회끝 = true;
+    const 첫번째마지막 = 크기들[크기들.length - 1];
+    크기들.length = 0;
+    await env.fsRestList("proposals");
+    assert.equal(크기들[0], 첫번째마지막, "지난번에 잘 되던 양으로 시작하지 않았다");
+  });
+
+  await ok("21 ★쪽이 겹쳐도 같은 자료를 두 번 담지 않는다", async () => {
+    const f = fakeFetch((url, o, n) => ({ status: 200, body: n === 1
+      ? { documents: [{ name: "x/y/c/a", fields: {} }, { name: "x/y/c/b", fields: {} }], nextPageToken: "T1" }
+      : { documents: [{ name: "x/y/c/b", fields: {} }, { name: "x/y/c/c", fields: {} }] } }));
+    const env = makeEnv(f);
+    const list = await env.fsRestList("clients");
+    assert.deepEqual(list.map((x) => x.id).sort(), ["a", "b", "c"], "중복이 섞였다: " + list.map((x) => x.id).join(","));
+  });
+
+  await ok("22 ★한 쪽이라도 끝내 실패하면 일부만 돌려주지 않는다", async () => {
+    const f = fakeFetch((url, o, n) => {
+      if (n === 1) return { status: 200, body: { documents: [{ name: "x/y/c/a", fields: {} }], nextPageToken: "T1" } };
+      throw new Error("Failed to fetch");                      // 둘째 쪽은 끝내 실패
+    });
+    const env = makeEnv(f);
+    let 부분결과 = null, 실패함 = false;
+    try { 부분결과 = await env.fsRestList("clients"); } catch (e) { 실패함 = true; }
+    assert.ok(실패함, "일부만 받고도 성공으로 돌려줬다");
+    assert.equal(부분결과, null, "일부 목록이 화면으로 나갔다");
+  });
+
+  await ok("23 ★무한히 다시 시도하지 않는다", async () => {
+    let 횟수 = 0;
+    const f = fakeFetch(() => { 횟수++; throw new Error("Failed to fetch"); });
+    const env = makeEnv(f);
+    try { await env.fsRestList("clients"); } catch (e) {}
+    assert.ok(횟수 <= 4, "한 쪽에 " + 횟수 + "번이나 다시 시도했다");
+  });
+
+  /* ── 24. 실제 상황 흉내 — 느린 회선에서 제안서 470건을 받을 때 요청 수 ── */
+  await ok("24 ★느린 회선에서도 요청 수가 폭증하지 않는다", async () => {
+    const 전체 = 470;
+    let 남은 = 전체;
+    let 요청수 = 0;
+    const f = fakeFetch((url) => {
+      요청수++;
+      const sz = Number((/pageSize=(\d+)/.exec(url) || [])[1]);
+      /* 느린 회선 흉내: 한 번에 50건을 넘게 달라고 하면 끊긴다 */
+      if (sz > 50) throw new Error("Failed to fetch");
+      const n = Math.min(sz, 남은);
+      남은 -= n;
+      const docs = [];
+      for (let i = 0; i < n; i++) docs.push({ name: "x/y/proposals/d" + (전체 - 남은 - n + i), fields: {} });
+      return { status: 200, body: 남은 > 0 ? { documents: docs, nextPageToken: "T" + 남은 } : { documents: docs } };
+    });
+    const env = makeEnv(f);
+    const list = await env.fsRestList("proposals");
+    assert.equal(list.length, 전체, "자료가 누락됐다: " + list.length + "건");
+    /* 고치기 전에는 한 번 줄어든 양이 끝까지 유지됐다 (운영에서 5건까지 떨어졌다).
+       5건씩이면 470건에 94번이 필요하다. 지금은 성공하면 다시 늘어난다. */
+    assert.ok(요청수 <= 30, "요청이 너무 많다: " + 요청수 + "번");
+    console.log("      · 470건을 요청 " + 요청수 + "번에 받아옴 (줄어든 양이 유지되면 94번)");
+  });
+
   console.log("");
   console.log("일반 조회 자료 계층 — 통과 " + pass + "건 / 실패 " + fails.length + "건");
   if (fails.length) {

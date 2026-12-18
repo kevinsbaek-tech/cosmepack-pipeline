@@ -732,7 +732,13 @@ function fsNewId() {
 const FS_MAX_PARALLEL = 2;      // 동시에 부르는 자료 수
 const FS_PAGE_START = 100;      // 한 번에 받아오는 문서 수 (처음)
 const FS_PAGE_MIN = 5;          // 끊길 때 줄여 가는 바닥값
+const FS_PAGE_MAX = 300;        // 잘 될 때 늘려 가는 윗값 (Firestore 가 응답 크기로 한 번 더 조절한다)
+const FS_GROW_AFTER = 2;        // 연속 이만큼 성공하면 한 번에 받는 양을 늘린다
 const FS_TRY_MAX = 4;           // 한 쪽당 다시 시도하는 횟수
+
+/* 컬렉션마다 "지난번에 잘 되던 양"을 기억해 둔다 — 느린 회선(중국)에서 매번
+   100건부터 다시 더듬지 않도록. 빠른 회선에서는 금방 다시 늘어난다. */
+const FS_GOOD_PAGE = new Map();
 
 let fsRunning = 0;
 const fsWaiting = [];
@@ -751,8 +757,11 @@ async function fsRestList(collectionName) {
   await fsGateEnter();
   try {
     const out = [];
+    const seen = new Set();          // 같은 문서를 두 번 담지 않는다
     let pageToken = "";
-    let pageSize = FS_PAGE_START;
+    let pageSize = FS_GOOD_PAGE.get(collectionName) || FS_PAGE_START;
+    let streak = 0;                  // 연속 성공 횟수
+    let lastGood = 0;
 
     for (let guard = 0; guard < 5000; guard++) {
       let json = null;
@@ -769,22 +778,40 @@ async function fsRestList(collectionName) {
           break;
         } catch (e) {
           lastErr = e;
+          streak = 0;
           if (tryNo === FS_TRY_MAX) break;
-          /* 자료가 큰 컬렉션이면 한 번에 조금씩 받아 본다 */
+          /* 끊기면 한 번에 받는 양을 줄여 다시 시도한다 */
           if (pageSize > FS_PAGE_MIN) pageSize = Math.max(FS_PAGE_MIN, Math.floor(pageSize / 4));
           await fsSleep(500 * tryNo);
         }
       }
+      /* ⚠️ 한 쪽이라도 끝내 실패하면 **아무것도 돌려주지 않는다**.
+         일부만 받아 온 목록을 화면에 올리면 "자료가 줄어든 것처럼" 보이고,
+         그 상태로 저장하면 운영 자료를 덮어쓴다. 실패는 실패로 알린다. */
       if (lastErr) throw lastErr;
 
       (json.documents || []).forEach((d) => {
         const id = String(d.name || "").split("/").pop();
+        if (!id || seen.has(id)) return;         // 쪽이 겹쳐도 중복으로 담지 않는다
+        seen.add(id);
         if (d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
         out.push(Object.assign({ id: id }, fsDecFields(d.fields || {})));
       });
+
+      /* 잘 되면 한 번에 받는 양을 단계적으로 다시 늘린다 (느린 회선에서 5건씩
+         수십 번 부르던 문제를 막는다). Firestore 가 응답 크기로 한 번 더
+         줄여 주므로, 늘려도 한 번에 오는 양이 무한정 커지지는 않는다. */
+      lastGood = pageSize;
+      streak += 1;
+      if (streak >= FS_GROW_AFTER && pageSize < FS_PAGE_MAX) {
+        pageSize = Math.min(FS_PAGE_MAX, pageSize * 2);
+        streak = 0;
+      }
+
       pageToken = json.nextPageToken || "";
       if (!pageToken) break;
     }
+    if (lastGood) FS_GOOD_PAGE.set(collectionName, lastGood);
     return out;
   } finally {
     fsGateLeave();
