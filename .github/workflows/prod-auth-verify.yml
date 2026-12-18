@@ -39,6 +39,7 @@ on:
       - sync-servertime
       - sent-pdf-store
       - pdf-server
+      - pdf-feature
   pull_request:
     branches:
       - main
