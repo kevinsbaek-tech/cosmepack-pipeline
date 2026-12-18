@@ -600,7 +600,7 @@
         let json = null;
         let lastErr = null;
         for (let tryNo = 1; tryNo <= FS_TRY_MAX; tryNo++) {
-          const url = FS_DOCS_BASE() + "/" + encodeURIComponent(collectionName) + "?pageSize=" + pageSize + (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : "");
+          const url = FS_DOCS_BASE() + "/" + encodeURIComponent(collectionName) + "?pageSize=" + pageSize + (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : "") + fsListMaskQuery(collectionName);
           try {
             const res = await fetch(url, { headers: await fsHeaders() });
             if (!res.ok) throw new Error("조회 실패 HTTP " + res.status);
@@ -638,6 +638,39 @@
       fsGateLeave();
     }
   }
+  const FS_LIST_FIELDS = {
+    excel_archive: [
+      "fileName",
+      "uploadedAt",
+      "clientName",
+      "totalAmount",
+      "itemCount",
+      "parsedFactories",
+      "parsedFactoryLinks",
+      "parsedFactoryHomepages",
+      "parsedPricingSummary",
+      "parsedProposalDate",
+      "sheetNames",
+      "pipelineApplied",
+      "createdAt",
+      "_serverCreatedAt",
+      "_syncAt"
+    ]
+  };
+  const FS_HEAVY_FIELDS = { excel_archive: ["parsedItems", "fileData"] };
+  function fsListMaskQuery(collectionName) {
+    const fields = FS_LIST_FIELDS[collectionName];
+    if (!fields) return "";
+    return fields.map((f) => "&mask.fieldPaths=" + encodeURIComponent(f)).join("");
+  }
+  async function fsEnsureFull(collectionName, item) {
+    const heavy = FS_HEAVY_FIELDS[collectionName];
+    if (!item || !item.id || !heavy) return item;
+    if (heavy.every((f) => item[f] !== void 0)) return item;
+    const full = await fsRestGet(collectionName, item.id);
+    if (!full) return item;
+    return Object.assign({}, item, full);
+  }
   const FS_DELTA_LIMIT = 500;
   async function fsRestChangedSince(collectionName, sinceIso) {
     const headers = await fsHeaders();
@@ -648,7 +681,8 @@
       body: JSON.stringify({ structuredQuery: {
         from: [{ collectionId: collectionName }],
         where: { fieldFilter: { field: { fieldPath: "_syncAt" }, op: "GREATER_THAN", value: { stringValue: sinceIso } } },
-        limit: FS_DELTA_LIMIT
+        limit: FS_DELTA_LIMIT,
+        ...FS_LIST_FIELDS[collectionName] ? { select: { fields: FS_LIST_FIELDS[collectionName].map((f) => ({ fieldPath: f })) } } : {}
       } })
     });
     if (!res.ok) throw new Error("변경분 조회 실패 HTTP " + res.status);
@@ -7212,14 +7246,22 @@ ${body}
       const file = e.dataTransfer.files && e.dataTransfer.files[0];
       await processFile(file);
     };
-    const download = (item) => {
-      if (!item.fileData) {
+    const download = async (item) => {
+      let full = item;
+      try {
+        full = await fsEnsureFull(COLLECTIONS.excelArchive, item);
+      } catch (e) {
+        console.error(e);
+        alert("원본을 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
+        return;
+      }
+      if (!full.fileData) {
         alert("이 파일은 용량이 커서 원본이 보관되지 않았습니다. (자동 분석된 데이터는 정상적으로 반영되어 있습니다)");
         return;
       }
       const a = document.createElement("a");
-      a.href = item.fileData;
-      a.download = item.fileName;
+      a.href = full.fileData;
+      a.download = full.fileName;
       a.click();
     };
     return /* @__PURE__ */ React.createElement("main", { className: "max-w-7xl mx-auto px-6 py-8" }, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between mb-6" }, /* @__PURE__ */ React.createElement("h2", { className: "text-lg font-bold text-slate-800" }, "📂 엑셀 보관함 (데이터룸)"), /* @__PURE__ */ React.createElement("div", { className: "flex gap-2 items-center flex-wrap" }, /* @__PURE__ */ React.createElement("select", { value: sortKey, onChange: (e) => setSortKey(e.target.value), className: "px-3 py-2 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#1E3A8A]" }, SORT_OPTIONS_COMMON.map(([k, label]) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, "정렬: ", label))), onApplyAll && /* @__PURE__ */ React.createElement("button", { onClick: onApplyAll, className: "px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:opacity-90 whitespace-nowrap" }, "🔗 전체 파이프라인 적용"), onDedupe && /* @__PURE__ */ React.createElement("button", { onClick: onDedupe, title: "파일명이 같은 중복 항목을 찾아 파일명당 1건(적용완료/최신 우선)만 남기고 정리합니다", className: "px-4 py-2 rounded-lg border border-amber-200 text-amber-700 bg-amber-50 text-sm font-medium hover:bg-amber-100 whitespace-nowrap" }, "🧹 중복 파일 정리"), onBulkDelete && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", { className: "flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer whitespace-nowrap" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: allPagedSelected, onChange: toggleSelectAll }), " 전체 선택"), /* @__PURE__ */ React.createElement(
@@ -13752,7 +13794,19 @@ SKU: ${p.sku || "-"}
       }
       setToast(`${syncedCount}개 제품의 제안서 연결 개수를 다시 계산했습니다.` + (unmatchedCount > 0 ? ` (매칭 안 된 품목 ${unmatchedCount}건)` : ""));
     };
-    const applyExcelToPipeline = async (item) => {
+    const applyExcelToPipeline = async (rawItem) => {
+      let item = rawItem;
+      try {
+        item = await fsEnsureFull(COLLECTIONS.excelArchive, rawItem);
+      } catch (e) {
+        console.error(e);
+        setToast("보관함 자료를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
+        return;
+      }
+      if (!item.parsedItems || !item.parsedItems.length) {
+        setToast("이 파일에서 읽어 낸 품목이 없습니다.");
+        return;
+      }
       const items = (item.parsedItems || []).map((it) => ({
         id: Date.now() + Math.random(),
         image: it.image || "",

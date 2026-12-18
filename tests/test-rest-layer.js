@@ -544,6 +544,58 @@ async function ok(name, fn) {
     assert.ok(/if \(!force && Date\.now\(\) - lastTouch < FS_REFRESH_MIN_MS\) return;/.test(조각), "너무 잦은 갱신을 막지 않는다");
   });
 
+  /* ── 32~ : 목록과 상세를 나눠 받기 (엑셀보관함 51번 요청 문제) ── */
+  await ok("32 ★엑셀보관함 목록은 큰 칸을 빼고 받아온다", async () => {
+    const f = fakeFetch(() => ({ status: 200, body: { documents: [] } }));
+    const env = makeEnv(f);
+    await env.fsRestList("excel_archive");
+    const url = f.calls[0].url;
+    assert.ok(url.indexOf("mask.fieldPaths=fileName") >= 0, "목록에 필요한 칸을 지정하지 않았다");
+    assert.ok(url.indexOf("mask.fieldPaths=uploadedAt") >= 0, "등록일자를 받지 않는다");
+    assert.ok(url.indexOf("mask.fieldPaths=clientName") >= 0, "업체명을 받지 않는다");
+    assert.ok(url.indexOf("parsedItems") < 0, "품목 전체를 그대로 받아온다");
+    assert.ok(url.indexOf("fileData") < 0, "엑셀 원본을 그대로 받아온다");
+  });
+
+  await ok("33 다른 자료는 전과 같이 통째로 받아온다", async () => {
+    const f = fakeFetch(() => ({ status: 200, body: { documents: [] } }));
+    const env = makeEnv(f);
+    await env.fsRestList("proposals");
+    assert.ok(f.calls[0].url.indexOf("mask.fieldPaths") < 0, "제안서까지 칸을 줄였다");
+  });
+
+  await ok("34 ★큰 칸이 필요하면 그 문서만 통째로 받아온다", async () => {
+    const f = fakeFetch(() => ({ status: 200, body: {
+      name: "x/y/excel_archive/E1", updateTime: "T1",
+      fields: { fileName: { stringValue: "견적.xlsx" }, fileData: { stringValue: "data:xlsx;base64,AAA" },
+                parsedItems: { arrayValue: { values: [{ mapValue: { fields: { name: { stringValue: "크림" } } } }] } } },
+    } }));
+    const env = makeEnv(f);
+    const 목록줄 = { id: "E1", fileName: "견적.xlsx", clientName: "가나다" };   // 목록에는 큰 칸이 없다
+    const 채운것 = await env.fsEnsureFull("excel_archive", 목록줄);
+    assert.equal(f.calls.length, 1, "문서를 받아오지 않았다");
+    assert.equal(채운것.fileData, "data:xlsx;base64,AAA", "엑셀 원본이 채워지지 않았다");
+    assert.equal(채운것.parsedItems[0].name, "크림", "품목이 채워지지 않았다");
+    assert.equal(채운것.clientName, "가나다", "목록에 있던 내용이 사라졌다");
+  });
+
+  await ok("35 이미 들고 있으면 다시 받아오지 않는다", async () => {
+    const f = fakeFetch(() => ({ status: 200, body: {} }));
+    const env = makeEnv(f);
+    const 이미찬것 = { id: "E1", fileName: "견적.xlsx", fileData: "data:...", parsedItems: [] };
+    const r = await env.fsEnsureFull("excel_archive", 이미찬것);
+    assert.equal(f.calls.length, 0, "필요 없는데 또 받아왔다");
+    assert.equal(r.fileData, "data:...");
+  });
+
+  await ok("36 ★원본 내려받기·파이프라인 적용은 통째로 받은 뒤에 한다", () => {
+    const 받기 = SRC.slice(SRC.indexOf("const download = async (item)"), SRC.indexOf("const download = async (item)") + 700);
+    assert.ok(/fsEnsureFull\(COLLECTIONS\.excelArchive, item\)/.test(받기), "내려받기가 원본을 받아오지 않는다");
+    assert.ok(/full\.fileData/.test(받기), "받아온 원본을 쓰지 않는다");
+    const 적용 = SRC.slice(SRC.indexOf("const applyExcelToPipeline"), SRC.indexOf("const applyExcelToPipeline") + 700);
+    assert.ok(/fsEnsureFull\(COLLECTIONS\.excelArchive, rawItem\)/.test(적용), "적용이 품목 전체를 받아오지 않는다");
+  });
+
   console.log("");
   console.log("일반 조회 자료 계층 — 통과 " + pass + "건 / 실패 " + fails.length + "건");
   if (fails.length) {

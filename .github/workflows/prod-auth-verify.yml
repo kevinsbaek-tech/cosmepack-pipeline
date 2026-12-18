@@ -35,6 +35,7 @@ on:
       - paging
       - doc-allowlist
       - delta-sync
+      - list-detail
   pull_request:
     branches:
       - main
