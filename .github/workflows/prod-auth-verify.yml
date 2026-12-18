@@ -29,6 +29,7 @@ on:
       - rest-recovery
       - load-queue
       - customer-cost-leak
+      - cost-leak-fix
   pull_request:
     branches:
       - main
