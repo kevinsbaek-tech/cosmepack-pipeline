@@ -567,7 +567,10 @@
   const FS_MAX_PARALLEL = 2;
   const FS_PAGE_START = 100;
   const FS_PAGE_MIN = 5;
+  const FS_PAGE_MAX = 300;
+  const FS_GROW_AFTER = 2;
   const FS_TRY_MAX = 4;
+  const FS_GOOD_PAGE = /* @__PURE__ */ new Map();
   let fsRunning = 0;
   const fsWaiting = [];
   function fsGateEnter() {
@@ -588,8 +591,11 @@
     await fsGateEnter();
     try {
       const out = [];
+      const seen = /* @__PURE__ */ new Set();
       let pageToken = "";
-      let pageSize = FS_PAGE_START;
+      let pageSize = FS_GOOD_PAGE.get(collectionName) || FS_PAGE_START;
+      let streak = 0;
+      let lastGood = 0;
       for (let guard = 0; guard < 5e3; guard++) {
         let json = null;
         let lastErr = null;
@@ -603,6 +609,7 @@
             break;
           } catch (e) {
             lastErr = e;
+            streak = 0;
             if (tryNo === FS_TRY_MAX) break;
             if (pageSize > FS_PAGE_MIN) pageSize = Math.max(FS_PAGE_MIN, Math.floor(pageSize / 4));
             await fsSleep(500 * tryNo);
@@ -611,12 +618,21 @@
         if (lastErr) throw lastErr;
         (json.documents || []).forEach((d) => {
           const id = String(d.name || "").split("/").pop();
+          if (!id || seen.has(id)) return;
+          seen.add(id);
           if (d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
           out.push(Object.assign({ id }, fsDecFields(d.fields || {})));
         });
+        lastGood = pageSize;
+        streak += 1;
+        if (streak >= FS_GROW_AFTER && pageSize < FS_PAGE_MAX) {
+          pageSize = Math.min(FS_PAGE_MAX, pageSize * 2);
+          streak = 0;
+        }
         pageToken = json.nextPageToken || "";
         if (!pageToken) break;
       }
+      if (lastGood) FS_GOOD_PAGE.set(collectionName, lastGood);
       return out;
     } finally {
       fsGateLeave();
