@@ -818,6 +818,33 @@ async function fsRestList(collectionName) {
   }
 }
 
+/* ── 마지막으로 맞춘 뒤에 바뀐 것만 받아오기 ──
+   한 번에 너무 많이 바뀌었으면(500건) 변경분으로 따라잡기를 포기하고
+   전체를 다시 받도록 신호를 준다. 조용히 빠뜨리는 것보다 안전하다. */
+const FS_DELTA_LIMIT = 500;
+async function fsRestChangedSince(collectionName, sinceIso) {
+  const headers = await fsHeaders();
+  if (!headers) throw new Error("로그인 확인 전");
+  const res = await fetch(FS_DOCS_BASE() + ":runQuery", {
+    method: "POST", headers: headers,
+    body: JSON.stringify({ structuredQuery: {
+      from: [{ collectionId: collectionName }],
+      where: { fieldFilter: { field: { fieldPath: "_syncAt" }, op: "GREATER_THAN", value: { stringValue: sinceIso } } },
+      limit: FS_DELTA_LIMIT,
+    } }),
+  });
+  if (!res.ok) throw new Error("변경분 조회 실패 HTTP " + res.status);
+  const rows = await res.json();
+  const out = [];
+  (Array.isArray(rows) ? rows : []).forEach((r) => {
+    if (!r || !r.document || !r.document.name) return;
+    const id = String(r.document.name).split("/").pop();
+    if (r.document.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), r.document.updateTime);
+    out.push(Object.assign({ id: id }, fsDecFields(r.document.fields || {})));
+  });
+  return { rows: out, 너무많음: out.length >= FS_DELTA_LIMIT };
+}
+
 /* ── 문서 하나 받아오기 ── */
 async function fsRestGet(collectionName, id) {
   const headers = await fsHeaders();
@@ -863,6 +890,13 @@ async function fsRestSet(collectionName, id, data, opts) {
   if (!headers) throw new Error("로그인 확인 전");
   const clean = pruneUndefined({ ...data });
   delete clean.id;
+
+  /* 변경분만 받아오기 위한 표시.
+     ⚠️ 기존 updatedAt 은 화면에 보여 주는 글자(2026-12-19 07:30 꼴)라 문서마다 형식이
+        달라 비교에 쓸 수 없다. 그래서 **기존 칸은 그대로 두고** 비교용 칸을 따로 남긴다.
+        예전 문서에는 이 칸이 없지만, 그 문서들은 이미 처음 전체 조회로 받아 둔 것이라
+        변경분에 나타날 필요가 없다. */
+  if (o.sync !== false) clean._syncAt = new Date().toISOString();
 
   /* 서버 시각으로 채울 칸을 가려낸다 */
   const serverTimeFields = [];
@@ -954,35 +988,99 @@ async function fsDelete(collectionName, id) {
 /* 목록 불러오기 — 전에는 실시간 구독이었다. 지금은 일반 조회로 받아오고,
    화면으로 돌아올 때 다시 불러온다(직원이 새로고침할 필요가 없다).
    ⚠️ 실패하면 onData 를 부르지 않는다 → 화면의 기존 자료가 지워지지 않는다. */
-const FS_REFRESH_MIN_MS = 20000;   // 같은 자료를 20초 안에 거듭 불러오지 않는다
+const FS_REFRESH_MIN_MS = 20000;      // 같은 자료를 20초 안에 거듭 불러오지 않는다
+const FS_DELTA_EVERY_MS = 60000;      // 1분마다 "바뀐 것만" 확인한다
+const FS_FULL_EVERY_MS = 15 * 60000;  // 15분마다 전체를 다시 맞춘다 (삭제도 여기서 반영된다)
+const FS_SAFETY_MS = 5000;            // 시계 차이를 감안해 조금 겹쳐서 받아온다
+
+/* 직원이 지금 무언가를 쓰고 있는가 — 쓰는 중에는 목록을 갈아끼우지 않는다.
+   (작성 중인 내용이 사라지거나 덮어써지는 일을 막는다) */
+function fsIsEditing() {
+  try {
+    const el = document.activeElement;
+    if (el) {
+      const tag = String(el.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+      if (el.isContentEditable) return true;
+    }
+    if (document.querySelector(".fixed.inset-0.z-50")) return true;   // 모달이 열려 있다
+    return false;
+  } catch (e) { return false; }
+}
+
+/* 목록 불러오기 — 실시간 구독 대신 **일반 조회**로 받아오고, 그 뒤로는
+   **바뀐 것만** 받아 화면을 최신으로 맞춘다. 직원이 새로고침할 일은 없다.
+
+     처음 · 15분마다 · 변경분이 실패하거나 너무 많을 때 → 전체 다시 받기 (삭제도 반영)
+     1분마다 · 화면으로 돌아올 때                      → 바뀐 것만 받기 (조회량 거의 0)
+
+   ⚠️ 조회가 실패하면 onData 를 부르지 않는다 → 화면의 기존 자료가 그대로 남는다. */
 function fsSubscribe(collectionName, onData, onError) {
   if (!db) return () => {};
   let stopped = false;
   let inFlight = false;
-  let lastAt = 0;
+  let current = [];              // 화면이 들고 있는 목록
+  let lastTouch = 0;             // 마지막으로 무언가 받아온 시각
+  let lastFullAt = 0;            // 마지막으로 전체를 받은 시각
+  let mark = "";                 // 이 시각 뒤로 바뀐 것만 받아온다
+  let deltaFails = 0;
+
+  const 정렬 = (list) => list.sort((a, b) => {
+    const da = parseCreatedAt(a.createdAt) || new Date(0);
+    const db_ = parseCreatedAt(b.createdAt) || new Date(0);
+    return db_ - da;
+  });
+
+  const 전체받기 = async () => {
+    const 지금 = new Date(Date.now() - FS_SAFETY_MS).toISOString();
+    const list = await fsRestList(collectionName);
+    current = 정렬(list);
+    mark = 지금;
+    lastFullAt = Date.now();
+    deltaFails = 0;
+    FS_LOADED_OK.set(collectionName, true);
+    onData(current);
+  };
+
+  const 변경분받기 = async () => {
+    const 지금 = new Date(Date.now() - FS_SAFETY_MS).toISOString();
+    const { rows, 너무많음 } = await fsRestChangedSince(collectionName, mark);
+    if (너무많음) { await 전체받기(); return; }      // 따라잡기를 포기하고 전체를 다시 맞춘다
+    mark = 지금;
+    deltaFails = 0;
+    if (!rows.length) return;                        // 바뀐 게 없으면 화면을 건드리지 않는다
+    const 묶음 = new Map(current.map((x) => [x.id, x]));
+    rows.forEach((r) => 묶음.set(r.id, r));          // 새로 생긴 것·바뀐 것 모두 반영된다
+    current = 정렬([...묶음.values()]);
+    onData(current);
+  };
+
   const run = async (force) => {
     if (stopped || inFlight) return;
-    if (!force && Date.now() - lastAt < FS_REFRESH_MIN_MS) return;
+    if (!force && Date.now() - lastTouch < FS_REFRESH_MIN_MS) return;
+    if (!force && fsIsEditing()) return;             // 쓰는 중에는 건드리지 않는다
     inFlight = true;
     try {
-      const list = await fsRestList(collectionName);
-      lastAt = Date.now();
-      FS_LOADED_OK.set(collectionName, true);
-      list.sort((a, b) => {
-        const da = parseCreatedAt(a.createdAt) || new Date(0);
-        const db_ = parseCreatedAt(b.createdAt) || new Date(0);
-        return db_ - da;
-      });
-      onData(list);
+      const 전체할때 = !mark || !current.length || Date.now() - lastFullAt > FS_FULL_EVERY_MS || deltaFails >= 3;
+      if (전체할때) await 전체받기(); else await 변경분받기();
+      lastTouch = Date.now();
     } catch (err) {
-      FS_LOADED_OK.set(collectionName, false);
-      console.error(collectionName + " 조회 오류:", err);
-      if (onError) onError(collectionName, err);   // ← 기존 자료는 그대로 둔다
+      if (mark && current.length) {
+        /* 변경분만 실패한 경우 — 기존 자료는 그대로 두고, 거듭 실패하면 전체를 다시 받는다 */
+        deltaFails += 1;
+        console.error(collectionName + " 변경분 조회 오류:", err);
+      } else {
+        FS_LOADED_OK.set(collectionName, false);
+        console.error(collectionName + " 조회 오류:", err);
+        if (onError) onError(collectionName, err);   // ← 기존 자료는 그대로 둔다
+      }
     } finally {
       inFlight = false;
     }
   };
+
   run(true);
+  const timer = setInterval(() => { run(false); }, FS_DELTA_EVERY_MS);
   const onBack = () => { if (!document.hidden) run(false); };
   window.addEventListener("focus", onBack);
   document.addEventListener("visibilitychange", onBack);
@@ -990,12 +1088,14 @@ function fsSubscribe(collectionName, onData, onError) {
   fsRefreshers.get(collectionName).add(run);
   return () => {
     stopped = true;
+    clearInterval(timer);
     const set = fsRefreshers.get(collectionName);
     if (set) set.delete(run);
     window.removeEventListener("focus", onBack);
     document.removeEventListener("visibilitychange", onBack);
   };
 }
+
 /* 저장 직후 **그 자료만** 바로 최신으로 맞춘다 (전체를 다시 읽지 않는다) */
 const fsRefreshers = new Map();   // 컬렉션 → 다시 불러오는 함수들
 function fsRefreshCollection(collectionName) {

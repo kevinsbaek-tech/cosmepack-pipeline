@@ -69,13 +69,13 @@ function makeClient(token) {
   const sandbox = {
     console, JSON, Object, Array, String, Number, Boolean, Math, Date, Map, Set, Error, Promise,
     isNaN, parseInt, parseFloat, encodeURIComponent, decodeURIComponent, Uint8Array, Buffer,
-    setTimeout, clearTimeout, fetch,
+    setTimeout, clearTimeout, setInterval, clearInterval, fetch,
     db: {},
     USE_EMULATOR: true,
     FS_EMULATOR_HOST: "http://" + EMU,
     firebaseConfig: { projectId: PROJECT },
     auth: { currentUser: token ? { getIdToken: async () => token } : null },
-    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    document: { hidden: false, addEventListener() {}, removeEventListener() {}, activeElement: null, querySelector: () => null },
     window: {
       addEventListener() {}, removeEventListener() {},
       alert() {},

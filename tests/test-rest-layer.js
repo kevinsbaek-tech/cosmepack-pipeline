@@ -51,7 +51,7 @@ function makeEnv(fetchImpl) {
   const sandbox = {
     console, JSON, Object, Array, String, Number, Boolean, Math, Date, Map, Set, Error,
     isNaN, parseInt, parseFloat, encodeURIComponent, decodeURIComponent, Uint8Array, Promise,
-    setTimeout, clearTimeout,
+    setTimeout, clearTimeout, setInterval, clearInterval,
     fetch: fetchImpl,
     db: {},                                    // "연결됨" 표시로만 쓰인다
     firebaseConfig: { projectId: "testproj" },
@@ -60,6 +60,8 @@ function makeEnv(fetchImpl) {
       hidden: false,
       addEventListener: (k, fn) => { (listeners[k] = listeners[k] || []).push(fn); },
       removeEventListener: () => {},
+      activeElement: null,
+      querySelector: () => null,
     },
     window: {
       addEventListener: (k, fn) => { (listeners[k] = listeners[k] || []).push(fn); },
@@ -194,8 +196,8 @@ async function ok(name, fn) {
     const put = f.calls.find((c) => c.url.indexOf(":commit") >= 0);
     assert.ok(put, "저장 요청이 나가지 않았다");
     const w = JSON.parse(put.opts.body).writes[0];
-    assert.deepEqual(w.updateMask.fieldPaths, ["name"], "보낸 칸만 고치도록 하지 않았다");
-    assert.deepEqual(w.update.fields, { name: { stringValue: "새이름" } });
+    assert.deepEqual(w.updateMask.fieldPaths.sort(), ["_syncAt", "name"], "보낸 칸만 고치도록 하지 않았다");
+    assert.equal(w.update.fields.name.stringValue, "새이름");
   });
 
   /* ── 9. 보내지 않은 칸은 건드리지 않는다 ── */
@@ -204,7 +206,9 @@ async function ok(name, fn) {
     const env = makeEnv(f);
     await env.fsRestSet("clients", "c1", { memo: "메모만" });
     const w = JSON.parse(f.calls[0].opts.body).writes[0];
-    assert.deepEqual(w.updateMask.fieldPaths, ["memo"], "고칠 칸 지정이 memo 하나가 아니다");
+    /* 보낸 칸 + 변경분 비교용 표시(_syncAt) 만 고친다 — 다른 칸은 건드리지 않는다 */
+    assert.deepEqual(w.updateMask.fieldPaths.sort(), ["_syncAt", "memo"], "고칠 칸이 다르다: " + w.updateMask.fieldPaths.join(","));
+    assert.ok(w.update.fields._syncAt && w.update.fields._syncAt.stringValue, "맞춤 표시가 비어 있다");
   });
 
   /* ── 10. 다른 직원이 먼저 고친 자료 보호 ── */
@@ -422,6 +426,122 @@ async function ok(name, fn) {
        5건씩이면 470건에 94번이 필요하다. 지금은 성공하면 다시 늘어난다. */
     assert.ok(요청수 <= 30, "요청이 너무 많다: " + 요청수 + "번");
     console.log("      · 470건을 요청 " + 요청수 + "번에 받아옴 (줄어든 양이 유지되면 94번)");
+  });
+
+  /* ── 25~ : 변경분만 자동 갱신 ── */
+  const 변경분환경 = (handler) => {
+    const f = fakeFetch(handler);
+    return { f, env: makeEnv(f) };
+  };
+  const 목록응답 = (docs, token) => ({ status: 200, body: token ? { documents: docs, nextPageToken: token } : { documents: docs } });
+  const 문서 = (id, 칸) => ({ name: "x/y/c/" + id, updateTime: "T" + id, fields: 칸 || {} });
+
+  await ok("25 ★두 번째부터는 전체가 아니라 바뀐 것만 받아온다", async () => {
+    const { f, env } = 변경분환경((url) => url.indexOf(":runQuery") >= 0
+      ? { status: 200, body: [] }
+      : 목록응답([문서("a"), 문서("b")]));
+    const stop = env.fsSubscribe("clients", () => {}, () => {});
+    await new Promise((r) => setTimeout(r, 50));
+    const 전체요청 = f.calls.filter((c) => c.url.indexOf("pageSize=") >= 0).length;
+    env.fsRefreshCollection("clients");
+    await new Promise((r) => setTimeout(r, 50));
+    stop();
+    assert.equal(f.calls.filter((c) => c.url.indexOf("pageSize=") >= 0).length, 전체요청, "전체를 또 받았다");
+    assert.ok(f.calls.some((c) => c.url.indexOf(":runQuery") >= 0), "변경분을 받지 않았다");
+  });
+
+  await ok("26 ★다른 직원이 고친 자료가 목록에 반영된다", async () => {
+    let 단계 = 0;
+    const { env } = 변경분환경((url) => {
+      if (url.indexOf(":runQuery") >= 0) {
+        단계 += 1;
+        return { status: 200, body: 단계 === 1
+          ? [{ document: 문서("b", { name: { stringValue: "다른직원이 고침" } }) }]
+          : [] };
+      }
+      return 목록응답([문서("a", { name: { stringValue: "가" } }), 문서("b", { name: { stringValue: "나" } })]);
+    });
+    let 마지막 = null;
+    const stop = env.fsSubscribe("clients", (list) => { 마지막 = list; }, () => {});
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(마지막.find((x) => x.id === "b").name, "나");
+    env.fsRefreshCollection("clients");
+    await new Promise((r) => setTimeout(r, 50));
+    stop();
+    assert.equal(마지막.find((x) => x.id === "b").name, "다른직원이 고침", "고친 내용이 반영되지 않았다");
+    assert.equal(마지막.length, 2, "목록 개수가 달라졌다");
+  });
+
+  await ok("27 ★다른 직원이 새로 만든 자료도 들어온다", async () => {
+    let 단계 = 0;
+    const { env } = 변경분환경((url) => {
+      if (url.indexOf(":runQuery") >= 0) {
+        단계 += 1;
+        return { status: 200, body: 단계 === 1 ? [{ document: 문서("c", { name: { stringValue: "새 업체" } }) }] : [] };
+      }
+      return 목록응답([문서("a"), 문서("b")]);
+    });
+    let 마지막 = null;
+    const stop = env.fsSubscribe("clients", (list) => { 마지막 = list; }, () => {});
+    await new Promise((r) => setTimeout(r, 50));
+    env.fsRefreshCollection("clients");
+    await new Promise((r) => setTimeout(r, 50));
+    stop();
+    assert.equal(마지막.length, 3, "새 자료가 들어오지 않았다");
+    assert.ok(마지막.some((x) => x.id === "c"));
+  });
+
+  await ok("28 ★한꺼번에 너무 많이 바뀌면 전체를 다시 맞춘다 (빠뜨리지 않는다)", async () => {
+    const 많음 = [];
+    for (let i = 0; i < 500; i++) 많음.push({ document: 문서("d" + i) });
+    let 전체횟수 = 0;
+    const { env } = 변경분환경((url) => {
+      if (url.indexOf(":runQuery") >= 0) return { status: 200, body: 많음 };
+      전체횟수 += 1;
+      return 목록응답([문서("a")]);
+    });
+    const stop = env.fsSubscribe("clients", () => {}, () => {});
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(전체횟수, 1);
+    env.fsRefreshCollection("clients");
+    await new Promise((r) => setTimeout(r, 80));
+    stop();
+    assert.equal(전체횟수, 2, "변경분이 너무 많은데 전체를 다시 받지 않았다");
+  });
+
+  await ok("29 ★변경분 조회가 실패해도 기존 자료가 사라지지 않는다", async () => {
+    const { env } = 변경분환경((url) => url.indexOf(":runQuery") >= 0
+      ? { status: 500, body: {} }
+      : 목록응답([문서("a"), 문서("b")]));
+    let 마지막 = null, 실패알림 = 0;
+    const stop = env.fsSubscribe("clients", (list) => { 마지막 = list; }, () => { 실패알림++; });
+    await new Promise((r) => setTimeout(r, 50));
+    const 처음개수 = 마지막.length;
+    env.fsRefreshCollection("clients");
+    await new Promise((r) => setTimeout(r, 50));
+    stop();
+    assert.equal(마지막.length, 처음개수, "기존 자료가 줄었다");
+    assert.equal(실패알림, 0, "변경분 실패를 조회 실패로 잘못 알렸다");
+  });
+
+  await ok("30 ★직원이 쓰고 있는 동안인지 가려낸다", async () => {
+    const { env } = 변경분환경(() => ({ status: 200, body: { documents: [] } }));
+    assert.equal(env.fsIsEditing(), false, "아무것도 안 쓰는데 쓰는 중이라고 했다");
+    env.document.activeElement = { tagName: "TEXTAREA", isContentEditable: false };
+    assert.equal(env.fsIsEditing(), true, "글을 쓰는 중을 가려내지 못했다");
+    env.document.activeElement = { tagName: "INPUT", isContentEditable: false };
+    assert.equal(env.fsIsEditing(), true, "입력칸에 쓰는 중을 가려내지 못했다");
+    env.document.activeElement = null;
+    env.document.querySelector = () => ({});
+    assert.equal(env.fsIsEditing(), true, "모달이 열린 것을 가려내지 못했다");
+  });
+
+  await ok("31 ★자동 갱신은 쓰는 중이면 건너뛰도록 되어 있다", () => {
+    /* 저장 직후처럼 **일부러** 부르는 갱신(force)은 그대로 하고,
+       1분마다·화면 복귀 때 도는 자동 갱신만 건너뛴다 */
+    const 조각 = SRC.slice(SRC.indexOf("const run = async (force)"), SRC.indexOf("const run = async (force)") + 420);
+    assert.ok(/if \(!force && fsIsEditing\(\)\) return;/.test(조각), "자동 갱신이 쓰는 중을 확인하지 않는다");
+    assert.ok(/if \(!force && Date\.now\(\) - lastTouch < FS_REFRESH_MIN_MS\) return;/.test(조각), "너무 잦은 갱신을 막지 않는다");
   });
 
   console.log("");
