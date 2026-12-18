@@ -27,6 +27,7 @@ on:
       - anon-session-cutoff
       - final-rules
       - rest-recovery
+      - customer-cost-leak
   pull_request:
     branches:
       - main
