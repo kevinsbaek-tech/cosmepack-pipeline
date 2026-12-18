@@ -769,7 +769,8 @@ async function fsRestList(collectionName) {
 
       for (let tryNo = 1; tryNo <= FS_TRY_MAX; tryNo++) {
         const url = FS_DOCS_BASE() + "/" + encodeURIComponent(collectionName) +
-          "?pageSize=" + pageSize + (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : "");
+          "?pageSize=" + pageSize + (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : "") +
+          fsListMaskQuery(collectionName);
         try {
           const res = await fetch(url, { headers: await fsHeaders() });
           if (!res.ok) throw new Error("조회 실패 HTTP " + res.status);
@@ -818,6 +819,43 @@ async function fsRestList(collectionName) {
   }
 }
 
+/* ── 목록과 상세를 나눠 받기 ──
+   ⚠️ 2026-12-19 운영에서 확인
+      엑셀보관함(220건)을 받는 데 요청이 51번 들었다. 문서 하나가 수백 KB 인데
+      그 대부분이 **목록 화면에서 쓰지 않는** 두 칸이었다.
+        parsedItems  엑셀에서 읽어 낸 품목 전체(사진 포함)
+        fileData     엑셀 원본 파일
+      목록에서는 이 두 칸을 빼고 받아오고, 원본 내려받기·미리보기·파이프라인 적용처럼
+      실제로 필요할 때만 그 문서 하나를 통째로 받아온다.
+      ⚠️ 저장된 자료 자체는 전혀 바뀌지 않는다 — 받아오는 범위만 달라진다. */
+
+const FS_LIST_FIELDS = {
+  excel_archive: [
+    "fileName", "uploadedAt", "clientName", "totalAmount", "itemCount",
+    "parsedFactories", "parsedFactoryLinks", "parsedFactoryHomepages",
+    "parsedPricingSummary", "parsedProposalDate", "sheetNames",
+    "pipelineApplied", "createdAt", "_serverCreatedAt", "_syncAt",
+  ],
+};
+/* 목록에서 뺀 칸들 — 이 칸이 필요해지면 그때 문서를 통째로 받아온다 */
+const FS_HEAVY_FIELDS = { excel_archive: ["parsedItems", "fileData"] };
+
+function fsListMaskQuery(collectionName) {
+  const fields = FS_LIST_FIELDS[collectionName];
+  if (!fields) return "";
+  return fields.map((f) => "&mask.fieldPaths=" + encodeURIComponent(f)).join("");
+}
+
+/** 목록에서 뺀 큰 칸이 필요할 때 — 그 문서 하나만 통째로 받아 채워 준다 */
+async function fsEnsureFull(collectionName, item) {
+  const heavy = FS_HEAVY_FIELDS[collectionName];
+  if (!item || !item.id || !heavy) return item;
+  if (heavy.every((f) => item[f] !== undefined)) return item;
+  const full = await fsRestGet(collectionName, item.id);
+  if (!full) return item;
+  return Object.assign({}, item, full);
+}
+
 /* ── 마지막으로 맞춘 뒤에 바뀐 것만 받아오기 ──
    한 번에 너무 많이 바뀌었으면(500건) 변경분으로 따라잡기를 포기하고
    전체를 다시 받도록 신호를 준다. 조용히 빠뜨리는 것보다 안전하다. */
@@ -831,6 +869,7 @@ async function fsRestChangedSince(collectionName, sinceIso) {
       from: [{ collectionId: collectionName }],
       where: { fieldFilter: { field: { fieldPath: "_syncAt" }, op: "GREATER_THAN", value: { stringValue: sinceIso } } },
       limit: FS_DELTA_LIMIT,
+      ...(FS_LIST_FIELDS[collectionName] ? { select: { fields: FS_LIST_FIELDS[collectionName].map((f) => ({ fieldPath: f })) } } : {}),
     } }),
   });
   if (!res.ok) throw new Error("변경분 조회 실패 HTTP " + res.status);
@@ -9537,11 +9576,15 @@ function ExcelArchiveView({ archive, onBack, onUpload, onUploadZip, onApplyAll, 
     await processFile(file);
   };
 
-  const download = (item) => {
-    if (!item.fileData) { alert("이 파일은 용량이 커서 원본이 보관되지 않았습니다. (자동 분석된 데이터는 정상적으로 반영되어 있습니다)"); return; }
+  const download = async (item) => {
+    /* 목록에서는 원본 파일을 받아오지 않는다 — 내려받을 때 그 문서만 통째로 받아온다 */
+    let full = item;
+    try { full = await fsEnsureFull(COLLECTIONS.excelArchive, item); }
+    catch (e) { console.error(e); alert("원본을 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요."); return; }
+    if (!full.fileData) { alert("이 파일은 용량이 커서 원본이 보관되지 않았습니다. (자동 분석된 데이터는 정상적으로 반영되어 있습니다)"); return; }
     const a = document.createElement("a");
-    a.href = item.fileData;
-    a.download = item.fileName;
+    a.href = full.fileData;
+    a.download = full.fileName;
     a.click();
   };
 
@@ -18862,7 +18905,12 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
   };
 
   // 보관함의 특정 파일 데이터로 파이프라인(1~3단계)을 세팅. 최초 1회에 한해 업체/공장/제품 DB에 심층 반영하고 "적용 완료" 상태로 표시
-  const applyExcelToPipeline = async (item) => {
+  const applyExcelToPipeline = async (rawItem) => {
+    /* 목록에는 품목 전체가 들어 있지 않다 — 적용할 때 그 문서만 통째로 받아온다 */
+    let item = rawItem;
+    try { item = await fsEnsureFull(COLLECTIONS.excelArchive, rawItem); }
+    catch (e) { console.error(e); setToast("보관함 자료를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요."); return; }
+    if (!item.parsedItems || !item.parsedItems.length) { setToast("이 파일에서 읽어 낸 품목이 없습니다."); return; }
     const items = (item.parsedItems || []).map((it) => ({
       id: Date.now() + Math.random(),
       image: it.image || "", productName: it.name, specSize: it.specSize, material: it.material,
