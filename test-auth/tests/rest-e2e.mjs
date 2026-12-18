@@ -78,6 +78,7 @@ function makeClient(token) {
     document: { hidden: false, addEventListener() {}, removeEventListener() {} },
     window: {
       addEventListener() {}, removeEventListener() {},
+      alert() {},
       crypto: { getRandomValues: (a) => { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return a; } },
     },
   };
@@ -188,7 +189,7 @@ await ok("9 서버 시각이 필요한 칸이 실제로 채워진다", async () 
 
 await ok("10 ★연결이 끊기면 예외가 나고 기존 자료는 그대로다", async () => {
   const 끊김 = makeClient(staffToken("baek", "admin"));
-  끊김.FS_EMULATOR_HOST = "http://127.0.0.1:1";       // 아무도 없는 주소
+  끊김.FS_EMULATOR_HOST = "http://127.0.0.1:65533";       // 아무도 없는 주소
   let dataCalls = 0, errCalls = 0;
   const stop = 끊김.fsSubscribe("clients", () => { dataCalls++; }, () => { errCalls++; });
   await new Promise((r) => setTimeout(r, 800));
@@ -201,16 +202,17 @@ await ok("10 ★연결이 끊기면 예외가 나고 기존 자료는 그대로�
 
 await ok("11 ★조회가 실패한 자료는 저장이 막힌다", async () => {
   const 끊김 = makeClient(staffToken("baek", "admin"));
-  끊김.FS_EMULATOR_HOST = "http://127.0.0.1:1";
+  끊김.FS_EMULATOR_HOST = "http://127.0.0.1:65533";
   const stop = 끊김.fsSubscribe("clients", () => {}, () => {});
   await new Promise((r) => setTimeout(r, 800));
   stop();
+  const before = await 관리자.fsRestGet("clients", "c1");
   let blocked = false;
   try { await 끊김.fsUpdate("clients", "c1", { memo: "빈 화면 덮어쓰기" }); }
   catch (e) { blocked = /불러오지 못했습니다/.test(e.message); }
   assert.ok(blocked, "실패 상태인데 저장이 막히지 않았다");
   const now = await 관리자.fsRestGet("clients", "c1");
-  assert.equal(now.memo, "또 고침", "기존 내용이 덮어써졌다");
+  assert.equal(now.memo, before.memo, "기존 내용이 덮어써졌다");
 });
 
 await ok("12 ★직원 인증정보(staff_secrets)는 직원도 읽지 못한다", async () => {

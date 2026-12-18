@@ -843,45 +843,45 @@ async function fsRestSet(collectionName, id, data, opts) {
   if (!headers) throw new Error("로그인 확인 전");
   const clean = pruneUndefined({ ...data });
   delete clean.id;
+
+  /* 서버 시각으로 채울 칸을 가려낸다 */
   const serverTimeFields = [];
   Object.keys(clean).forEach((k) => {
     const v = clean[k];
     if (v && typeof v === "object" && v.__serverTime === true) { serverTimeFields.push(k); delete clean[k]; }
   });
+
   const keys = Object.keys(clean);
-  const mask = keys.map((k) => "updateMask.fieldPaths=" + encodeURIComponent(k)).join("&");
-  const name = "projects/" + firebaseConfig.projectId + "/databases/(default)/documents" +
-    "/" + encodeURIComponent(collectionName) + "/" + encodeURIComponent(id);
-
-  /* 다른 직원이 먼저 고쳤는지 확인하기 위한 조건 */
-  const known = FS_UPDATED_AT.get(fsStampKey(collectionName, id));
-  const useGuard = o.guard !== false && !!known && !o.create;
-
+  const write = {
+    update: {
+      name: "projects/" + firebaseConfig.projectId + "/databases/(default)/documents/" + collectionName + "/" + id,
+      fields: fsEncFields(clean),
+    },
+    updateMask: { fieldPaths: keys },       // ← 보낸 칸만 고친다
+  };
   if (serverTimeFields.length) {
-    const write = {
-      update: { name: name, fields: fsEncFields(clean) },
-      updateMask: { fieldPaths: keys },
-      updateTransforms: serverTimeFields.map((f) => ({ fieldPath: f, setToServerValue: "REQUEST_TIME" })),
-    };
-    if (useGuard) write.currentDocument = { updateTime: known };
-    const res = await fetch(FS_DOCS_BASE() + ":commit", {
-      method: "POST", headers: headers, body: JSON.stringify({ writes: [write] }),
-    });
-    if (res.status === 400 || res.status === 409) throw new FsConflictError("다른 직원이 먼저 수정했습니다.");
-    if (!res.ok) throw new Error("저장 실패 HTTP " + res.status);
-    const j = await res.json().catch(() => null);
-    const wt = j && j.writeResults && j.writeResults[0] && j.writeResults[0].updateTime;
-    if (wt) FS_UPDATED_AT.set(fsStampKey(collectionName, id), wt);
-    return;
+    write.updateTransforms = serverTimeFields.map((f) => ({ fieldPath: f, setToServerValue: "REQUEST_TIME" }));
   }
+  /* 불러온 뒤로 바뀌지 않았을 때만 저장한다 — 다른 직원이 먼저 고쳤으면 멈춘다 */
+  const known = FS_UPDATED_AT.get(fsStampKey(collectionName, id));
+  if (o.guard !== false && known && !o.create) write.currentDocument = { updateTime: known };
 
-  let url = FS_DOCS_BASE() + "/" + encodeURIComponent(collectionName) + "/" + encodeURIComponent(id) + (mask ? "?" + mask : "");
-  if (useGuard) url += (mask ? "&" : "?") + "currentDocument.updateTime=" + encodeURIComponent(known);
-  const res = await fetch(url, { method: "PATCH", headers: headers, body: JSON.stringify({ fields: fsEncFields(clean) }) });
-  if (res.status === 400 || res.status === 409) throw new FsConflictError("다른 직원이 먼저 수정했습니다.");
-  if (!res.ok) throw new Error("저장 실패 HTTP " + res.status);
-  const d = await res.json().catch(() => null);
-  if (d && d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
+  const res = await fetch(FS_DOCS_BASE() + ":commit", {
+    method: "POST", headers: headers, body: JSON.stringify({ writes: [write] }),
+  });
+  if (!res.ok) {
+    /* 400/409 가 모두 "충돌"은 아니다 — 서버가 실패 이유를 뭐라고 했는지 보고 구분한다 */
+    let reason = "";
+    try { const j = await res.json(); reason = (j && j.error && (j.error.status || j.error.message)) || ""; } catch (e) {}
+    if (res.status === 409 || /FAILED_PRECONDITION|precondition/i.test(reason)) {
+      throw new FsConflictError("다른 직원이 먼저 수정했습니다.");
+    }
+    throw new Error("저장 실패 HTTP " + res.status + (reason ? " — " + reason : ""));
+  }
+  const j = await res.json().catch(() => null);
+  const wt = j && j.writeResults && j.writeResults[0] && j.writeResults[0].updateTime;
+  if (wt) FS_UPDATED_AT.set(fsStampKey(collectionName, id), wt);
+  else FS_UPDATED_AT.delete(fsStampKey(collectionName, id));   // 모르면 다음 저장 때 다시 확인한다
 }
 
 /* ── 지우기 ── */

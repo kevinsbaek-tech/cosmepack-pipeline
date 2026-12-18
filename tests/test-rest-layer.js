@@ -183,46 +183,45 @@ async function ok(name, fn) {
   });
 
   await ok("8 정상 조회된 자료는 저장된다", async () => {
-    const f = fakeFetch((url, o) => o.method === "PATCH"
-      ? ({ status: 200, body: { updateTime: "T9" } })
+    const f = fakeFetch((url) => url.indexOf(":commit") >= 0
+      ? ({ status: 200, body: { writeResults: [{ updateTime: "T9" }] } })
       : ({ status: 200, body: { documents: [] } }));
     const env = makeEnv(f);
     const stop = env.fsSubscribe("clients", () => {}, () => {});
     await new Promise((r) => setTimeout(r, 30));
     stop();
     await env.fsUpdate("clients", "c1", { name: "새이름" });
-    const put = f.calls.find((c) => c.opts.method === "PATCH");
+    const put = f.calls.find((c) => c.url.indexOf(":commit") >= 0);
     assert.ok(put, "저장 요청이 나가지 않았다");
-    assert.ok(put.url.indexOf("updateMask.fieldPaths=name") >= 0, "보낸 칸만 고치도록 하지 않았다");
-    assert.deepEqual(JSON.parse(put.opts.body).fields, { name: { stringValue: "새이름" } });
+    const w = JSON.parse(put.opts.body).writes[0];
+    assert.deepEqual(w.updateMask.fieldPaths, ["name"], "보낸 칸만 고치도록 하지 않았다");
+    assert.deepEqual(w.update.fields, { name: { stringValue: "새이름" } });
   });
 
   /* ── 9. 보내지 않은 칸은 건드리지 않는다 ── */
   await ok("9 ★보낸 칸만 고치고 나머지 칸은 그대로 둔다", async () => {
-    const f = fakeFetch(() => ({ status: 200, body: { updateTime: "T9" } }));
+    const f = fakeFetch(() => ({ status: 200, body: { writeResults: [{ updateTime: "T9" }] } }));
     const env = makeEnv(f);
     await env.fsRestSet("clients", "c1", { memo: "메모만" });
-    const put = f.calls[0];
-    const masks = put.url.split("&").filter((x) => x.indexOf("updateMask.fieldPaths=") >= 0);
-    assert.equal(masks.length, 1, "고칠 칸 지정이 하나가 아니다");
-    assert.ok(masks[0].indexOf("memo") >= 0);
+    const w = JSON.parse(f.calls[0].opts.body).writes[0];
+    assert.deepEqual(w.updateMask.fieldPaths, ["memo"], "고칠 칸 지정이 memo 하나가 아니다");
   });
 
   /* ── 10. 다른 직원이 먼저 고친 자료 보호 ── */
   await ok("10 ★먼저 불러온 뒤 바뀌지 않았을 때만 저장한다", async () => {
-    const f = fakeFetch((url, o) => o.method === "PATCH"
-      ? ({ status: 200, body: { updateTime: "T2" } })
+    const f = fakeFetch((url) => url.indexOf(":commit") >= 0
+      ? ({ status: 200, body: { writeResults: [{ updateTime: "T2" }] } })
       : ({ status: 200, body: { documents: [{ name: "x/y/clients/c1", updateTime: "T1", fields: {} }] } }));
     const env = makeEnv(f);
     await env.fsRestList("clients");
     await env.fsRestSet("clients", "c1", { memo: "내용" });
-    const put = f.calls.find((c) => c.opts.method === "PATCH");
-    assert.ok(put.url.indexOf("currentDocument.updateTime=T1") >= 0, "수정시각 확인 조건을 붙이지 않았다");
+    const w = JSON.parse(f.calls.find((c) => c.url.indexOf(":commit") >= 0).opts.body).writes[0];
+    assert.deepEqual(w.currentDocument, { updateTime: "T1" }, "수정시각 확인 조건을 붙이지 않았다");
   });
 
   await ok("11 ★다른 직원이 먼저 고쳤으면 덮어쓰지 않고 알려 준다", async () => {
-    const f = fakeFetch((url, o) => o.method === "PATCH"
-      ? ({ status: 409, body: {} })
+    const f = fakeFetch((url) => url.indexOf(":commit") >= 0
+      ? ({ status: 400, body: { error: { status: "FAILED_PRECONDITION" } } })
       : ({ status: 200, body: { documents: [{ name: "x/y/clients/c1", updateTime: "T1", fields: {} }] } }));
     const env = makeEnv(f);
     await env.fsRestList("clients");
@@ -230,6 +229,15 @@ async function ok(name, fn) {
     try { await env.fsRestSet("clients", "c1", { memo: "내용" }); }
     catch (e) { conflict = /먼저 수정/.test(e.message); }
     assert.ok(conflict, "충돌을 알려 주지 않았다");
+  });
+
+  await ok("11-2 ★잘못된 요청(400)을 충돌로 착각하지 않는다", async () => {
+    const f = fakeFetch(() => ({ status: 400, body: { error: { status: "INVALID_ARGUMENT", message: "나쁜 요청" } } }));
+    const env = makeEnv(f);
+    let msg = "";
+    try { await env.fsRestSet("clients", "c1", { memo: "내용" }, { guard: false }); } catch (e) { msg = e.message; }
+    assert.ok(/저장 실패/.test(msg), "충돌로 잘못 알렸다: " + msg);
+    assert.ok(!/먼저 수정/.test(msg));
   });
 
   /* ── 12. 서버 시각 칸 ── */
@@ -243,6 +251,7 @@ async function ok(name, fn) {
     assert.equal(body.writes[0].updateTransforms[0].fieldPath, "_serverCreatedAt");
     assert.equal(body.writes[0].updateTransforms[0].setToServerValue, "REQUEST_TIME");
     assert.ok(!body.writes[0].update.fields._serverCreatedAt, "서버 시각 칸을 값으로도 보냈다");
+    assert.ok(body.writes[0].update.fields.name, "다른 칸이 빠졌다");
   });
 
   /* ── 13. 삭제 ── */
