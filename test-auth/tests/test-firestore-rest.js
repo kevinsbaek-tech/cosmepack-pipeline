@@ -100,12 +100,13 @@ const token = async () => "ZZ-가짜토큰";
     const db = makeFirestoreRest("zz-proj", token, f);
     await db.patch("invoices", "ZI1", { customerConfirmed: true, confirmedAt: "2026-03-01" });
     const c = f.calls[0];
-    assert.equal(c.opts.method, "PATCH");
-    assert.ok(c.url.indexOf("updateMask.fieldPaths=customerConfirmed") >= 0, c.url);
-    assert.ok(c.url.indexOf("updateMask.fieldPaths=confirmedAt") >= 0, c.url);
-    assert.ok(c.url.indexOf("updateMask.fieldPaths=totalPrice") < 0, "보내지 않은 칸이 가면 안 된다");
-    const body = JSON.parse(c.opts.body);
-    assert.deepEqual(body.fields.customerConfirmed, { booleanValue: true });
+    assert.equal(c.opts.method, "POST");
+    assert.ok(String(c.url).indexOf(":commit") >= 0, "commit 으로 보내지 않았다");
+    const w = JSON.parse(c.opts.body).writes[0];
+    assert.ok(w.updateMask.fieldPaths.indexOf("customerConfirmed") >= 0);
+    assert.ok(w.updateMask.fieldPaths.indexOf("confirmedAt") >= 0);
+    assert.ok(w.updateMask.fieldPaths.indexOf("totalPrice") < 0, "보내지 않은 칸이 가면 안 된다");
+    assert.deepEqual(w.update.fields.customerConfirmed, { booleanValue: true });
   });
 
   await ok("9 빈 저장은 아예 보내지 않는다", async () => {
@@ -184,18 +185,19 @@ const token = async () => "ZZ-가짜토큰";
   await ok("16 지울 칸은 mask 에만 넣고 값에서는 뺀다", async () => {
     const f = fakeFetch({ status: 200, body: {} });
     await makeFirestoreRest("p", token, f).patch("accounts", "acc-1", { password: DELETE_FIELD });
-    assert.ok(f.calls[0].url.indexOf("updateMask.fieldPaths=password") >= 0, "mask 에 password 가 없다");
-    const body = JSON.parse(f.calls[0].opts.body);
-    assert.deepEqual(body.fields, {}, "값에 password 가 남아 있다");
+    const w = JSON.parse(f.calls[0].opts.body).writes[0];
+    assert.deepEqual(w.updateMask.fieldPaths, ["password"], "고칠 칸 지정에 password 가 없다");
+    assert.deepEqual(w.update.fields, {}, "값에 password 가 남아 있다");
   });
 
   await ok("17 지우기와 바꾸기를 한 번에 보낼 수 있다", async () => {
     const f = fakeFetch({ status: 200, body: {} });
     await makeFirestoreRest("p", token, f).patch("accounts", "acc-1", { password: DELETE_FIELD, name: "홍길동" });
-    const body = JSON.parse(f.calls[0].opts.body);
-    assert.deepEqual(body.fields, { name: { stringValue: "홍길동" } });
-    assert.ok(f.calls[0].url.indexOf("updateMask.fieldPaths=password") >= 0);
-    assert.ok(f.calls[0].url.indexOf("updateMask.fieldPaths=name") >= 0);
+    const w = JSON.parse(f.calls[0].opts.body).writes[0];
+    assert.deepEqual(w.update.fields, { name: { stringValue: "홍길동" } });
+    assert.deepEqual(w.updateMask.fieldPaths.sort(), ["name", "password"]);
+    assert.ok((w.updateTransforms || []).some((t) => t.fieldPath === "_syncAt" && t.setToServerValue === "REQUEST_TIME"),
+      "서버 저장에도 맞춤 표시를 남기지 않는다");
   });
 
   console.log("");

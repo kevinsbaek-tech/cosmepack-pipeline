@@ -36,6 +36,7 @@ on:
       - doc-allowlist
       - delta-sync
       - list-detail
+      - sync-servertime
   pull_request:
     branches:
       - main

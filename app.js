@@ -680,7 +680,11 @@
       headers,
       body: JSON.stringify({ structuredQuery: {
         from: [{ collectionId: collectionName }],
-        where: { fieldFilter: { field: { fieldPath: "_syncAt" }, op: "GREATER_THAN", value: { stringValue: sinceIso } } },
+        where: { fieldFilter: {
+          field: { fieldPath: "_syncAt" },
+          op: "GREATER_THAN_OR_EQUAL",
+          value: { timestampValue: sinceIso }
+        } },
         limit: FS_DELTA_LIMIT,
         ...FS_LIST_FIELDS[collectionName] ? { select: { fields: FS_LIST_FIELDS[collectionName].map((f) => ({ fieldPath: f })) } } : {}
       } })
@@ -734,7 +738,7 @@
     if (!headers) throw new Error("로그인 확인 전");
     const clean = pruneUndefined({ ...data });
     delete clean.id;
-    if (o.sync !== false) clean._syncAt = (/* @__PURE__ */ new Date()).toISOString();
+    if (o.sync !== false) clean._syncAt = { __serverTime: true };
     const serverTimeFields = [];
     Object.keys(clean).forEach((k) => {
       const v = clean[k];
@@ -822,7 +826,6 @@
   const FS_REFRESH_MIN_MS = 2e4;
   const FS_DELTA_EVERY_MS = 6e4;
   const FS_FULL_EVERY_MS = 15 * 6e4;
-  const FS_SAFETY_MS = 5e3;
   function fsIsEditing() {
     try {
       const el = document.activeElement;
@@ -852,26 +855,37 @@
       const db_ = parseCreatedAt(b.createdAt) || /* @__PURE__ */ new Date(0);
       return db_ - da;
     });
+    const 가장늦은표시 = (list) => {
+      let 늦은것 = "";
+      list.forEach((x) => {
+        const v = x && x._syncAt;
+        if (typeof v === "string" && v > 늦은것) 늦은것 = v;
+      });
+      return 늦은것;
+    };
     const 전체받기 = async () => {
-      const 지금 = new Date(Date.now() - FS_SAFETY_MS).toISOString();
       const list = await fsRestList(collectionName);
       current = 정렬(list);
-      mark = 지금;
+      mark = 가장늦은표시(list);
       lastFullAt = Date.now();
       deltaFails = 0;
       FS_LOADED_OK.set(collectionName, true);
       onData(current);
     };
     const 변경분받기 = async () => {
-      const 지금 = new Date(Date.now() - FS_SAFETY_MS).toISOString();
+      if (!mark) {
+        await 전체받기();
+        return;
+      }
       const { rows, 너무많음 } = await fsRestChangedSince(collectionName, mark);
       if (너무많음) {
         await 전체받기();
         return;
       }
-      mark = 지금;
       deltaFails = 0;
       if (!rows.length) return;
+      const 새표시 = 가장늦은표시(rows);
+      if (새표시 && 새표시 > mark) mark = 새표시;
       const 묶음 = new Map(current.map((x) => [x.id, x]));
       rows.forEach((r) => 묶음.set(r.id, r));
       current = 정렬([...묶음.values()]);
