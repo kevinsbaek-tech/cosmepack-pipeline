@@ -107,23 +107,37 @@ function makeDeps() {
   return {
     now: () => Date.now(),
 
+    /* 전환 1회 허용 여부 — 전원 전환이 끝나면 ALLOW_LEGACY_MIGRATION=0 으로 닫는다 */
+    allowLegacyMigration: process.env.ALLOW_LEGACY_MIGRATION !== "0",
+
     getAccount: async (username) => {
-      const a = await fsdb.get("accounts", username);
+      /* ⚠️ 운영의 accounts 는 문서 번호가 아이디가 아니라 acc-… 꼴이다.
+         그래서 문서 번호가 아니라 username 칸으로 찾는다. */
+      const a = (await fsdb.get("accounts", username)) || (await fsdb.findOneBy("accounts", "username", username));
       if (!a) return null;
+      /* staff_secrets 는 아이디를 문서 번호로 쓴다 (우리가 만든다) */
       const sec = await fsdb.get("staff_secrets", username);
       return {
+        docId: a.id || username,
         username,
         name: a.name || "",
         role: a.role || "staff",                                  // 화면 표시용
         active: a.active !== false,
+        /* 잠긴 저장소에 이 직원의 자리가 있는가 — 없으면 전환 대상이 아니다 */
+        secretExists: !!sec,
         secretHash: sec ? String(sec.hash || "") : "",
         /* ★ 진짜 권한 — 잠긴 저장소에서만 읽는다 */
         secretRole: sec ? String(sec.role || "") : "",
+        /* 전환 1회용 — 바깥으로 절대 내보내지 않는다 */
+        legacyPassword: String(a.password || ""),
       };
     },
 
     putAccount: async (username, v) => {
-      await fsdb.patch("accounts", username, {
+      /* 기존 문서가 있으면 그 문서를 고친다. 아이디로 새 문서를 만들지 않는다. */
+      const cur = (await fsdb.get("accounts", username)) || (await fsdb.findOneBy("accounts", "username", username));
+      const id = cur && cur.id ? cur.id : username;
+      await fsdb.patch("accounts", id, {
         username, name: v.name || "", role: v.role || "staff", active: v.active !== false,
       });
     },

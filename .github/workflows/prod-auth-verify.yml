@@ -21,6 +21,8 @@ on:
       - diag-oidc
       - fix-firestore-auth
       - firestore-rest
+      - rules-transition
+      - staff-transition
   pull_request:
     branches:
       - main
@@ -85,7 +87,7 @@ jobs:
           node -e "
             const rt = require('./api/_lib/runtime.js');
             const d = rt.db();
-            for (const m of ['get', 'patch', 'create']) {
+            for (const m of ['get', 'patch', 'create', 'findOneBy']) {
               if (typeof d[m] !== 'function') throw new Error('Firestore REST 층이 아니다: ' + m + ' 없음');
             }
             const a = rt.auth();

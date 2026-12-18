@@ -24,19 +24,25 @@ function makeWorld(accounts, secrets) {
     revoked: [],
     t: 1700000000000,
   };
+  /* 잠긴 저장소에 자리가 있는 아이디들 */
+  world.enrolled = new Set();
   world.deps = {
     now: () => world.t,
     getAccount: async (u) => {
       const a = world.accounts.get(u);
       if (!a) return null;
       return Object.assign({}, a, {
+        /* 잠긴 저장소에 자리가 있는가 — 해시나 권한 중 하나라도 있으면 등록된 것으로 본다.
+           (시험에서 일부러 자리를 비우려면 world.enrolled.delete(u) 를 쓴다) */
+        secretExists: world.enrolled.has(u),
         secretHash: world.secrets.get(u) || "",
         secretRole: world.secretRoles.get(u) || "",
+        legacyPassword: a.legacyPassword || "",
       });
     },
     putAccount: async (u, v) => { world.accounts.set(u, Object.assign({}, v)); },
-    putSecretHash: async (u, h) => { world.secrets.set(u, h); },
-    putSecretRole: async (u, r) => { world.secretRoles.set(u, r); },
+    putSecretHash: async (u, h) => { world.secrets.set(u, h); world.enrolled.add(u); },
+    putSecretRole: async (u, r) => { world.secretRoles.set(u, r); world.enrolled.add(u); },
     mintToken: async (uid, claims) => { world.minted.push({ uid, claims }); return "TOKEN:" + uid; },
     revokeTokens: async (uid) => { world.revoked.push(uid); },
     log: async (e) => { world.logs.push(e); },
@@ -51,8 +57,10 @@ function makeWorld(accounts, secrets) {
       return s;
     },
   };
-  /* 시험 자료를 만들 때 권한도 잠긴 쪽에 함께 넣어 둔다 (운영과 같은 모양) */
-  for (const [u, a] of world.accounts) world.secretRoles.set(u, a.role || "staff");
+  /* 시험 자료를 만들 때 권한도 잠긴 쪽에 함께 넣어 둔다 (운영과 같은 모양).
+     잠긴 쪽에 자리가 있어야 로그인이 되므로 등록 표시도 함께 한다. */
+  for (const [u, a] of world.accounts) { world.secretRoles.set(u, a.role || "staff"); world.enrolled.add(u); }
+  for (const u of world.secrets.keys()) world.enrolled.add(u);
   return world;
 }
 
@@ -222,6 +230,61 @@ function makeWorld(accounts, secrets) {
     eq("★accounts 를 고쳐도 토큰 권한은 그대로 staff", w.minted[0].claims.role, "staff");
     eq("★응답에 적힌 권한도 staff", r.user.role, "staff");
     ok("★어긋난 것을 기록에 남긴다", w.logs.some((l) => l.event === "role_mismatch"));
+
+    /* ═══════ 전환 — 잠긴 저장소에 자리가 없으면 못 들어온다 ═══════ */
+    {
+      const w2 = await makeWorld(
+        { ghost: { username: "ghost", name: "쓰지않는계정", role: "admin", active: true } },
+        {},
+      );
+      w2.enrolled.delete("ghost");                 // 잠긴 저장소에 자리가 없다
+      w2.accounts.get("ghost").legacyPassword = "ghost123";
+      const r2 = await staffLogin({ username: "ghost", password: "ghost123" }, w2.deps);
+      eq("★등록되지 않은 아이디는 비밀번호가 맞아도 못 들어온다", r2.ok, false);
+      eq("★이유를 자세히 알려 주지 않는다", r2.status, 401);
+      ok("★기록에는 남는다", w2.logs.some((l) => l.reason === "not_enrolled"));
+    }
+
+    /* ═══════ 전환 — 쓰던 비밀번호로 한 번에 옮겨진다 ═══════ */
+    {
+      const w3 = await makeWorld(
+        { lee: { username: "lee", name: "이수림", role: "staff", active: true } },
+        {},                                        // 아직 해시가 없다
+      );
+      w3.secretRoles.set("lee", "staff");
+      w3.enrolled.add("lee");                      // 자리는 있다
+      w3.accounts.get("lee").legacyPassword = "쓰던비번1234";
+
+      const bad = await staffLogin({ username: "lee", password: "틀린비번" }, w3.deps);
+      eq("★틀린 비밀번호로는 옮겨지지 않는다", bad.ok, false);
+      ok("★옮겨진 기록도 없다", !w3.logs.some((l) => l.event === "legacy_migrated"));
+
+      const good = await staffLogin({ username: "lee", password: "쓰던비번1234" }, w3.deps);
+      eq("★쓰던 비밀번호 그대로 로그인된다", good.ok, true);
+      ok("★그 자리에서 Argon2id 로 바뀌어 저장된다", hashKind(w3.secrets.get("lee")) === "argon2id");
+      ok("★옮긴 것을 기록에 남긴다", w3.logs.some((l) => l.event === "legacy_migrated"));
+      ok("★응답에 비밀번호가 들어 있지 않다", JSON.stringify(good).indexOf("쓰던비번1234") < 0);
+
+      /* 두 번째 로그인은 옮기는 길을 쓰지 않는다 — 이미 해시가 있다 */
+      w3.logs.length = 0;
+      const again = await staffLogin({ username: "lee", password: "쓰던비번1234" }, w3.deps);
+      eq("두 번째도 그대로 로그인된다", again.ok, true);
+      ok("★두 번째에는 옮기는 길을 쓰지 않는다", !w3.logs.some((l) => l.event === "legacy_migrated"));
+    }
+
+    /* ═══════ 전환 — 옮기는 길을 닫을 수 있다 ═══════ */
+    {
+      const w4 = await makeWorld(
+        { park: { username: "park", name: "박직원", role: "staff", active: true } },
+        {},
+      );
+      w4.enrolled.add("park");
+      w4.accounts.get("park").legacyPassword = "쓰던비번1234";
+      w4.deps.allowLegacyMigration = false;
+      const r4 = await staffLogin({ username: "park", password: "쓰던비번1234" }, w4.deps);
+      eq("★닫아 두면 쓰던 비밀번호로 들어오지 못한다", r4.ok, false);
+      eq("★비밀번호를 다시 정하라고 알려 준다", r4.code, "NEEDS_RESET");
+    }
 
     /* 그 토큰으로는 계정관리도 못 한다 */
     const caller = { staff: true, role: w.minted[0].claims.role, username: "kim" };
