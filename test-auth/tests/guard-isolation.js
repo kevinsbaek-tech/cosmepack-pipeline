@@ -70,7 +70,7 @@ if (!fs.existsSync(path.join(root, "test-auth", "rules", "mfg-links.rules"))) {
 
 /* ⑤ index.html 의 변경이 **시험용 주소에서만** 켜지는지 (15차 §50·§54)
       운영 주소에서는 지금까지와 똑같이 돌아야 한다. */
-const INDEX = path.join(root, "index.html");
+const INDEX = path.join(root, "src/app.jsx");
 if (fs.existsSync(INDEX)) {
   const html = fs.readFileSync(INDEX, "utf8");
 

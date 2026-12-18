@@ -27,7 +27,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const FILE = path.join(__dirname, "..", "index.html");
+const FILE = path.join(__dirname, "..", "src", "app.jsx");
 const HOOK = /(?:React\.)?use(?:State|Effect|Memo|Callback|Ref|Reducer|LayoutEffect|ImperativeHandle|DeferredValue|Transition|Id|SyncExternalStore)\s*\(/y;
 
 /** 함수 본문을 한 글자씩 걸으며 깊이 1의 return 과 훅 위치를 모은다. */

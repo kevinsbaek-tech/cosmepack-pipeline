@@ -4,7 +4,11 @@
   "private": true,
   "description": "코스메팩 영업운영관리 — 기존 화면(index.html) 그대로, 직원 인증과 고객 링크 처리만 서버(api/)에서 한다",
   "scripts": {
+    "build:app": "node build.js",
     "test": "node tests/run-all.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.0.2",
