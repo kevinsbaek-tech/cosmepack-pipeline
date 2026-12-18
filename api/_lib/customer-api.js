@@ -251,9 +251,15 @@ const NESTED_ALLOW = Object.freeze({
 });
 /* 같은 모양을 쓰는 칸들 */
 const NESTED_SAME_AS = Object.freeze({ ctInvoiceDraft: "invoiceDraft", ctSnapshot: "snapshot" });
+/* 품목 한 줄에 보여도 되는 칸이라면 문서 윗단에 있어도 보여도 된다.
+   (품목이 하나뿐인 옛 문서는 품명·단가·금액이 윗단에 바로 들어 있기도 하다) */
+const DOC_ALLOW_ALL = Object.freeze(
+  [].concat(DOC_ALLOW, ITEM_ALLOW).filter((v, i, a) => a.indexOf(v) === i)
+);
+
 /* snapshot 은 문서 + 품목 + 얼릴 때 생기는 칸을 모두 쓸 수 있다 */
 const SNAPSHOT_ALLOW = Object.freeze(
-  [].concat(DOC_ALLOW, ITEM_ALLOW, NESTED_ALLOW.snapshot)
+  [].concat(DOC_ALLOW_ALL, NESTED_ALLOW.snapshot)
     .filter((v, i, a) => a.indexOf(v) === i)
 );
 function nestedListFor(key) {
@@ -324,7 +330,7 @@ function scrubLevel(value, depth, allow) {
 function scrub(value, depth) {
   /* 문서 한 건을 통째로 거를 때만 윗단 허용 목록을 쓴다 */
   if ((depth == null || depth === 0) && value && typeof value === "object" && !Array.isArray(value)) {
-    return scrubLevel(value, 0, DOC_ALLOW);
+    return scrubLevel(value, 0, DOC_ALLOW_ALL);
   }
   return scrubLevel(value, depth, null);
 }
@@ -463,7 +469,7 @@ async function signContract(input, deps) {
 
 module.exports = {
   KINDS, NEVER_SEND, INTERNAL_BLOCKS, CUSTOMER_CHARGES, hiddenFromCustomer,
-  ITEM_ALLOW, ITEM_HOLDERS, pickItem, DOC_ALLOW, NESTED_ALLOW, nestedListFor,
+  ITEM_ALLOW, ITEM_HOLDERS, pickItem, DOC_ALLOW, DOC_ALLOW_ALL, NESTED_ALLOW, nestedListFor,
   WRITABLE, WRITE_ONCE, COLLECTION_OF, INVOICE_TIERS,
   scrub, cleanValue, getCustomerDoc, patchCustomerDoc, signContract,
 };
