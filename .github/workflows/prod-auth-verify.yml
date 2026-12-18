@@ -30,6 +30,7 @@ on:
       - load-queue
       - customer-cost-leak
       - cost-leak-fix
+      - precompile
   pull_request:
     branches:
       - main
@@ -110,6 +111,12 @@ jobs:
             echo "서비스 계정 키로 보이는 파일이 있습니다"; exit 1
           fi
           echo "서비스 계정 키 없음"
+
+      - name: 미리 변환한 app.js 가 src/app.jsx 와 맞는지 확인
+        run: node build.js --check
+
+      - name: 껍데기·사전 컴파일 검사 (흰 화면 예방)
+        run: node tests/test-shell.js
 
       - name: 문법 검사 (기존 화면 JSX)
         run: node tests/test-syntax.js

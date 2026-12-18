@@ -16,7 +16,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+const html = fs.readFileSync(path.join(__dirname, "..", "src", "app.jsx"), "utf8");
 
 let pass = 0;
 const fails = [];

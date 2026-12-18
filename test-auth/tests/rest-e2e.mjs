@@ -24,7 +24,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..", "..");
 const PROJECT = process.env.GCLOUD_PROJECT || "cosmepack-rules-test";
 const EMU = process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
-const SRC = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+const SRC = fs.readFileSync(path.join(ROOT, "src", "app.jsx"), "utf8");
 
 /* ── index.html 에서 자료 계층을 그대로 떼어낸다 ── */
 function cut(startMark, endMark) {

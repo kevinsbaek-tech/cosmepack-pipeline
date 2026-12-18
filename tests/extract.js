@@ -11,7 +11,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 
-const SRC = path.join(__dirname, "..", "index.html");
+const SRC = path.join(__dirname, "..", "src", "app.jsx");
 
 /** 여는 괄호에서 시작해 짝이 맞는 닫는 괄호의 위치를 돌려준다 (문자열·주석을 건너뛴다) */
 function matchFrom(src, openIdx) {

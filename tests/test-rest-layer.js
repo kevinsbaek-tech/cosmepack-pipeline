@@ -18,7 +18,7 @@ const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
 
-const SRC = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+const SRC = fs.readFileSync(path.join(__dirname, "..", "src", "app.jsx"), "utf8");
 
 /* ── index.html 에서 자료 계층 부분만 떼어낸다 ── */
 function cut(startMark, endMark) {
