@@ -39,6 +39,7 @@ on:
       - sync-servertime
       - sent-pdf-store
       - pdf-server
+      - pdf-feature
   pull_request:
     branches:
       - main
@@ -146,6 +147,9 @@ jobs:
 
       - name: 직원 인증 서버 시험
         run: node test-auth/tests/test-staff-auth.js
+
+      - name: 발송 PDF 화면 연결 시험
+        run: node tests/test-sent-pdf-wiring.js
 
       - name: 발송 PDF 보관·출력 양식 시험
         run: node test-auth/tests/test-pdf-store.js

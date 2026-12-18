@@ -1,5 +1,8 @@
 {
   "rewrites": [
-    { "source": "/agree", "destination": "/index.html" }
+    {
+      "source": "/agree",
+      "destination": "/index.html"
+    }
   ]
 }
