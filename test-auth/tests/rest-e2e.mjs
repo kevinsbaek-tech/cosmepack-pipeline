@@ -192,7 +192,7 @@ await ok("10 ★연결이 끊기면 예외가 나고 기존 자료는 그대로�
   끊김.FS_EMULATOR_HOST = "http://127.0.0.1:65533";       // 아무도 없는 주소
   let dataCalls = 0, errCalls = 0;
   const stop = 끊김.fsSubscribe("clients", () => { dataCalls++; }, () => { errCalls++; });
-  await new Promise((r) => setTimeout(r, 800));
+  await new Promise((r) => setTimeout(r, 6000));
   stop();
   assert.equal(dataCalls, 0, "연결이 끊겼는데 목록을 덮어썼다");
   assert.equal(errCalls, 1, "연결 끊김을 알리지 않았다");
@@ -204,7 +204,7 @@ await ok("11 ★조회가 실패한 자료는 저장이 막힌다", async () => 
   const 끊김 = makeClient(staffToken("baek", "admin"));
   끊김.FS_EMULATOR_HOST = "http://127.0.0.1:65533";
   const stop = 끊김.fsSubscribe("clients", () => {}, () => {});
-  await new Promise((r) => setTimeout(r, 800));
+  await new Promise((r) => setTimeout(r, 6000));
   stop();
   const before = await 관리자.fsRestGet("clients", "c1");
   let blocked = false;

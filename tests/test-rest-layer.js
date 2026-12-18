@@ -151,7 +151,7 @@ async function ok(name, fn) {
     const env = makeEnv(fakeFetch(() => ({ status: 500, body: {} })));
     let dataCalls = 0, errCalls = 0;
     const stop = env.fsSubscribe("clients", () => { dataCalls++; }, () => { errCalls++; });
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 5000));   // 다시 시도를 모두 기다린다
     stop();
     assert.equal(dataCalls, 0, "실패했는데 목록을 덮어썼다");
     assert.equal(errCalls, 1, "실패를 알리지 않았다");
@@ -172,7 +172,7 @@ async function ok(name, fn) {
     const f = fakeFetch(() => ({ status: 500, body: {} }));
     const env = makeEnv(f);
     const stop = env.fsSubscribe("clients", () => {}, () => {});
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 5000));   // 다시 시도를 모두 기다린다
     stop();
     const before = f.calls.length;
     let blocked = false;
@@ -286,6 +286,36 @@ async function ok(name, fn) {
     stop();
     assert.ok(f.calls.length >= after1, "갱신이 아예 되지 않았다");
     assert.ok(f.calls.length <= after1 + 1, "짧은 사이에 너무 여러 번 불러왔다");
+  });
+
+  /* ── 16. 한꺼번에 몰아 부르지 않는다 (운영 장애의 원인) ── */
+  await ok("16 ★동시에 두 개까지만 부른다", async () => {
+    let 동시 = 0, 최대동시 = 0;
+    const f = async () => {
+      동시++; 최대동시 = Math.max(최대동시, 동시);
+      await new Promise((r) => setTimeout(r, 60));
+      동시--;
+      return { ok: true, status: 200, json: async () => ({ documents: [] }), text: async () => "{}" };
+    };
+    const env = makeEnv(f);
+    await Promise.all(["a", "b", "c", "d", "e", "f", "g"].map((c) => env.fsRestList(c)));
+    assert.ok(최대동시 <= 2, "한꺼번에 " + 최대동시 + "개를 불렀다");
+  });
+
+  /* ── 17. 끊기면 쪽을 줄여 다시 시도한다 ── */
+  await ok("17 ★끊기면 한 번에 받는 양을 줄여 다시 시도한다", async () => {
+    const 크기들 = [];
+    const f = fakeFetch((url, o, n) => {
+      const m = /pageSize=(\d+)/.exec(url);
+      크기들.push(Number(m && m[1]));
+      if (n < 3) throw new Error("Failed to fetch");       // 처음 두 번은 끊긴다
+      return { status: 200, body: { documents: [] } };
+    });
+    const env = makeEnv(f);
+    await env.fsRestList("proposals");
+    assert.ok(크기들.length >= 3, "다시 시도하지 않았다");
+    assert.ok(크기들[1] < 크기들[0], "쪽을 줄이지 않았다: " + 크기들.join(","));
+    assert.ok(크기들[크기들.length - 1] >= 5, "너무 잘게 쪼갰다");
   });
 
   console.log("");

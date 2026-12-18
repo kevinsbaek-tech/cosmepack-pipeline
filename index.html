@@ -775,27 +775,72 @@ function fsNewId() {
   return out;
 }
 
-/* ── 목록 전체 받아오기 (쪽 단위로 나눠 받는다) ── */
+/* ── 목록 전체 받아오기 ──
+   ⚠️ 2026-12-18 운영에서 확인한 것
+      11개 자료를 **한꺼번에** 부르면 자료가 큰 쪽(제안서·제품·인보이스·가격조사·
+      엑셀보관함)에서 "Failed to fetch" 로 끊긴다. 같은 요청도 **하나씩 부르면 정상**이다.
+      그래서 ① 동시에 두 개까지만 부르고 ② 끊기면 쪽을 줄여 다시 시도한다. */
+
+const FS_MAX_PARALLEL = 2;      // 동시에 부르는 자료 수
+const FS_PAGE_START = 100;      // 한 번에 받아오는 문서 수 (처음)
+const FS_PAGE_MIN = 5;          // 끊길 때 줄여 가는 바닥값
+const FS_TRY_MAX = 4;           // 한 쪽당 다시 시도하는 횟수
+
+let fsRunning = 0;
+const fsWaiting = [];
+function fsGateEnter() {
+  if (fsRunning < FS_MAX_PARALLEL) { fsRunning++; return Promise.resolve(); }
+  return new Promise((resolve) => fsWaiting.push(resolve));
+}
+function fsGateLeave() {
+  const next = fsWaiting.shift();
+  if (next) next(); else fsRunning = Math.max(0, fsRunning - 1);
+}
+const fsSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 async function fsRestList(collectionName) {
-  const headers = await fsHeaders();
-  if (!headers) throw new Error("로그인 확인 전");
-  const out = [];
-  let pageToken = "";
-  for (let guard = 0; guard < 200; guard++) {
-    const url = FS_DOCS_BASE() + "/" + encodeURIComponent(collectionName) +
-      "?pageSize=300" + (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : "");
-    const res = await fetch(url, { headers: headers });
-    if (!res.ok) throw new Error("조회 실패 HTTP " + res.status);
-    const json = await res.json();
-    (json.documents || []).forEach((d) => {
-      const id = String(d.name || "").split("/").pop();
-      if (d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
-      out.push(Object.assign({ id: id }, fsDecFields(d.fields || {})));
-    });
-    pageToken = json.nextPageToken || "";
-    if (!pageToken) break;
+  if (!(await fsHeaders())) throw new Error("로그인 확인 전");
+  await fsGateEnter();
+  try {
+    const out = [];
+    let pageToken = "";
+    let pageSize = FS_PAGE_START;
+
+    for (let guard = 0; guard < 5000; guard++) {
+      let json = null;
+      let lastErr = null;
+
+      for (let tryNo = 1; tryNo <= FS_TRY_MAX; tryNo++) {
+        const url = FS_DOCS_BASE() + "/" + encodeURIComponent(collectionName) +
+          "?pageSize=" + pageSize + (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : "");
+        try {
+          const res = await fetch(url, { headers: await fsHeaders() });
+          if (!res.ok) throw new Error("조회 실패 HTTP " + res.status);
+          json = await res.json();
+          lastErr = null;
+          break;
+        } catch (e) {
+          lastErr = e;
+          if (tryNo === FS_TRY_MAX) break;
+          /* 자료가 큰 컬렉션이면 한 번에 조금씩 받아 본다 */
+          if (pageSize > FS_PAGE_MIN) pageSize = Math.max(FS_PAGE_MIN, Math.floor(pageSize / 4));
+          await fsSleep(500 * tryNo);
+        }
+      }
+      if (lastErr) throw lastErr;
+
+      (json.documents || []).forEach((d) => {
+        const id = String(d.name || "").split("/").pop();
+        if (d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
+        out.push(Object.assign({ id: id }, fsDecFields(d.fields || {})));
+      });
+      pageToken = json.nextPageToken || "";
+      if (!pageToken) break;
+    }
+    return out;
+  } finally {
+    fsGateLeave();
   }
-  return out;
 }
 
 /* ── 문서 하나 받아오기 ── */
@@ -17530,17 +17575,19 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       setFsErrors((prev) => prev.filter((e) => e.collection !== collectionName));
       setter(list);
     };
-    const unsub1 = fsSubscribe(COLLECTIONS.sourcing, markResponded(COLLECTIONS.sourcing, (list) => setSourcingItems(list)), handleFsError);
-    const unsub2 = fsSubscribe(COLLECTIONS.proposals, markResponded(COLLECTIONS.proposals, (list) => setProposalList(list)), handleFsError);
-    const unsub3 = fsSubscribe(COLLECTIONS.clients, markResponded(COLLECTIONS.clients, (list) => setClientsList(list)), handleFsError);
-    const unsub4 = fsSubscribe(COLLECTIONS.factories, markResponded(COLLECTIONS.factories, (list) => setFactoriesList(list)), handleFsError);
-    const unsub5 = fsSubscribe(COLLECTIONS.products, markResponded(COLLECTIONS.products, (list) => setProductsList(list)), handleFsError);
-    const unsub6 = fsSubscribe(COLLECTIONS.excelArchive, markResponded(COLLECTIONS.excelArchive, (list) => setExcelArchiveList(list)), handleFsError);
-    const unsub7 = fsSubscribe(COLLECTIONS.tasks, markResponded(COLLECTIONS.tasks, (list) => setTaskList(list)), handleFsError);
-    const unsub8 = fsSubscribe(COLLECTIONS.samples, markResponded(COLLECTIONS.samples, (list) => setSampleList(list)), handleFsError);
-    const unsub9 = fsSubscribe(COLLECTIONS.sampleStock, markResponded(COLLECTIONS.sampleStock, (list) => setSampleStockList(list)), handleFsError);
-    const unsub10 = fsSubscribe(COLLECTIONS.invoices, markResponded(COLLECTIONS.invoices, (list) => setInvoiceList(list)), handleFsError);
-    const unsub11 = fsSubscribe(COLLECTIONS.docVersions, markResponded(COLLECTIONS.docVersions, (list) => setDocVersions(list)), handleFsError);
+    /* 가벼운 자료부터 부른다 — 큰 자료(제안서·제품·가격조사·엑셀보관함)는 뒤로 미뤄
+       화면을 조금이라도 빨리 쓸 수 있게 한다. 받아오는 내용은 전과 똑같다. */
+    const unsub1 = fsSubscribe(COLLECTIONS.sampleStock, markResponded(COLLECTIONS.sampleStock, (list) => setSampleStockList(list)), handleFsError);
+    const unsub2 = fsSubscribe(COLLECTIONS.tasks, markResponded(COLLECTIONS.tasks, (list) => setTaskList(list)), handleFsError);
+    const unsub3 = fsSubscribe(COLLECTIONS.samples, markResponded(COLLECTIONS.samples, (list) => setSampleList(list)), handleFsError);
+    const unsub4 = fsSubscribe(COLLECTIONS.docVersions, markResponded(COLLECTIONS.docVersions, (list) => setDocVersions(list)), handleFsError);
+    const unsub5 = fsSubscribe(COLLECTIONS.invoices, markResponded(COLLECTIONS.invoices, (list) => setInvoiceList(list)), handleFsError);
+    const unsub6 = fsSubscribe(COLLECTIONS.factories, markResponded(COLLECTIONS.factories, (list) => setFactoriesList(list)), handleFsError);
+    const unsub7 = fsSubscribe(COLLECTIONS.clients, markResponded(COLLECTIONS.clients, (list) => setClientsList(list)), handleFsError);
+    const unsub8 = fsSubscribe(COLLECTIONS.excelArchive, markResponded(COLLECTIONS.excelArchive, (list) => setExcelArchiveList(list)), handleFsError);
+    const unsub9 = fsSubscribe(COLLECTIONS.sourcing, markResponded(COLLECTIONS.sourcing, (list) => setSourcingItems(list)), handleFsError);
+    const unsub10 = fsSubscribe(COLLECTIONS.products, markResponded(COLLECTIONS.products, (list) => setProductsList(list)), handleFsError);
+    const unsub11 = fsSubscribe(COLLECTIONS.proposals, markResponded(COLLECTIONS.proposals, (list) => setProposalList(list)), handleFsError);
     // 8초가 지나도 9개 컬렉션 중 단 하나도 응답(성공/실패 무관)이 없으면 — 권한거부 에러조차 안 뜬 것이므로
     // 네트워크/방화벽이 Firestore 접속 자체를 막고 있을 가능성이 높다고 보고 별도로 경고한다.
     const slowTimer = setTimeout(() => { if (FIREBASE_ENABLED && !gotAnyResponse) setFsSlowWarning(true); }, 8000);

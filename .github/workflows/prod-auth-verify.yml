@@ -27,6 +27,7 @@ on:
       - anon-session-cutoff
       - final-rules
       - rest-recovery
+      - load-queue
   pull_request:
     branches:
       - main
