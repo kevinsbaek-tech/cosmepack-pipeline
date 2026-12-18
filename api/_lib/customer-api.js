@@ -151,6 +151,45 @@ const CUSTOMER_CHARGES = Object.freeze(["ctProductionCost", "ctExpressCost"]);
 
 const INTERNAL_NAME = /cost|profit|margin|원가|이익|마진/i;
 
+/* ───────── 품목 한 줄 — **허용 목록** ─────────
+   ⚠️ 2026-12-18 운영에서 또 발견
+      차단 목록 방식으로는 계속 샌다. 실제로 고객 인보이스·제안서 응답에
+      다음이 그대로 나가고 있었다.
+        items[].factory      공장명 ("万美包装" 등 실제 값 확인)
+        items[].wechatGroup  공장 위챗 단체방명
+        items[].link         1688 제품 링크 (고객이 공장에 직접 주문할 수 있다)
+        items[].factoryLink · factoryContact · rmbCost · 운송료(RMB)
+      이 칸들은 **관리자 입력 화면에서만** 쓰이고 고객 문서(A4)에는 그려지지 않는다.
+      그래서 품목은 "보낼 칸만 적는" 방식으로 바꾼다. 새 칸이 생기면 자동으로 막힌다.
+
+   여기 적은 근거: 고객 문서를 그리는 코드가 실제로 읽는 칸만 넣었다. */
+
+const ITEM_ALLOW = Object.freeze([
+  "id", "key",                               // 화면에서 줄을 구분하는 데 쓴다
+  "productName", "name",                     // 품명
+  "image",                                   // 발송 당시 사진
+  "specSize", "spec", "material", "category", // 규격·재질·분류
+  "quantity", "moqQuantity",                 // 수량 · 최소수량
+  "unitPrice", "totalPrice", "amount",       // 고객에게 보낸 **판매가**
+  "leadTime",                                // 납기
+  "notes", "note",                           // 고객에게 쓴 비고
+  "label", "labelEdited",                    // 품목 이름표(대안 제시용)
+  "altGroupId", "altSelected", "altQuoteNotice", // 대안 제안 묶음 표시
+  "originProductId",                         // 제품관리와 잇는 번호 (값 자체는 내부 정보가 아니다)
+  "discountReason", "adjustmentReason",       // 고객에게 알리는 차감·조정 사유
+]);
+
+/* 품목 배열이 들어 있는 칸 이름 — 여기 담긴 줄들은 허용 목록으로 걸러진다 */
+const ITEM_HOLDERS = Object.freeze(["items"]);
+
+/** 품목 한 줄에서 고객에게 보낼 칸만 골라 낸다 */
+function pickItem(it) {
+  if (!it || typeof it !== "object") return it;
+  const out = {};
+  for (const k of ITEM_ALLOW) if (it[k] !== undefined) out[k] = it[k];
+  return out;
+}
+
 /** 이 칸을 고객에게 보내도 되는가 */
 function hiddenFromCustomer(key) {
   if (NEVER_SEND.indexOf(key) >= 0) return true;
@@ -171,6 +210,11 @@ function scrub(value, depth) {
   const out = {};
   for (const k of Object.keys(value)) {
     if (hiddenFromCustomer(k)) continue;
+    /* 품목 줄은 **보낼 칸만 적어 둔 목록**으로 거른다 (차단 목록보다 안전하다) */
+    if (ITEM_HOLDERS.indexOf(k) >= 0 && Array.isArray(value[k])) {
+      out[k] = value[k].map((it) => scrub(pickItem(it), d + 1));
+      continue;
+    }
     out[k] = scrub(value[k], d + 1);
   }
   return out;
@@ -310,6 +354,7 @@ async function signContract(input, deps) {
 
 module.exports = {
   KINDS, NEVER_SEND, INTERNAL_BLOCKS, CUSTOMER_CHARGES, hiddenFromCustomer,
+  ITEM_ALLOW, ITEM_HOLDERS, pickItem,
   WRITABLE, WRITE_ONCE, COLLECTION_OF, INVOICE_TIERS,
   scrub, cleanValue, getCustomerDoc, patchCustomerDoc, signContract,
 };
