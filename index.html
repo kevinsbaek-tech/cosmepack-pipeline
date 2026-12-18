@@ -22448,6 +22448,9 @@ function Root() {
   const handleFullLogout = () => {
     try { localStorage.removeItem(ROLE_STORAGE_KEY); } catch (e) { console.error(e); }
     setRoleUser(null);
+    /* ★ 서버 경유 모드에서는 **실제 인증도 끊는다**. 흔적만 지우면 Firebase 쪽
+       세션이 남아, 로그아웃했는데도 자료를 볼 수 있는 상태가 된다. */
+    if (VIA_SERVER && auth) auth.signOut().catch((e) => console.error("로그아웃 처리 실패:", e));
   };
   const saveAccount = async (acc) => {
     /* ── 서버 경유 ──

@@ -246,6 +246,56 @@ await check("★전환 규칙이 최종 규칙이 아님을 글로 밝힌다", (
 });
 await transEnv.cleanup();
 
+/* ═══════════ ⑩ 최종 규칙 — 익명을 닫는다 ═══════════ */
+const FINAL_RULES = readFileSync(join(here, "..", "rules", "final.rules"), "utf8");
+const finEnv = await initializeTestEnvironment({
+  projectId: "cosmepack-final-test",
+  firestore: { rules: FINAL_RULES, host: "127.0.0.1", port: 8080 },
+});
+await finEnv.withSecurityRulesDisabled(async (c) => {
+  const db = c.firestore();
+  await setDoc(doc(db, "staff_secrets", "kim"), { hash: "$argon2id$x", role: "staff" });
+  await setDoc(doc(db, "accounts", "kim"), { username: "kim", role: "staff", active: true });
+  await setDoc(doc(db, "proposals", "P1"), { clientName: "시험고객사" });
+  await setDoc(doc(db, "audit_log", "L1"), { event: "login_ok" });
+});
+const finAnon = finEnv.authenticatedContext("anon-uid", { provider_id: "anonymous" });
+const finStaff = finEnv.authenticatedContext("staff-uid", { staff: true, provider: "cosmepack-staff", role: "staff" });
+const finNobody = finEnv.unauthenticatedContext();
+const _fDbs = new Map();
+const fDb = (c) => { if (!_fDbs.has(c)) _fDbs.set(c, c.firestore()); return _fDbs.get(c); };
+
+console.log("\n⑩ 최종 규칙 — 익명을 닫는다");
+await check("★익명은 업무 자료를 읽지 못한다", () => assertFails(getDoc(doc(fDb(finAnon), "proposals", "P1"))));
+await check("★익명은 업무 자료를 쓰지 못한다",
+  () => assertFails(setDoc(doc(fDb(finAnon), "proposals", "P1"), { viewCount: 1 }, { merge: true })));
+await check("★익명은 직원 명단을 읽지 못한다", () => assertFails(getDoc(doc(fDb(finAnon), "accounts", "kim"))));
+await check("★★익명이 accounts 의 권한을 고치던 구멍이 닫혔다",
+  () => assertFails(setDoc(doc(fDb(finAnon), "accounts", "kim"), { role: "admin" }, { merge: true })));
+await check("★로그인하지 않은 사람도 아무것도 못 읽는다", () => assertFails(getDoc(doc(fDb(finNobody), "proposals", "P1"))));
+
+await check("직원은 업무 자료를 읽는다", () => assertSucceeds(getDoc(doc(fDb(finStaff), "proposals", "P1"))));
+await check("직원은 업무 자료를 쓴다",
+  () => assertSucceeds(setDoc(doc(fDb(finStaff), "proposals", "P1"), { viewCount: 1 }, { merge: true })));
+await check("직원은 명단을 읽는다", () => assertSucceeds(getDoc(doc(fDb(finStaff), "accounts", "kim"))));
+await check("★직원도 명단을 직접 고치지는 못한다 (계정관리는 서버를 거친다)",
+  () => assertFails(setDoc(doc(fDb(finStaff), "accounts", "kim"), { role: "admin" }, { merge: true })));
+await check("★직원도 비밀번호 보관소를 읽지 못한다", () => assertFails(getDoc(doc(fDb(finStaff), "staff_secrets", "kim"))));
+await check("★직원도 기록을 읽지 못한다", () => assertFails(getDoc(doc(fDb(finStaff), "audit_log", "L1"))));
+await check("★직원도 기록을 지우지 못한다", () => assertFails(deleteDoc(doc(fDb(finStaff), "audit_log", "L1"))));
+
+await check("★넓은 허용 규칙 조건 안에 세 가지 예외가 모두 들어 있다", () => {
+  const code = FINAL_RULES.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  assert.match(code, /col\s*!=\s*'accounts'/);
+  assert.match(code, /col\s*!=\s*'staff_secrets'/);
+  assert.match(code, /col\s*!=\s*'audit_log'/);
+});
+await check("★익명을 그냥 통과시키는 조건이 남아 있지 않다", () => {
+  const code = FINAL_RULES.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  assert.equal(/if\s+request\.auth\s*!=\s*null\s*(&&\s*col|;|$)/m.test(code.replace(/function isStaff[\s\S]*?\}/, "")), false);
+});
+await finEnv.cleanup();
+
 await env.cleanup();
 
 console.log(`\n새 보안 규칙 — 통과 ${passed}건 / 실패 ${failed.length}건`);

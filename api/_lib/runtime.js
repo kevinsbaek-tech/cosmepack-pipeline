@@ -13,7 +13,7 @@
 "use strict";
 
 const admin = require("firebase-admin");
-const { makeFirestoreRest } = require("./firestore-rest.js");
+const { makeFirestoreRest, DELETE_FIELD } = require("./firestore-rest.js");
 const { ExternalAccountClient } = require("google-auth-library");
 const { getVercelOidcToken } = require("@vercel/oidc");
 
@@ -131,6 +131,15 @@ function makeDeps() {
         /* 전환 1회용 — 바깥으로 절대 내보내지 않는다 */
         legacyPassword: String(a.password || ""),
       };
+    },
+
+    /* ★ 전환 — accounts 에 남아 있던 **평문 비밀번호 칸을 지운다**.
+       안전한 해시로 옮긴 뒤, 또는 대표님이 비밀번호를 새로 정한 뒤에 부른다. */
+    clearLegacyPassword: async (username) => {
+      const cur = (await fsdb.get("accounts", username)) || (await fsdb.findOneBy("accounts", "username", username));
+      if (!cur || !cur.id) return;
+      if (!("password" in cur)) return;                 // 이미 없으면 건드리지 않는다
+      await fsdb.patch("accounts", cur.id, { password: DELETE_FIELD });
     },
 
     putAccount: async (username, v) => {

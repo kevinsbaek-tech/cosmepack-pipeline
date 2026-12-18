@@ -25,6 +25,7 @@ on:
       - staff-transition
       - staff-login-switch
       - anon-session-cutoff
+      - final-rules
   pull_request:
     branches:
       - main

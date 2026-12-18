@@ -112,6 +112,11 @@ async function staffLogin(input, deps) {
     if (sameSecret(password, account.legacyPassword)) {
       try {
         await deps.putSecretHash(username, await hashPassword(password));
+        /* 옮겼으면 accounts 에 남아 있던 평문 비밀번호를 지운다 — 더 쓸 일이 없다 */
+        if (deps.clearLegacyPassword) {
+          try { await deps.clearLegacyPassword(username); await deps.log({ event: "legacy_password_cleared", username, at: now }); }
+          catch (e2) { await deps.log({ event: "legacy_password_clear_failed", username, at: now }); }
+        }
         await deps.log({ event: "legacy_migrated", username, at: now });
         check = { ok: true, kind: "argon2id" };
       } catch (e) {
@@ -205,6 +210,11 @@ async function saveStaffAccount(input, caller, deps) {
   if (input && input.password) {
     const hash = await hashPassword(String(input.password));
     await deps.putSecretHash(username, hash);
+    /* 새 비밀번호는 잠긴 저장소에만 둔다 — accounts 에 남아 있던 평문 칸은 지운다 */
+    if (deps.clearLegacyPassword) {
+      try { await deps.clearLegacyPassword(username); }
+      catch (e) { await deps.log({ event: "legacy_password_clear_failed", username, at: deps.now ? deps.now() : Date.now() }); }
+    }
     passwordSet = true;
   }
   /* 권한은 잠긴 저장소에도 적어 둔다 — 로그인할 때 믿는 것은 이쪽이다 (§111) */

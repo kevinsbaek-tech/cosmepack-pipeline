@@ -26,6 +26,7 @@ function makeWorld(accounts, secrets) {
   };
   /* 잠긴 저장소에 자리가 있는 아이디들 */
   world.enrolled = new Set();
+  world.cleared = [];
   world.deps = {
     now: () => world.t,
     getAccount: async (u) => {
@@ -42,6 +43,10 @@ function makeWorld(accounts, secrets) {
     },
     putAccount: async (u, v) => { world.accounts.set(u, Object.assign({}, v)); },
     putSecretHash: async (u, h) => { world.secrets.set(u, h); world.enrolled.add(u); },
+    clearLegacyPassword: async (u) => {
+      const a = world.accounts.get(u);
+      if (a) { delete a.legacyPassword; world.cleared.push(u); }
+    },
     putSecretRole: async (u, r) => { world.secretRoles.set(u, r); world.enrolled.add(u); },
     mintToken: async (uid, claims) => { world.minted.push({ uid, claims }); return "TOKEN:" + uid; },
     revokeTokens: async (uid) => { world.revoked.push(uid); },
@@ -264,6 +269,9 @@ function makeWorld(accounts, secrets) {
       ok("★그 자리에서 Argon2id 로 바뀌어 저장된다", hashKind(w3.secrets.get("lee")) === "argon2id");
       ok("★옮긴 것을 기록에 남긴다", w3.logs.some((l) => l.event === "legacy_migrated"));
       ok("★응답에 비밀번호가 들어 있지 않다", JSON.stringify(good).indexOf("쓰던비번1234") < 0);
+
+      ok("★옮긴 뒤 accounts 의 평문 비밀번호가 지워진다", w3.cleared.indexOf("lee") >= 0);
+      ok("★지웠다는 기록을 남긴다", w3.logs.some((l) => l.event === "legacy_password_cleared"));
 
       /* 두 번째 로그인은 옮기는 길을 쓰지 않는다 — 이미 해시가 있다 */
       w3.logs.length = 0;
