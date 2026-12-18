@@ -638,6 +638,30 @@
       fsGateLeave();
     }
   }
+  const FS_DELTA_LIMIT = 500;
+  async function fsRestChangedSince(collectionName, sinceIso) {
+    const headers = await fsHeaders();
+    if (!headers) throw new Error("로그인 확인 전");
+    const res = await fetch(FS_DOCS_BASE() + ":runQuery", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ structuredQuery: {
+        from: [{ collectionId: collectionName }],
+        where: { fieldFilter: { field: { fieldPath: "_syncAt" }, op: "GREATER_THAN", value: { stringValue: sinceIso } } },
+        limit: FS_DELTA_LIMIT
+      } })
+    });
+    if (!res.ok) throw new Error("변경분 조회 실패 HTTP " + res.status);
+    const rows = await res.json();
+    const out = [];
+    (Array.isArray(rows) ? rows : []).forEach((r) => {
+      if (!r || !r.document || !r.document.name) return;
+      const id = String(r.document.name).split("/").pop();
+      if (r.document.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), r.document.updateTime);
+      out.push(Object.assign({ id }, fsDecFields(r.document.fields || {})));
+    });
+    return { rows: out, 너무많음: out.length >= FS_DELTA_LIMIT };
+  }
   async function fsRestGet(collectionName, id) {
     const headers = await fsHeaders();
     if (!headers) throw new Error("로그인 확인 전");
@@ -676,6 +700,7 @@
     if (!headers) throw new Error("로그인 확인 전");
     const clean = pruneUndefined({ ...data });
     delete clean.id;
+    if (o.sync !== false) clean._syncAt = (/* @__PURE__ */ new Date()).toISOString();
     const serverTimeFields = [];
     Object.keys(clean).forEach((k) => {
       const v = clean[k];
@@ -761,35 +786,90 @@
     fsRefreshCollection(collectionName);
   }
   const FS_REFRESH_MIN_MS = 2e4;
+  const FS_DELTA_EVERY_MS = 6e4;
+  const FS_FULL_EVERY_MS = 15 * 6e4;
+  const FS_SAFETY_MS = 5e3;
+  function fsIsEditing() {
+    try {
+      const el = document.activeElement;
+      if (el) {
+        const tag = String(el.tagName || "").toUpperCase();
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+        if (el.isContentEditable) return true;
+      }
+      if (document.querySelector(".fixed.inset-0.z-50")) return true;
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
   function fsSubscribe(collectionName, onData, onError) {
     if (!db) return () => {
     };
     let stopped = false;
     let inFlight = false;
-    let lastAt = 0;
+    let current = [];
+    let lastTouch = 0;
+    let lastFullAt = 0;
+    let mark = "";
+    let deltaFails = 0;
+    const 정렬 = (list) => list.sort((a, b) => {
+      const da = parseCreatedAt(a.createdAt) || /* @__PURE__ */ new Date(0);
+      const db_ = parseCreatedAt(b.createdAt) || /* @__PURE__ */ new Date(0);
+      return db_ - da;
+    });
+    const 전체받기 = async () => {
+      const 지금 = new Date(Date.now() - FS_SAFETY_MS).toISOString();
+      const list = await fsRestList(collectionName);
+      current = 정렬(list);
+      mark = 지금;
+      lastFullAt = Date.now();
+      deltaFails = 0;
+      FS_LOADED_OK.set(collectionName, true);
+      onData(current);
+    };
+    const 변경분받기 = async () => {
+      const 지금 = new Date(Date.now() - FS_SAFETY_MS).toISOString();
+      const { rows, 너무많음 } = await fsRestChangedSince(collectionName, mark);
+      if (너무많음) {
+        await 전체받기();
+        return;
+      }
+      mark = 지금;
+      deltaFails = 0;
+      if (!rows.length) return;
+      const 묶음 = new Map(current.map((x) => [x.id, x]));
+      rows.forEach((r) => 묶음.set(r.id, r));
+      current = 정렬([...묶음.values()]);
+      onData(current);
+    };
     const run = async (force) => {
       if (stopped || inFlight) return;
-      if (!force && Date.now() - lastAt < FS_REFRESH_MIN_MS) return;
+      if (!force && Date.now() - lastTouch < FS_REFRESH_MIN_MS) return;
+      if (!force && fsIsEditing()) return;
       inFlight = true;
       try {
-        const list = await fsRestList(collectionName);
-        lastAt = Date.now();
-        FS_LOADED_OK.set(collectionName, true);
-        list.sort((a, b) => {
-          const da = parseCreatedAt(a.createdAt) || /* @__PURE__ */ new Date(0);
-          const db_ = parseCreatedAt(b.createdAt) || /* @__PURE__ */ new Date(0);
-          return db_ - da;
-        });
-        onData(list);
+        const 전체할때 = !mark || !current.length || Date.now() - lastFullAt > FS_FULL_EVERY_MS || deltaFails >= 3;
+        if (전체할때) await 전체받기();
+        else await 변경분받기();
+        lastTouch = Date.now();
       } catch (err) {
-        FS_LOADED_OK.set(collectionName, false);
-        console.error(collectionName + " 조회 오류:", err);
-        if (onError) onError(collectionName, err);
+        if (mark && current.length) {
+          deltaFails += 1;
+          console.error(collectionName + " 변경분 조회 오류:", err);
+        } else {
+          FS_LOADED_OK.set(collectionName, false);
+          console.error(collectionName + " 조회 오류:", err);
+          if (onError) onError(collectionName, err);
+        }
       } finally {
         inFlight = false;
       }
     };
     run(true);
+    const timer = setInterval(() => {
+      run(false);
+    }, FS_DELTA_EVERY_MS);
     const onBack = () => {
       if (!document.hidden) run(false);
     };
@@ -799,6 +879,7 @@
     fsRefreshers.get(collectionName).add(run);
     return () => {
       stopped = true;
+      clearInterval(timer);
       const set = fsRefreshers.get(collectionName);
       if (set) set.delete(run);
       window.removeEventListener("focus", onBack);
