@@ -1,0 +1,289 @@
+/* 일반 조회(HTTPS) 자료 계층 시험.
+ *
+ *  네트워크를 쓰지 않는다 — fetch 를 가짜로 바꿔 끼워 **어떤 주소로 어떤 몸체를** 보내는지,
+ *  돌아온 값을 어떻게 읽는지, 그리고 **실패했을 때 무엇을 하지 않는지**를 확인한다.
+ *
+ *  이번 복구의 핵심을 지키는지 본다
+ *    · 장애가 난 실시간 구독(onSnapshot)을 쓰지 않는다
+ *    · 조회 실패와 "자료 0건"을 구분한다 — 실패하면 화면 자료를 지우지 않는다
+ *    · 조회가 실패한 자료는 저장을 막는다
+ *    · 다른 직원이 먼저 고친 자료를 덮어쓰지 않는다
+ *
+ *  돌리는 법:  node tests/test-rest-layer.js
+ */
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const assert = require("assert");
+
+const SRC = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+
+/* ── index.html 에서 자료 계층 부분만 떼어낸다 ── */
+function cut(startMark, endMark) {
+  const i = SRC.indexOf(startMark);
+  if (i < 0) throw new Error("찾지 못함: " + startMark);
+  const j = SRC.indexOf(endMark, i);
+  if (j < 0) throw new Error("끝을 찾지 못함: " + startMark);
+  return SRC.slice(i, j);
+}
+function cutNamed(name) {
+  const re = new RegExp("(^|\\n)(async\\s+)?function\\s+" + name + "\\s*\\(");
+  const m = re.exec(SRC);
+  if (!m) throw new Error("함수를 찾지 못함: " + name);
+  const start = m.index + (m[1] ? 1 : 0);
+  let i = SRC.indexOf("{", SRC.indexOf("(", start));
+  let depth = 0;
+  for (; i < SRC.length; i++) {
+    if (SRC[i] === "{") depth++;
+    else if (SRC[i] === "}") { depth--; if (depth === 0) break; }
+  }
+  return SRC.slice(start, i + 1);
+}
+
+const layer = cut("const FS_HOST = ()", "/* ===================== 구글 드라이브 썸네일 변환");
+const helpers = cutNamed("pruneUndefined") + "\n" + cutNamed("parseCreatedAt");
+
+/* ── 가짜 브라우저 환경 ── */
+function makeEnv(fetchImpl) {
+  const listeners = {};
+  const sandbox = {
+    console, JSON, Object, Array, String, Number, Boolean, Math, Date, Map, Set, Error,
+    isNaN, parseInt, parseFloat, encodeURIComponent, decodeURIComponent, Uint8Array, Promise,
+    setTimeout, clearTimeout,
+    fetch: fetchImpl,
+    db: {},                                    // "연결됨" 표시로만 쓰인다
+    firebaseConfig: { projectId: "testproj" },
+    auth: { currentUser: { getIdToken: async () => "TOKEN-ZZ" } },
+    document: {
+      hidden: false,
+      addEventListener: (k, fn) => { (listeners[k] = listeners[k] || []).push(fn); },
+      removeEventListener: () => {},
+    },
+    window: {
+      addEventListener: (k, fn) => { (listeners[k] = listeners[k] || []).push(fn); },
+      removeEventListener: () => {},
+      crypto: { getRandomValues: (a) => { for (let i = 0; i < a.length; i++) a[i] = (i * 7 + 3) % 256; return a; } },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(helpers + "\n" + layer, sandbox, { filename: "index.html(자료계층)" });
+  return sandbox;
+}
+
+/* 가짜 fetch 만들기 */
+function fakeFetch(handler) {
+  const calls = [];
+  const fn = async (url, opts) => {
+    calls.push({ url: String(url), opts: opts || {} });
+    const r = handler(String(url), opts || {}, calls.length);
+    return {
+      ok: r.status >= 200 && r.status < 300,
+      status: r.status,
+      json: async () => (typeof r.body === "string" ? JSON.parse(r.body) : (r.body || {})),
+      text: async () => (typeof r.body === "string" ? r.body : JSON.stringify(r.body || {})),
+    };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+let pass = 0;
+const fails = [];
+async function ok(name, fn) {
+  try { await fn(); pass++; }
+  catch (e) { fails.push(name + " — " + ((e && e.message) || e)); }
+}
+
+(async () => {
+  /* ── 1. 값 변환 ── */
+  await ok("1 글자·숫자·참거짓·목록·꾸러미를 제대로 바꾼다", () => {
+    const env = makeEnv(fakeFetch(() => ({ status: 200, body: {} })));
+    const { fsEnc, fsDec } = env;
+    assert.deepEqual(fsEnc("가"), { stringValue: "가" });
+    assert.deepEqual(fsEnc(3), { integerValue: "3" });
+    assert.deepEqual(fsEnc(1.5), { doubleValue: 1.5 });
+    assert.deepEqual(fsEnc(true), { booleanValue: true });
+    assert.deepEqual(fsEnc(null), { nullValue: null });
+    assert.equal(fsDec(fsEnc("가")), "가");
+    assert.equal(fsDec(fsEnc(3)), 3);
+    assert.deepEqual(fsDec(fsEnc([1, "둘"])), [1, "둘"]);
+    assert.deepEqual(fsDec(fsEnc({ a: 1, b: "둘" })), { a: 1, b: "둘" });
+  });
+
+  /* ── 2. 목록 조회 ── */
+  await ok("2 목록을 일반 조회로 받아오고 문서번호를 붙인다", async () => {
+    const f = fakeFetch(() => ({ status: 200, body: {
+      documents: [
+        { name: "projects/testproj/databases/(default)/documents/clients/c1", updateTime: "T1", fields: { name: { stringValue: "가나다" } } },
+      ],
+    } }));
+    const env = makeEnv(f);
+    const list = await env.fsRestList("clients");
+    assert.equal(list.length, 1);
+    assert.equal(list[0].id, "c1");
+    assert.equal(list[0].name, "가나다");
+    assert.ok(f.calls[0].url.indexOf("/documents/clients?pageSize=") >= 0, "주소가 다르다: " + f.calls[0].url);
+    assert.equal(f.calls[0].opts.headers.authorization, "Bearer TOKEN-ZZ");
+  });
+
+  await ok("3 자료가 많으면 쪽을 나눠 전부 받아온다", async () => {
+    const f = fakeFetch((url, o, n) => n === 1
+      ? ({ status: 200, body: { documents: [{ name: "x/y/clients/a", fields: {} }], nextPageToken: "T2" } })
+      : ({ status: 200, body: { documents: [{ name: "x/y/clients/b", fields: {} }] } }));
+    const env = makeEnv(f);
+    const list = await env.fsRestList("clients");
+    assert.equal(list.length, 2);
+    assert.ok(f.calls[1].url.indexOf("pageToken=T2") >= 0, "다음 쪽을 요청하지 않았다");
+  });
+
+  /* ── 4. 실시간 구독을 쓰지 않는다 ── */
+  await ok("4 ★실시간 구독(onSnapshot)을 코드에서 쓰지 않는다", () => {
+    const code = SRC.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
+    assert.equal(/\.onSnapshot\s*\(/.test(code), false, "onSnapshot 이 아직 남아 있다");
+    assert.equal(/db\.collection\s*\(/.test(code), false, "db.collection 직접 호출이 아직 남아 있다");
+  });
+
+  /* ── 5. 조회 실패와 0건을 구분한다 ── */
+  await ok("5 ★조회 실패하면 화면 자료를 지우지 않는다", async () => {
+    const env = makeEnv(fakeFetch(() => ({ status: 500, body: {} })));
+    let dataCalls = 0, errCalls = 0;
+    const stop = env.fsSubscribe("clients", () => { dataCalls++; }, () => { errCalls++; });
+    await new Promise((r) => setTimeout(r, 30));
+    stop();
+    assert.equal(dataCalls, 0, "실패했는데 목록을 덮어썼다");
+    assert.equal(errCalls, 1, "실패를 알리지 않았다");
+  });
+
+  await ok("6 자료가 정말 0건이면 0건으로 알려 준다", async () => {
+    const env = makeEnv(fakeFetch(() => ({ status: 200, body: { documents: [] } })));
+    let got = null;
+    const stop = env.fsSubscribe("clients", (list) => { got = list; }, () => {});
+    await new Promise((r) => setTimeout(r, 30));
+    stop();
+    assert.ok(Array.isArray(got), "0건일 때는 빈 목록을 넘겨야 한다");
+    assert.equal(got.length, 0);
+  });
+
+  /* ── 7. 조회 실패 자료는 저장을 막는다 ── */
+  await ok("7 ★조회가 실패한 자료는 저장되지 않는다", async () => {
+    const f = fakeFetch(() => ({ status: 500, body: {} }));
+    const env = makeEnv(f);
+    const stop = env.fsSubscribe("clients", () => {}, () => {});
+    await new Promise((r) => setTimeout(r, 30));
+    stop();
+    const before = f.calls.length;
+    let blocked = false;
+    try { await env.fsUpdate("clients", "c1", { name: "덮어쓰기" }); }
+    catch (e) { blocked = /불러오지 못했습니다/.test(e.message); }
+    assert.ok(blocked, "실패 상태인데 저장이 막히지 않았다");
+    assert.equal(f.calls.length, before, "저장 요청이 서버로 나갔다");
+  });
+
+  await ok("8 정상 조회된 자료는 저장된다", async () => {
+    const f = fakeFetch((url, o) => o.method === "PATCH"
+      ? ({ status: 200, body: { updateTime: "T9" } })
+      : ({ status: 200, body: { documents: [] } }));
+    const env = makeEnv(f);
+    const stop = env.fsSubscribe("clients", () => {}, () => {});
+    await new Promise((r) => setTimeout(r, 30));
+    stop();
+    await env.fsUpdate("clients", "c1", { name: "새이름" });
+    const put = f.calls.find((c) => c.opts.method === "PATCH");
+    assert.ok(put, "저장 요청이 나가지 않았다");
+    assert.ok(put.url.indexOf("updateMask.fieldPaths=name") >= 0, "보낸 칸만 고치도록 하지 않았다");
+    assert.deepEqual(JSON.parse(put.opts.body).fields, { name: { stringValue: "새이름" } });
+  });
+
+  /* ── 9. 보내지 않은 칸은 건드리지 않는다 ── */
+  await ok("9 ★보낸 칸만 고치고 나머지 칸은 그대로 둔다", async () => {
+    const f = fakeFetch(() => ({ status: 200, body: { updateTime: "T9" } }));
+    const env = makeEnv(f);
+    await env.fsRestSet("clients", "c1", { memo: "메모만" });
+    const put = f.calls[0];
+    const masks = put.url.split("&").filter((x) => x.indexOf("updateMask.fieldPaths=") >= 0);
+    assert.equal(masks.length, 1, "고칠 칸 지정이 하나가 아니다");
+    assert.ok(masks[0].indexOf("memo") >= 0);
+  });
+
+  /* ── 10. 다른 직원이 먼저 고친 자료 보호 ── */
+  await ok("10 ★먼저 불러온 뒤 바뀌지 않았을 때만 저장한다", async () => {
+    const f = fakeFetch((url, o) => o.method === "PATCH"
+      ? ({ status: 200, body: { updateTime: "T2" } })
+      : ({ status: 200, body: { documents: [{ name: "x/y/clients/c1", updateTime: "T1", fields: {} }] } }));
+    const env = makeEnv(f);
+    await env.fsRestList("clients");
+    await env.fsRestSet("clients", "c1", { memo: "내용" });
+    const put = f.calls.find((c) => c.opts.method === "PATCH");
+    assert.ok(put.url.indexOf("currentDocument.updateTime=T1") >= 0, "수정시각 확인 조건을 붙이지 않았다");
+  });
+
+  await ok("11 ★다른 직원이 먼저 고쳤으면 덮어쓰지 않고 알려 준다", async () => {
+    const f = fakeFetch((url, o) => o.method === "PATCH"
+      ? ({ status: 409, body: {} })
+      : ({ status: 200, body: { documents: [{ name: "x/y/clients/c1", updateTime: "T1", fields: {} }] } }));
+    const env = makeEnv(f);
+    await env.fsRestList("clients");
+    let conflict = false;
+    try { await env.fsRestSet("clients", "c1", { memo: "내용" }); }
+    catch (e) { conflict = /먼저 수정/.test(e.message); }
+    assert.ok(conflict, "충돌을 알려 주지 않았다");
+  });
+
+  /* ── 12. 서버 시각 칸 ── */
+  await ok("12 서버 시각이 필요한 칸은 서버 시각으로 채운다", async () => {
+    const f = fakeFetch(() => ({ status: 200, body: { writeResults: [{ updateTime: "T5" }] } }));
+    const env = makeEnv(f);
+    await env.fsRestSet("clients", "c1", { name: "가", _serverCreatedAt: { __serverTime: true } }, { guard: false });
+    const c = f.calls[0];
+    assert.ok(c.url.indexOf(":commit") >= 0, "commit 으로 보내지 않았다");
+    const body = JSON.parse(c.opts.body);
+    assert.equal(body.writes[0].updateTransforms[0].fieldPath, "_serverCreatedAt");
+    assert.equal(body.writes[0].updateTransforms[0].setToServerValue, "REQUEST_TIME");
+    assert.ok(!body.writes[0].update.fields._serverCreatedAt, "서버 시각 칸을 값으로도 보냈다");
+  });
+
+  /* ── 13. 삭제 ── */
+  await ok("13 삭제는 DELETE 로 보낸다", async () => {
+    const f = fakeFetch(() => ({ status: 200, body: {} }));
+    const env = makeEnv(f);
+    await env.fsRestDelete("clients", "c1");
+    assert.equal(f.calls[0].opts.method, "DELETE");
+    assert.ok(f.calls[0].url.indexOf("/clients/c1") >= 0);
+  });
+
+  /* ── 14. 로그인 전에는 아무 요청도 보내지 않는다 ── */
+  await ok("14 로그인 전에는 서버에 요청하지 않는다", async () => {
+    const f = fakeFetch(() => ({ status: 200, body: {} }));
+    const env = makeEnv(f);
+    env.auth.currentUser = null;
+    let threw = false;
+    try { await env.fsRestList("clients"); } catch (e) { threw = true; }
+    assert.ok(threw, "로그인 전인데 조회를 시도했다");
+    assert.equal(f.calls.length, 0, "로그인 전인데 서버로 요청이 나갔다");
+  });
+
+  /* ── 15. 같은 자료를 짧은 사이에 거듭 불러오지 않는다 ── */
+  await ok("15 ★과도한 반복 조회를 하지 않는다", async () => {
+    const f = fakeFetch(() => ({ status: 200, body: { documents: [] } }));
+    const env = makeEnv(f);
+    const stop = env.fsSubscribe("clients", () => {}, () => {});
+    await new Promise((r) => setTimeout(r, 30));
+    const after1 = f.calls.length;
+    env.fsRefreshCollection("clients");          // 저장 직후 갱신은 강제로 한 번 더
+    await new Promise((r) => setTimeout(r, 30));
+    stop();
+    assert.ok(f.calls.length >= after1, "갱신이 아예 되지 않았다");
+    assert.ok(f.calls.length <= after1 + 1, "짧은 사이에 너무 여러 번 불러왔다");
+  });
+
+  console.log("");
+  console.log("일반 조회 자료 계층 — 통과 " + pass + "건 / 실패 " + fails.length + "건");
+  if (fails.length) {
+    for (const x of fails) console.log("  실패: " + x);
+    process.exit(1);
+  }
+  console.log("이상 없음");
+})();
