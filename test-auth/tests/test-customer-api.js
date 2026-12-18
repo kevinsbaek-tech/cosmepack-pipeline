@@ -55,11 +55,15 @@ const SENT = {
     ok("★위안화 원가가 응답에 없다", body.indexOf("11.5") < 0);
   }
   {
-    const nested = scrub({ a: { b: { c: { costKrw: 1, keep: 2 } } }, list: [{ margin: 3, keep: 4 }] });
-    ok("★깊이 들어 있는 원가도 지운다", JSON.stringify(nested).indexOf("costKrw") < 0);
-    ok("★목록 안의 마진도 지운다", JSON.stringify(nested).indexOf("margin") < 0);
-    eq("남겨야 할 것은 남는다", nested.a.b.c.keep, 2);
-    eq("목록 안에서도 남길 것은 남는다", nested.list[0].keep, 4);
+    /* 허용 목록으로 바뀐 뒤에도, 허용된 꾸러미 안쪽의 원가·마진은 이름으로 한 번 더 막힌다 */
+    const nested = scrub({
+      supplier: { costKrw: 1, company: "㈜비케이브로" },
+      items: [{ margin: 3, productName: "핸드크림" }],
+    });
+    ok("★허용된 꾸러미 안쪽의 원가도 지운다", JSON.stringify(nested).indexOf("costKrw") < 0);
+    ok("★품목 안의 마진도 지운다", JSON.stringify(nested).indexOf("margin") < 0);
+    eq("남겨야 할 것은 남는다", nested.supplier.company, "㈜비케이브로");
+    eq("품목 안에서도 남길 것은 남는다", nested.items[0].productName, "핸드크림");
   }
 
   /* ═══════ 2. 열어 주면 안 되는 것 ═══════ */
@@ -277,7 +281,10 @@ const SENT = {
     ok("★새 원가 칸이 생겨도 자동으로 막힌다", scrub({ 새원가칸costKrw2: 1 }).새원가칸costKrw2 === undefined);
     ok("★새 이익 칸이 생겨도 자동으로 막힌다", scrub({ someProfitThing: 1 }).someProfitThing === undefined);
     ok("★한글 '원가' 칸도 막힌다", scrub({ 원가합계: 1 }).원가합계 === undefined);
-    ok("★깊이 들어 있어도 막힌다", JSON.stringify(scrub({ a: { b: { c: [{ unitCost: 9 }] } } })).indexOf("unitCost") < 0);
+    ok("★깊이 들어 있어도 막힌다", JSON.stringify(scrub({ snapshot: { items: [{ unitCost: 9, productName: "가" }] } })).indexOf("unitCost") < 0);
+    ok("★윗단에 적히지 않은 칸은 통째로 막힌다", scrub({ 내부메모: "직원끼리 보는 메모" }).내부메모 === undefined);
+    ok("★CT 정산 기록은 고객에게 나가지 않는다",
+      JSON.stringify(scrub({ id: "S1", ctSettledAt: "2026-12-01", ctSettledPaid: 500000, ctSettleMemo: "내부 정산 메모" })).indexOf("ctSettle") < 0);
   }
 
   /* ═══════ 7-3. 품목은 **보낼 칸만** 나간다 (허용 목록) ═══════ */
@@ -341,6 +348,67 @@ const SENT = {
     const ct = scrub({ id: "S1", ctProductionCost: 120000, ctExpressCost: 35000, items: [품목] });
     eq("CT 제작 실비는 그대로 간다", ct.ctProductionCost, 120000);
     eq("CT 특송비는 그대로 간다", ct.ctExpressCost, 35000);
+  }
+
+  /* ═══════ 7-4. 지금 운영에서 나가는 칸이 하나도 빠지지 않는다 ═══════ */
+  {
+    /* 2026-12-19 운영에서 고객용 응답 6종(제안서·인보이스·발송확정본·샘플·CT·계약서)을
+       모두 훑어 모은 윗단 칸 109개를 그대로 넣고, 의도적으로 뺀 것 말고는
+       하나도 사라지지 않는지 확인한다. 허용 목록을 고치다 실수로 칸을 빠뜨리면
+       고객 문서가 조용히 비어 보이는데, 그걸 여기서 잡는다. */
+    const 운영칸 = ["_serverCreatedAt","adjustmentAmount","adjustmentReason","approvedAt","approvedBy","assignee",
+      "balanceAmount","balanceApprovedAt","balanceApprovedBy","balancePaid","balanceRequested","balanceRequestedAt",
+      "balanceRequestedBy","balanceReviewStatus","balanceSentAt","balanceSentBy","balanceSentChannel","channel",
+      "clientAddress","clientCeo","clientName","code","contact","contractDate","createdAt","createdBy",
+      "depositAmount","depositBilledAmount","depositPaid","depositPaidAmount","depositPaidAt","depositPaidBy",
+      "depositPaidDate","depositPaidRate","difficulty","discountAmount","discountReason","dispatchDate","docId",
+      "docKind","employee","grandTotal","greeting","id","image","interimAmount","interimApprovedAt",
+      "interimApprovedBy","interimBilledAmount","interimPaid","interimPaidAmount","interimPaidAt","interimPaidBy",
+      "interimPaidDate","interimPaidRate","interimRequested","interimRequestedAt","interimRequestedBy",
+      "interimReviewStatus","interimSentAt","interimSentBy","interimSentChannel","invoiceAmount","invoiceDraft",
+      "invoiceQty","itemSummary","items","linkedProposalId","message","name","notes","orderDate","paymentConfirmed",
+      "paymentSchedule","paymentStage","productName","proposalCode","proposalId","proposalTitle","receiveAddress",
+      "reissueReason","requestDate","reviewStatus","sampleType","sentAt","sentBy","sentChannel","shippingMethod",
+      "snapshot","snapshotHash","status","stepStage","stockInDate","stockLocation","subtotal","supersededBy",
+      "supersededVersion","supplier","terms","tier","tierLabel","totalAmount","totalCbm","totalQuantity",
+      "updatedAt","updatedBy","validUntil","vat","version"];
+    const 일부러뺀것 = ["totalCbm", "difficulty"];
+
+    const 문서 = {};
+    운영칸.forEach((k) => { 문서[k] = "값:" + k; });
+    문서.items = [{ productName: "핸드크림", unitPrice: 964 }];
+    문서.supplier = { company: "㈜비케이브로", ceo: "백상선", bizNo: "000-00-00000", tel: "02-000-0000",
+                      address: "서울", bank: "국민 000", brand: "코스메팩", bizType: "도소매", bizItem: "화장품", fax: "02-000-0001" };
+    문서.paymentSchedule = [{ key: "deposit", label: "계약금", rate: 30, amount: 1500000, note: "", resolved: true, labelEdited: false }];
+    문서.invoiceDraft = { clientName: "가나다", qty: 10, unitPrice: 5000, shippingRmbFee: 30000, writeDate: "2026-12-01",
+                          productName: "크림", spec: "50ml", greetingLines: ["안녕하세요"], footerExtraLines: [],
+                          productImage: "data:image/png;base64,AA", domesticMethod: "택배", domesticRemark: "", shippingRemark: "",
+                          receiveAddress: "서울", dispatchDate: "2026-12-05", receiveDate: "2026-12-07", shipSource: "china" };
+    문서.snapshot = { docId: "V1", code: "P-1", clientName: "가나다", clientContact: "김철수", supplierName: "㈜비케이브로",
+                      supplierLogo: "data:image/png;base64,AA", items: [{ productName: "크림", unitPrice: 900 }],
+                      payRows: [{ key: "deposit", label: "계약금", rate: 30, amount: 100 }], paymentTerms: "30/40/30",
+                      notes: "비고", remark: "참고", validUntil: "2027-01-01", createdAt: "2026-12-01",
+                      totalAmount: 5000000, discountAmount: 0, adjustAmount: 0, adjustLabel: "",
+                      depositAmount: 1500000, depositRate: 30, interimAmount: 2000000, interimRate: 40,
+                      balanceAmount: 1500000, balanceRate: 30 };
+
+    const 보낸것 = scrub(문서);
+    const 사라진것 = 운영칸.filter((k) => 보낸것[k] === undefined);
+    const 뜻밖에사라진것 = 사라진것.filter((k) => 일부러뺀것.indexOf(k) < 0);
+    ok("★운영에서 나가던 칸이 하나도 뜻밖에 사라지지 않는다 (" + 뜻밖에사라진것.join(", ") + ")",
+      뜻밖에사라진것.length === 0);
+    for (const k of 일부러뺀것) ok(`★${k} 는 의도대로 빠진다`, 보낸것[k] === undefined);
+
+    /* 하위 꾸러미도 내용이 유지되는지 */
+    eq("공급자 정보가 유지된다", 보낸것.supplier.company, "㈜비케이브로");
+    eq("공급자 사업자번호가 유지된다", 보낸것.supplier.bizNo, "000-00-00000");
+    eq("분할청구 한 줄이 유지된다", 보낸것.paymentSchedule[0].amount, 1500000);
+    eq("CT 인보이스 초안의 중국내 운송료(청구금액)가 유지된다", 보낸것.invoiceDraft.shippingRmbFee, 30000);
+    eq("CT 인보이스 초안의 인사말이 유지된다", 보낸것.invoiceDraft.greetingLines[0], "안녕하세요");
+    eq("발송 확정본의 업체명이 유지된다", 보낸것.snapshot.clientName, "가나다");
+    eq("발송 확정본의 분할청구 줄이 유지된다", 보낸것.snapshot.payRows[0].label, "계약금");
+    eq("발송 확정본의 품목이 유지된다", 보낸것.snapshot.items[0].productName, "크림");
+    eq("발송 확정본의 공급자 로고가 유지된다", 보낸것.snapshot.supplierLogo, "data:image/png;base64,AA");
   }
 
   /* ═══════ 8. 없는 문서에는 쓰지 않는다 ═══════ */

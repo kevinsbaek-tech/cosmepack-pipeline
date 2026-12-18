@@ -33,6 +33,7 @@ on:
       - precompile
       - allowlist
       - paging
+      - doc-allowlist
   pull_request:
     branches:
       - main

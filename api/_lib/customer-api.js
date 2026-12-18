@@ -179,6 +179,95 @@ const ITEM_ALLOW = Object.freeze([
   "discountReason", "adjustmentReason",       // 고객에게 알리는 차감·조정 사유
 ]);
 
+/* ───────── 문서 윗단 — **허용 목록** ─────────
+   운영에서 지금 실제로 나가고 있는 칸(6종 전부를 훑어 모은 109칸)에서
+   내부 관리용으로 확인된 것을 뺀 목록이다. 여기에 적히지 않은 칸은
+   **새로 생겨도 고객에게 나가지 않는다.**
+
+   뺀 것과 그 근거 (운영 코드로 확인)
+     totalCbm   → 관리자 제안가 계산 화면에서만 쓴다 (고객 A4 에 없다)
+     difficulty → 업체별 제작 난이도. 마진 계산에 쓰이는 내부 값이다
+     ctSettle*  → CT 정산·수금 내부 기록 (ctSettledAt·ctSettledPaid·ctSettleMemo 등)
+   고객이 직접 쓰는 칸(동의·서명·열람)과 CT 문서 칸은 빠지지 않도록 함께 적었다. */
+
+const DOC_ALLOW = Object.freeze([
+  /* 문서 공통 */
+  "id", "code", "docId", "docKind", "version", "tier", "tierLabel", "snapshot", "snapshotHash",
+  "supersededBy", "supersededVersion", "reissueReason", "frozen",
+  "createdAt", "createdBy", "updatedAt", "updatedBy", "_serverCreatedAt",
+  "status", "stepStage", "reviewStatus", "message", "name", "image", "notes", "greeting", "terms",
+  /* 업체·공급자 */
+  "clientName", "clientCeo", "clientAddress", "contact", "employee", "assignee", "supplier",
+  /* 제안서 */
+  "proposalId", "proposalCode", "proposalTitle", "itemSummary", "items", "validUntil",
+  "totalAmount", "totalQuantity", "subtotal", "vat", "grandTotal",
+  "adjustmentAmount", "adjustmentReason", "discountAmount", "discountReason",
+  /* 발송 */
+  "sentAt", "sentBy", "sentChannel", "channel", "contractDate",
+  /* 인보이스 — 분할청구(계약금·중도금·잔금) */
+  "paymentSchedule", "paymentStage", "paymentConfirmed", "invoiceAmount", "invoiceQty",
+  "depositAmount", "depositBilledAmount", "depositPaid", "depositPaidAmount", "depositPaidAt",
+  "depositPaidBy", "depositPaidDate", "depositPaidRate", "depositApprovedAt", "depositApprovedBy", "depositReviewStatus",
+  "interimAmount", "interimBilledAmount", "interimPaid", "interimPaidAmount", "interimPaidAt",
+  "interimPaidBy", "interimPaidDate", "interimPaidRate", "interimRequested", "interimRequestedAt",
+  "interimRequestedBy", "interimReviewStatus", "interimSentAt", "interimSentBy", "interimSentChannel",
+  "interimApprovedAt", "interimApprovedBy",
+  "balanceAmount", "balancePaid", "balanceRequested", "balanceRequestedAt", "balanceRequestedBy",
+  "balanceReviewStatus", "balanceSentAt", "balanceSentBy", "balanceSentChannel",
+  "balanceApprovedAt", "balanceApprovedBy",
+  "approvedAt", "approvedBy", "isApproved",
+  /* 샘플 · CT 샘플 */
+  "sampleType", "requestDate", "orderDate", "stockInDate", "dispatchDate", "stockLocation",
+  "shippingMethod", "receiveAddress", "linkedProposalId", "productName", "invoiceDraft",
+  "ctBodyPantone", "ctCapPantone", "ctPrintSpec", "ctSizeSpec", "ctNotes",
+  "ctProductionCost", "ctExpressCost",          // 고객에게 청구하는 금액
+  "ctInvoiceNo", "ctRemark", "ctInvoiceDraft", "ctSnapshot", "ctLeadTimeDays", "ctSampleRefNo",
+  /* 고객이 직접 남기는 것 — 동의·서명·열람 (빠지면 고객 화면이 동작하지 않는다) */
+  "consentStatus", "consentAt", "consentSignerName", "consentSignature",
+  "contractSignedAt", "contractSignerName", "contractSignImage", "contractSignData",
+  "contractExpireAt", "hasValidContract",
+  "ctConsentStatus", "ctConsentAt", "ctConsentSignerName", "ctConsentSignature",
+  "ctApprovedAt", "ctIsApproved", "ctSignedAt", "ctSignerName", "ctSignImage", "ctSignData", "ctExpireAt",
+  "viewedAt", "firstViewedAt", "viewCount", "customerViewedAt", "customerCheckedAt",
+  "customerRequest", "customerRequestAt", "clientFeedback",
+]);
+
+/* 하위 꾸러미도 보낼 칸만 적는다 */
+const NESTED_ALLOW = Object.freeze({
+  supplier: Object.freeze(["company", "brand", "ceo", "bizNo", "bizType", "bizItem", "address", "tel", "fax", "bank"]),
+  paymentSchedule: Object.freeze(["key", "label", "labelEdited", "rate", "amount", "note", "resolved"]),
+  payRows: Object.freeze(["key", "label", "labelEdited", "rate", "amount", "note", "resolved"]),
+  invoiceDraft: Object.freeze(["clientName", "writeDate", "productImage", "productName", "spec", "qty",
+    "unitPrice", "shippingRmbFee", "domesticMethod", "domesticRemark", "productRemark", "shippingRemark",
+    "receiveAddress", "dispatchDate", "receiveDate", "greetingLines", "footerExtraLines", "shipSource"]),
+  /* 발송 확정본 안쪽(snapshot)은 **문서를 통째로 얼린 사본**이다. 그래서 문서에서
+     허용한 칸과 품목에서 허용한 칸을 모두 쓸 수 있고, 얼릴 때만 생기는 칸을 더한다.
+     (품목이 하나뿐인 확정본은 품명·단가가 snapshot 바로 밑에 들어 있기도 하다) */
+  snapshot: Object.freeze([
+    "clientContact", "supplierName", "supplierLogo", "payRows", "paymentTerms", "remark",
+    "adjustAmount", "adjustLabel", "depositRate", "interimRate", "balanceRate",
+    "qty", "spec", "specSize", "unitPrice", "totalPrice", "amount", "leadTime",
+  ]),
+});
+/* 같은 모양을 쓰는 칸들 */
+const NESTED_SAME_AS = Object.freeze({ ctInvoiceDraft: "invoiceDraft", ctSnapshot: "snapshot" });
+/* 품목 한 줄에 보여도 되는 칸이라면 문서 윗단에 있어도 보여도 된다.
+   (품목이 하나뿐인 옛 문서는 품명·단가·금액이 윗단에 바로 들어 있기도 하다) */
+const DOC_ALLOW_ALL = Object.freeze(
+  [].concat(DOC_ALLOW, ITEM_ALLOW).filter((v, i, a) => a.indexOf(v) === i)
+);
+
+/* snapshot 은 문서 + 품목 + 얼릴 때 생기는 칸을 모두 쓸 수 있다 */
+const SNAPSHOT_ALLOW = Object.freeze(
+  [].concat(DOC_ALLOW_ALL, NESTED_ALLOW.snapshot)
+    .filter((v, i, a) => a.indexOf(v) === i)
+);
+function nestedListFor(key) {
+  const name = NESTED_SAME_AS[key] || key;
+  if (name === "snapshot") return SNAPSHOT_ALLOW;
+  return NESTED_ALLOW[name] || null;
+}
+
 /* 품목 배열이 들어 있는 칸 이름 — 여기 담긴 줄들은 허용 목록으로 걸러진다 */
 const ITEM_HOLDERS = Object.freeze(["items"]);
 
@@ -202,22 +291,48 @@ const MAX_TEXT = 4000;
 const MAX_SIGN = 400000;   // 서명 이미지(data URL) — 넉넉하되 무한정은 아니다
 
 /** 내보내기 전에 숨길 칸을 지운다. 중첩된 것도 훑는다. */
-function scrub(value, depth) {
+/** 허용 목록 하나로 꾸러미 한 겹을 거른다 */
+function pickBy(obj, allow) {
+  const out = {};
+  for (const k of allow) if (obj[k] !== undefined) out[k] = obj[k];
+  return out;
+}
+
+/* 고객에게 보낼 것만 남긴다.
+     · 문서 윗단 → DOC_ALLOW
+     · 품목 줄   → ITEM_ALLOW
+     · 하위 꾸러미(supplier·snapshot·invoiceDraft·분할청구 등) → NESTED_ALLOW
+     · 그 밖의 깊은 꾸러미 → 이름으로 거르는 보호막(hiddenFromCustomer)을 그대로 적용
+   적히지 않은 칸은 새로 생겨도 나가지 않는다. */
+function scrubLevel(value, depth, allow) {
   const d = depth == null ? 0 : depth;
   if (d > 10 || value == null) return value;
-  if (Array.isArray(value)) return value.map((v) => scrub(v, d + 1));
+  if (Array.isArray(value)) return value.map((v) => scrubLevel(v, d + 1, null));
   if (typeof value !== "object") return value;
+
+  const base = allow ? pickBy(value, allow) : value;
   const out = {};
-  for (const k of Object.keys(value)) {
-    if (hiddenFromCustomer(k)) continue;
-    /* 품목 줄은 **보낼 칸만 적어 둔 목록**으로 거른다 (차단 목록보다 안전하다) */
-    if (ITEM_HOLDERS.indexOf(k) >= 0 && Array.isArray(value[k])) {
-      out[k] = value[k].map((it) => scrub(pickItem(it), d + 1));
+  for (const k of Object.keys(base)) {
+    if (hiddenFromCustomer(k)) continue;                 // 두 겹째 보호막
+    const v = base[k];
+    if (ITEM_HOLDERS.indexOf(k) >= 0 && Array.isArray(v)) {
+      out[k] = v.map((it) => scrubLevel(pickItem(it), d + 1, null));
       continue;
     }
-    out[k] = scrub(value[k], d + 1);
+    const sub = nestedListFor(k);
+    if (sub && Array.isArray(v)) { out[k] = v.map((x) => scrubLevel(x, d + 1, sub)); continue; }
+    if (sub && v && typeof v === "object") { out[k] = scrubLevel(v, d + 1, sub); continue; }
+    out[k] = scrubLevel(v, d + 1, null);
   }
   return out;
+}
+
+function scrub(value, depth) {
+  /* 문서 한 건을 통째로 거를 때만 윗단 허용 목록을 쓴다 */
+  if ((depth == null || depth === 0) && value && typeof value === "object" && !Array.isArray(value)) {
+    return scrubLevel(value, 0, DOC_ALLOW_ALL);
+  }
+  return scrubLevel(value, depth, null);
 }
 
 function notFound() {
@@ -354,7 +469,7 @@ async function signContract(input, deps) {
 
 module.exports = {
   KINDS, NEVER_SEND, INTERNAL_BLOCKS, CUSTOMER_CHARGES, hiddenFromCustomer,
-  ITEM_ALLOW, ITEM_HOLDERS, pickItem,
+  ITEM_ALLOW, ITEM_HOLDERS, pickItem, DOC_ALLOW, DOC_ALLOW_ALL, NESTED_ALLOW, nestedListFor,
   WRITABLE, WRITE_ONCE, COLLECTION_OF, INVOICE_TIERS,
   scrub, cleanValue, getCustomerDoc, patchCustomerDoc, signContract,
 };
