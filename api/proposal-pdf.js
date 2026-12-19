@@ -13,44 +13,44 @@
 
 const { makeDeps, callerOf, send, bodyOf, guard } = require("./_lib/runtime.js");
 const { makePdfStore } = require("./_lib/pdf-store.js");
+const { Vercel에서_라이브러리를_풀게_한다, 라이브러리가_풀렸는가 } = require("./_lib/chromium-env.js");
 const { makeProposalPdf } = require("./_lib/proposal-pdf.js");
 const { scrub } = require("./_lib/customer-api.js");
 
-/* 서버가 실제로 무엇을 가지고 있는지 스스로 들여다본다.
-   ⚠️ 추측으로 원인을 적지 않기 위한 장치다. 고객 자료는 한 글자도 들어가지 않는다 —
-      파일 이름과 경로뿐이다. 직원 토큰이 있어야만 닿는 길이다. */
+/* 실패했을 때만, 라이브러리가 풀렸는지 여부만 알려준다.
+   ⚠️ 고객 자료·경로·파일 목록은 내보내지 않는다. 직원 토큰이 있어야만 닿는 길이다. */
 function 서버상태() {
-  const fs = require("fs");
-  const path = require("path");
-  const 본다 = (디렉터리) => {
-    try { return fs.readdirSync(디렉터리).slice(0, 40); }
-    catch (e) { return "읽을 수 없음: " + (e && e.code); }
-  };
-  let 꾸러미경로 = null, 판 = null;
-  try {
-    꾸러미경로 = path.dirname(require.resolve("@sparticuz/chromium/package.json"));
-    판 = require("@sparticuz/chromium/package.json").version;
-  } catch (e) { 꾸러미경로 = "찾을 수 없음: " + (e && e.code); }
+  let 판 = null;
+  try { 판 = require("@sparticuz/chromium/package.json").version; } catch (e) { 판 = "알 수 없음"; }
   return {
     노드: process.version,
     꾸러미판: 판,
-    꾸러미경로,
-    꾸러미안: typeof 꾸러미경로 === "string" && 꾸러미경로[0] === "/" ? 본다(꾸러미경로) : null,
-    bin안: typeof 꾸러미경로 === "string" && 꾸러미경로[0] === "/" ? 본다(path.join(꾸러미경로, "bin")) : null,
-    LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH || "(비어 있음)",
-    tmp안: 본다("/tmp"),
+    라이브러리풀림: 라이브러리가_풀렸는가(process.env, (f) => { try { return require("fs").existsSync(f); } catch (e) { return false; } }),
   };
 }
 
 /* Chrome 은 요청이 올 때만 불러온다 — 다른 길(로그인 등)이 이 꾸러미에 묶이지 않게 한다 */
 async function renderPdf(html) {
+  Vercel에서_라이브러리를_풀게_한다(process.env);
   const chromium = require("@sparticuz/chromium");
   const puppeteer = require("puppeteer-core");
   /* 바깥으로 나가지 않는다: 양식 안에는 data: 그림만 들어 있다 */
+  const 실행파일 = await chromium.executablePath();
+
+  /* 라이브러리가 정말 풀렸는지 **띄우기 전에** 확인한다.
+     이게 없으면 다시 127 로 죽으면서 까닭을 알 수 없는 오류만 남는다. */
+  const fs = require("fs");
+  if (!라이브러리가_풀렸는가(process.env, (f) => fs.existsSync(f))) {
+    throw new Error(
+      "Chrome 이 쓸 라이브러리(libnss3)가 풀리지 않았습니다. " +
+      "서버 환경이 바뀌어 꾸러미가 Amazon Linux 를 알아보지 못했을 수 있습니다."
+    );
+  }
+
   const browser = await puppeteer.launch({
     args: chromium.args,
     defaultViewport: chromium.defaultViewport,
-    executablePath: await chromium.executablePath(),
+    executablePath: 실행파일,
     headless: chromium.headless,
   });
   try {

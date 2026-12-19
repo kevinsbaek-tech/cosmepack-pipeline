@@ -154,6 +154,9 @@ jobs:
       - name: 발송 PDF 보관·출력 양식 시험
         run: node test-auth/tests/test-pdf-store.js
 
+      - name: Chrome 라이브러리 환경 시험 (Vercel 에서 libnss3 풀림)
+        run: node test-auth/tests/test-chromium-env.js
+
       - name: 고객용 서버 API 시험
         run: node test-auth/tests/test-customer-api.js
 
