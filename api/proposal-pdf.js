@@ -14,18 +14,16 @@
 const { makeDeps, callerOf, send, bodyOf, guard } = require("./_lib/runtime.js");
 const { makePdfStore } = require("./_lib/pdf-store.js");
 const { Vercel에서_라이브러리를_풀게_한다, 라이브러리가_풀렸는가 } = require("./_lib/chromium-env.js");
+const { 한글글꼴을_등록한다, 글꼴이_있는가 } = require("./_lib/korean-font.js");
 const { makeProposalPdf } = require("./_lib/proposal-pdf.js");
 const { scrub } = require("./_lib/customer-api.js");
 
 /* 실패했을 때만, 라이브러리가 풀렸는지 여부만 알려준다.
    ⚠️ 고객 자료·경로·파일 목록은 내보내지 않는다. 직원 토큰이 있어야만 닿는 길이다. */
 function 서버상태() {
-  let 판 = null;
-  try { 판 = require("@sparticuz/chromium/package.json").version; } catch (e) { 판 = "알 수 없음"; }
   return {
-    노드: process.version,
-    꾸러미판: 판,
     라이브러리풀림: 라이브러리가_풀렸는가(process.env, (f) => { try { return require("fs").existsSync(f); } catch (e) { return false; } }),
+    한글글꼴있음: (() => { try { return 글꼴이_있는가((f) => require("fs").existsSync(f)); } catch (e) { return false; } })(),
   };
 }
 
@@ -46,6 +44,13 @@ async function renderPdf(html) {
       "서버 환경이 바뀌어 꾸러미가 Amazon Linux 를 알아보지 못했을 수 있습니다."
     );
   }
+
+  /* ⚠️ 한글 글꼴을 쥐여 준다. 이게 없으면 PDF 에서 한글이 통째로 빠진다
+        (운영에서 실제로 그랬다 — 박힌 글꼴이 Open Sans 둘뿐이었다). */
+  if (!글꼴이_있는가((f) => fs.existsSync(f))) {
+    throw new Error("한글 글꼴이 배포본에 없습니다. 이대로 만들면 PDF 에서 한글이 빠집니다.");
+  }
+  한글글꼴을_등록한다(process.env);
 
   const browser = await puppeteer.launch({
     args: chromium.args,

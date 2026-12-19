@@ -157,6 +157,9 @@ jobs:
       - name: Chrome 라이브러리 환경 시험 (Vercel 에서 libnss3 풀림)
         run: node test-auth/tests/test-chromium-env.js
 
+      - name: 서버 PDF 한글 글꼴 시험
+        run: node test-auth/tests/test-korean-font.js
+
       - name: 고객용 서버 API 시험
         run: node test-auth/tests/test-customer-api.js
 
