@@ -7,7 +7,7 @@
   ],
   "functions": {
     "api/proposal-pdf.js": {
-      "includeFiles": "node_modules/@sparticuz/chromium/bin/**"
+      "includeFiles": "{node_modules/@sparticuz/chromium/bin,api/_lib/fonts}/**"
     }
   }
 }
