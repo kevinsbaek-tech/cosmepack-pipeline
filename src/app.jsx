@@ -22290,6 +22290,8 @@ function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersio
   const link = `${window.location.origin}/agree?type=proposal&id=${proposal.id}`;
   /* 📌 발송본 — 확정 전에는 원본 링크, 확정하면 그 버전으로 고정된 링크를 쓴다(지시서 §3·§5) */
   const [sentVer, setSentVer] = useState(null);
+  const [sentPdf, setSentPdf] = useState(null);   // 서버에 보관한 발송용 PDF (경로·지문)
+  const [sendErr, setSendErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState("");
   const [recorded, setRecorded] = useState(false);
@@ -22300,11 +22302,26 @@ function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersio
   const changes = hasPrev ? diffSnapshots(myVersions[0].snapshot, buildDocSnapshot(proposal, { isProposal: true })) : [];
   const confirmVersion = async () => {
     if (!onCreateVersion) return;
+    if (sentVer || busy) return;   // 이미 확정된 것을 다시 확정하지 않는다 · 연속 클릭 차단
     setBusy(true);
+    setSendErr("");
     try {
       const v = await onCreateVersion({ doc: proposal, docKind: "proposal", tier: "", tierLabel: "",
         message: message, reissueReason: reason });
-      if (v) setSentVer(v);
+      if (!v) return;              // 실패하면 null 이 와서 다음 단계로 넘어가지 않는다
+
+      /* 발송용 PDF 를 서버에서 만들어 보관하고, **보관된 그 파일**을 내려받는다.
+         ⚠️ 보관이나 무결성 확인에 실패하면 발송 단계로 넘어가지 않는다 —
+            고객에게 보낸 파일과 보관본이 다른 채로 공개되는 일을 막는다.
+         ⚠️ 발송완료 시점에 새로 만들지 않는다. 지금 만든 이 파일을 ④ 에서 묶는다. */
+      const pdf = await createSentPdf(proposal && proposal.id);
+      if (!pdf.ok) {
+        setSendErr("발송용 PDF 보관에 실패했습니다. " + (pdf.message || "") + " 발송완료로 넘어가지 않습니다.");
+        return;
+      }
+      setSentPdf(pdf);
+      try { downloadSentPdf(pdf); } catch (e) { console.error(e); }
+      setSentVer(v);
     } finally { setBusy(false); }
   };
   const items = proposal.items || [];
@@ -22357,6 +22374,32 @@ function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersio
             <div className="flex justify-between border-t border-slate-200 pt-1 mt-1"><span className="font-semibold text-slate-700">제안 금액</span><span className="font-bold text-[#1E3A8A]">{won(Math.round(totalAmount))} <span className="font-normal text-slate-400">(부가세 별도)</span></span></div>
           </div>
 
+          {/* ① 발송본 확정 — 이때 발송 당시 내용이 얼고, 서버가 PDF 를 만들어 보관한다.
+              ⚠️ 이 단추를 누르지 않으면 발송본도 PDF 도 만들어지지 않고,
+                 파트너센터에도 아무것도 올라가지 않는다. */}
+          <div className="rounded-lg border border-slate-200 p-3 space-y-2">
+            {hasPrev && (
+              <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="재발행 사유 (예: 수량 변경으로 금액 수정)"
+                className="w-full text-xs px-2 py-1.5 rounded border border-slate-200 outline-none focus:border-[#1E3A8A]" />
+            )}
+            {!sentVer ? (
+              <button onClick={confirmVersion} disabled={busy}
+                className="w-full px-3 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-bold disabled:opacity-50">
+                {busy ? "확정 중…" : (hasPrev ? `① 발송본 v${myVersions[0].version + 1} 확정하기` : "① 발송본 v1 확정하기")}
+              </button>
+            ) : (
+              <div className="text-[11px] text-emerald-700 font-semibold">
+                ✓ 발송본 v{sentVer.version} 확정완료 · 지문 {sentVer.snapshotHash}
+                {sentPdf && (
+                  <span className="block text-slate-500 font-normal mt-0.5">
+                    발송용 PDF 보관됨 · {sentPdf.fileName} · 내려받기 완료
+                  </span>
+                )}
+                <span className="block text-slate-500 font-normal mt-0.5">이 버전은 이후 원본을 고쳐도 바뀌지 않습니다.</span>
+              </div>
+            )}
+          </div>
+
           <Field label="열람 링크">
             <div className="flex gap-2">
               <input readOnly value={link} className={inputCls + " flex-1"} onFocus={(e) => e.target.select()} />
@@ -22378,15 +22421,23 @@ function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersio
           {/* ④ 실제 발송 기록 — 복사·확정과 분리된 별도 동작 */}
           <button
             onClick={async () => {
+              if (busy || recorded) return;                  // 연속 클릭으로 두 번 기록되지 않게 한다
+              if (!sentVer) { setSendErr("먼저 ①에서 발송본을 확정해 주세요. 확정 전에는 발송완료로 기록하지 않습니다."); return; }
               if (!window.confirm("카카오톡으로 실제 전달을 마치셨습니까?\n\n확인을 누르면 발송 이력에 기록되고 상태가 [발송완료]로 바뀝니다.")) return;
-              if (sentVer && onMarkSent) { const ok = await onMarkSent(sentVer, "카카오톡"); if (!ok) return; }
-              setRecorded(true);
-              if (onSent) onSent();
+              setBusy(true); setSendErr("");
+              try {
+                /* ⚠️ 여기서 PDF 를 새로 만들지 않는다 — ①에서 보관한 그 파일을 묶는다 */
+                if (onMarkSent) { const ok = await onMarkSent(sentVer, "카카오톡", sentPdf); if (!ok) {
+                  setSendErr("발송 이력을 저장하지 못했습니다. 발송완료로 기록하지 않았습니다. 잠시 후 다시 시도해 주세요."); return; } }
+                setRecorded(true);
+                if (onSent) onSent();
+              } finally { setBusy(false); }
             }}
-            disabled={recorded}
+            disabled={recorded || busy}
             className="w-full px-3 py-2.5 rounded-lg bg-amber-400 text-slate-900 text-sm font-bold disabled:opacity-60">
-            {recorded ? "✅ 발송완료로 기록되었습니다" : "④ 실제 발송했습니다 — 발송완료 기록"}
+            {recorded ? "✅ 발송완료로 기록되었습니다" : busy ? "기록 중…" : "④ 실제 발송했습니다 — 발송완료 기록"}
           </button>
+          {sendErr && <p className="text-[11px] text-red-600 font-semibold">⚠️ {sendErr}</p>}
           {!sentVer && (
             <p className="text-[11px] text-amber-600">
               ⚠️ 발송본을 확정하지 않고 기록하면 <b>발송 당시 내용이 보존되지 않습니다.</b> ①을 먼저 눌러주세요.
