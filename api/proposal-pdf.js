@@ -16,6 +16,32 @@ const { makePdfStore } = require("./_lib/pdf-store.js");
 const { makeProposalPdf } = require("./_lib/proposal-pdf.js");
 const { scrub } = require("./_lib/customer-api.js");
 
+/* 서버가 실제로 무엇을 가지고 있는지 스스로 들여다본다.
+   ⚠️ 추측으로 원인을 적지 않기 위한 장치다. 고객 자료는 한 글자도 들어가지 않는다 —
+      파일 이름과 경로뿐이다. 직원 토큰이 있어야만 닿는 길이다. */
+function 서버상태() {
+  const fs = require("fs");
+  const path = require("path");
+  const 본다 = (디렉터리) => {
+    try { return fs.readdirSync(디렉터리).slice(0, 40); }
+    catch (e) { return "읽을 수 없음: " + (e && e.code); }
+  };
+  let 꾸러미경로 = null, 판 = null;
+  try {
+    꾸러미경로 = path.dirname(require.resolve("@sparticuz/chromium/package.json"));
+    판 = require("@sparticuz/chromium/package.json").version;
+  } catch (e) { 꾸러미경로 = "찾을 수 없음: " + (e && e.code); }
+  return {
+    노드: process.version,
+    꾸러미판: 판,
+    꾸러미경로,
+    꾸러미안: typeof 꾸러미경로 === "string" && 꾸러미경로[0] === "/" ? 본다(꾸러미경로) : null,
+    bin안: typeof 꾸러미경로 === "string" && 꾸러미경로[0] === "/" ? 본다(path.join(꾸러미경로, "bin")) : null,
+    LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH || "(비어 있음)",
+    tmp안: 본다("/tmp"),
+  };
+}
+
 /* Chrome 은 요청이 올 때만 불러온다 — 다른 길(로그인 등)이 이 꾸러미에 묶이지 않게 한다 */
 async function renderPdf(html) {
   const chromium = require("@sparticuz/chromium");
@@ -55,7 +81,19 @@ module.exports = guard(async (req, res) => {
   });
 
   const body = bodyOf(req) || {};
-  const r = await create({ proposalId: body.proposalId, staff: caller });
+  let r;
+  try {
+    r = await create({ proposalId: body.proposalId, staff: caller });
+  } catch (e) {
+    /* 왜 실패했는지를 서버가 직접 적어 돌려준다 — 로그를 뒤지지 않아도 되게 한다 */
+    const 진단 = 서버상태();
+    deps.log && deps.log("PDF 실패", { 오류: String(e && e.message), 진단 });
+    return send(res, 500, {
+      ok: false,
+      message: "PDF 를 만들지 못했습니다: " + String((e && e.message) || e).slice(0, 300),
+      진단,
+    });
+  }
   if (!r.ok) return send(res, r.status, { ok: false, message: r.message });
 
   /* 보관한 바이트를 그대로 내려보낸다 */
