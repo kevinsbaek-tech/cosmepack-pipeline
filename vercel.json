@@ -4,5 +4,10 @@
       "source": "/agree",
       "destination": "/index.html"
     }
-  ]
+  ],
+  "functions": {
+    "api/proposal-pdf.js": {
+      "includeFiles": "node_modules/@sparticuz/chromium/bin/**"
+    }
+  }
 }
