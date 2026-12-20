@@ -6572,6 +6572,27 @@ function ProposalSummaryModal({ proposal, onClose, onOpenFull, onEdit, docVersio
 }
 
 function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView, onLoad, onCopy, onDelete, onStatusChange, onReviewStatusChange, onCreateSample, onCreateInvoice, onHandleRequest, onBulkDelete, onBulkCompressImages, bulkCompressProgress, isAdmin, docVersions, products}) {
+  /* ✓ 발송본확정 배지 — 어느 제안서가 "확정 + PDF 원본 보관"까지 끝났는가.
+   *
+   *  ⚠️ 이미 화면에 들고 있는 docVersions 로만 계산한다. **서버에 더 묻지 않는다.**
+   *     제안서마다 따로 조회하면 목록이 느려진다 (지시서 §4).
+   *  ⚠️ 발송완료라는 이유만으로는 넣지 않는다. 네 가지가 다 있어야 한다 (지시서 §3):
+   *     제안서 종류 · 발송완료 기록 · 보관 경로 · 보관 지문.
+   *     PDF 를 만들다 실패하면 뒤의 두 칸이 비어 있으므로 자연히 빠진다.
+   *  ⚠️ 파트너센터의 공개 허락과는 상관이 없다 — 여기서는 보관 사실만 본다.
+   *  ⚠️ 옛 제안서도 같은 기준으로 저절로 붙는다. 따로 등록하거나 고쳐 넣지 않는다. */
+  const 발송본확정된제안서 = useMemo(() => {
+    const 모음 = new Set();
+    for (const v of (Array.isArray(docVersions) ? docVersions : [])) {
+      if (String(v && v.docKind || "") !== "proposal") continue;
+      if (String(v.sentAt || "").trim() === "") continue;
+      if (String(v.sentPdfPath || "").trim() === "") continue;
+      if (String(v.sentPdfSha256 || "").trim() === "") continue;
+      모음.add(String(v.docId));
+    }
+    return 모음;
+  }, [docVersions]);
+
   const [summaryProposal, setSummaryProposal] = useState(null); // 📋 제안번호 클릭 시 뜨는 요약 팝업(목록 상태는 그대로 유지)
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("전체");
@@ -6702,6 +6723,7 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
         <td className="px-3 py-3 text-sm text-right font-semibold text-[#1E3A8A] whitespace-nowrap">{won(p.totalAmount)}</td>
 
         <td className="px-3 py-3">
+          <div className="flex flex-col items-center gap-1">
           {(() => {
             /* 배지는 단계명 텍스트만 렌더링한다(날짜 결합 없음).
                고객 확인 일시와 열람 기록(자동 트래킹)은 배지에 붙이지 않고 title 툴팁으로만 확인한다. */
@@ -6726,6 +6748,15 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
               </select>
             );
           })()}
+          {/* ✓ 발송본확정 — 확정 + PDF 원본 보관까지 끝난 건에만 붙는다.
+              기존 상태 배지보다 한 단계 작게, 바로 아래 가운데. */}
+          {발송본확정된제안서.has(String(p.id)) && (
+            <span
+              title="발송본을 확정하고 실제 발송 PDF 원본까지 보관된 제안서입니다 (파트너센터 공개 허락과는 별개입니다)"
+              className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full whitespace-nowrap bg-violet-100 text-violet-700"
+            >✓ 발송본확정</span>
+          )}
+          </div>
         </td>
         <td className="px-2 py-3 align-top"><ActionButtons p={p} /></td>
       </tr>

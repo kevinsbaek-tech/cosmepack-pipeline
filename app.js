@@ -5522,6 +5522,17 @@
     ));
   }
   function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView, onLoad, onCopy, onDelete, onStatusChange, onReviewStatusChange, onCreateSample, onCreateInvoice, onHandleRequest, onBulkDelete, onBulkCompressImages, bulkCompressProgress, isAdmin, docVersions, products }) {
+    const 발송본확정된제안서 = useMemo(() => {
+      const 모음 = /* @__PURE__ */ new Set();
+      for (const v of Array.isArray(docVersions) ? docVersions : []) {
+        if (String(v && v.docKind || "") !== "proposal") continue;
+        if (String(v.sentAt || "").trim() === "") continue;
+        if (String(v.sentPdfPath || "").trim() === "") continue;
+        if (String(v.sentPdfSha256 || "").trim() === "") continue;
+        모음.add(String(v.docId));
+      }
+      return 모음;
+    }, [docVersions]);
     const [summaryProposal, setSummaryProposal] = useState(null);
     const [search, setSearch] = useState("");
     const [statusFilter, setStatusFilter] = useState("전체");
@@ -5624,7 +5635,7 @@
           title: `${p.code || ""} · ${p.clientName || ""}`,
           nameNode: /* @__PURE__ */ React.createElement("span", { className: "leading-snug", style: { display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden", wordBreak: "keep-all" } }, (p.items && p.items.length > 0 ? p.items[0].productName : p.itemSummary) || "-")
         }
-      )), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-sm text-right font-semibold text-[#1E3A8A] whitespace-nowrap" }, won(p.totalAmount)), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3" }, (() => {
+      )), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-sm text-right font-semibold text-[#1E3A8A] whitespace-nowrap" }, won(p.totalAmount)), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3" }, /* @__PURE__ */ React.createElement("div", { className: "flex flex-col items-center gap-1" }, (() => {
         const viewTip = Number(p.viewCount) > 0 ? `고객 열람 ${p.viewCount}회 (최근: ${p.viewedAt || "-"})` : "";
         const checkTip = p.customerCheckedAt ? `고객 확인 일시: ${p.customerCheckedAt}` : "";
         const badge = /* @__PURE__ */ React.createElement(
@@ -5649,7 +5660,14 @@
           },
           myOptions.map((s) => /* @__PURE__ */ React.createElement("option", { key: s, value: s }, REVIEW_STATUS_LABELS[s]))
         );
-      })()), /* @__PURE__ */ React.createElement("td", { className: "px-2 py-3 align-top" }, /* @__PURE__ */ React.createElement(ActionButtons, { p })));
+      })(), 발송본확정된제안서.has(String(p.id)) && /* @__PURE__ */ React.createElement(
+        "span",
+        {
+          title: "발송본을 확정하고 실제 발송 PDF 원본까지 보관된 제안서입니다 (파트너센터 공개 허락과는 별개입니다)",
+          className: "px-1.5 py-0.5 text-[10px] font-semibold rounded-full whitespace-nowrap bg-violet-100 text-violet-700"
+        },
+        "✓ 발송본확정"
+      ))), /* @__PURE__ */ React.createElement("td", { className: "px-2 py-3 align-top" }, /* @__PURE__ */ React.createElement(ActionButtons, { p })));
     };
     return /* @__PURE__ */ React.createElement("div", { className: "max-w-7xl mx-auto px-6 py-8" }, requestView && /* @__PURE__ */ React.createElement("div", { className: "fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4", onClick: () => setRequestView(null) }, /* @__PURE__ */ React.createElement("div", { className: "bg-white rounded-xl w-full max-w-lg overflow-hidden flex flex-col", style: { maxHeight: "85vh" }, onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { className: "px-6 py-4 border-b border-slate-200 flex items-center justify-between" }, /* @__PURE__ */ React.createElement("div", { className: "min-w-0" }, /* @__PURE__ */ React.createElement("h2", { className: "text-base font-bold text-slate-800" }, "💬 고객 요청사항"), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-slate-500 mt-0.5 truncate" }, requestView.clientName || "-", " · ", requestView.customerRequestAt || "")), /* @__PURE__ */ React.createElement("button", { onClick: () => setRequestView(null), className: "text-slate-400 hover:text-slate-600 text-xl leading-none" }, "✕")), /* @__PURE__ */ React.createElement("div", { className: "p-6 overflow-y-auto flex-1 space-y-3" }, /* @__PURE__ */ React.createElement("div", { className: "rounded-xl p-4 text-sm text-slate-800 whitespace-pre-line leading-relaxed border " + (getRequestState(requestView).pending ? "bg-rose-50 border-rose-200" : "bg-slate-50 border-slate-200") }, requestView.customerRequest), !getRequestState(requestView).pending && /* @__PURE__ */ React.createElement("div", { className: "text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2" }, "확인(처리완료) 됨 — ", getRequestState(requestView).handledAt, getRequestState(requestView).handledBy ? ` (${displayStaffName(getRequestState(requestView).handledBy)})` : "")), /* @__PURE__ */ React.createElement("div", { className: "px-6 py-4 border-t border-slate-200 flex justify-end gap-2" }, /* @__PURE__ */ React.createElement(
       "button",
