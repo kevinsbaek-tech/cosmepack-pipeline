@@ -83,9 +83,32 @@ const MUTATIONS = [
       "  return Array.isArray(arr);") },
   { name: "22 발송본 열람 화면이 얼린 사본임을 표시하지 않는다",
     apply: (d) => edit(d, "src/app.jsx", ', frozen: true };', " };") },
+  /* ✓ 발송본확정 배지 */
+  { name: "B1 발송완료라는 이유만으로 배지를 붙인다 (PDF 보관을 보지 않는다)",
+    apply: (d) => edit(d, "src/app.jsx",
+      '      if (String(v.sentPdfPath || "").trim() === "") continue;\n', "") },
+  { name: "B2 보관 지문을 확인하지 않는다",
+    apply: (d) => edit(d, "src/app.jsx",
+      '      if (String(v.sentPdfSha256 || "").trim() === "") continue;\n', "") },
+  { name: "B3 인보이스 발송본에도 제안서 배지를 붙인다",
+    apply: (d) => edit(d, "src/app.jsx",
+      '      if (String(v && v.docKind || "") !== "proposal") continue;\n', "") },
+  { name: "B4 배지를 모든 제안서에 붙인다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "          {발송본확정된제안서.has(String(p.id)) && (", "          {true && (") },
+  { name: "B5 고객 열람 횟수 표시를 없앤다",
+    apply: (d) => edit(d, "src/app.jsx",
+      '{Number(p.viewCount) > 0 && <span className="ml-1 font-normal opacity-70">👁{p.viewCount}</span>}', "") },
+  { name: "B6 배지를 상태 배지 옆(가로)으로 옮긴다",
+    apply: (d) => edit(d, "src/app.jsx",
+      '<div className="flex flex-col items-center gap-1">', '<div className="flex flex-row items-center gap-1">') },
+  { name: "B7 제안서마다 서버에 따로 묻는다 (목록이 느려진다)",
+    apply: (d) => edit(d, "src/app.jsx",
+      "    const 모음 = new Set();", "    const 모음 = new Set(); await fetch('/api/x');") },
+
 ];
 
-const TESTS = ["tests/test-snapshot.js"];
+const TESTS = ["tests/test-snapshot.js", "tests/test-sent-badge.js", "tests/test-sent-pdf-wiring.js"];
 
 function runTests(dir) {
   for (const t of TESTS) {
