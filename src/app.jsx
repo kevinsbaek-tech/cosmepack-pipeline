@@ -6571,8 +6571,9 @@ function ProposalSummaryModal({ proposal, onClose, onOpenFull, onEdit, docVersio
   );
 }
 
-/* 실제 발송 PDF 를 서버가 만들어 보관하기 시작한 날.
-   ⚠️ 그 전에 보낸 발송본에는 PDF 가 애초에 없다 — 보관 실패가 아니라 **과거 발송본**이다. */
+/* 실제 발송 PDF 를 서버가 만들어 보관하기 시작한 날 (확정 단추에 붙었다).
+   ⚠️ 이 날 **전에 확정된** 발송본에는 PDF 가 애초에 없다 — 보관 실패가 아니라 **옛 방식**이다.
+      발송일이 아니라 **확정일**로 가른다. 확정은 전에 하고 발송만 뒤에 누른 건이 있기 때문이다. */
 const PDF_보관_시작일 = "2026-12-19";
 
 function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView, onLoad, onCopy, onDelete, onStatusChange, onReviewStatusChange, onCreateSample, onCreateInvoice, onHandleRequest, onBulkDelete, onBulkCompressImages, bulkCompressProgress, isAdmin, docVersions, products}) {
@@ -6597,9 +6598,15 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
       const pdf있음 = String(v.sentPdfPath || "").trim() !== "" && String(v.sentPdfSha256 || "").trim() !== "";
       if (pdf있음) { 확정.add(docId); continue; }
       /* ⚠️ PDF 칸이 비었다고 무조건 실패가 아니다 (지시서 §61).
-             보관 기능이 생기기 전에 보낸 건은 애초에 만들어진 적이 없다 — **과거 발송본**이다.
-             그때 것은 아무 배지도 붙이지 않는다. */
-      if (발송.slice(0, 10) >= PDF_보관_시작일) 보관실패.add(docId);
+       *
+       *  가르는 기준은 **발송일이 아니라 이 확정본을 언제 만들었는가** 다.
+       *  PDF 를 만들어 보관하는 길은 확정 단추에 붙어 있으므로,
+       *    · 보관 기능 **전에 확정**된 발송본 → 애초에 PDF 를 만든 적이 없다 = 옛 방식(미보관)
+       *    · 보관 기능 **뒤에 확정**된 발송본 → 그 길을 지났는데도 PDF 가 없다 = 실제 보관 실패
+       *  확정본을 12-18 에 만들고 12-20 에 발송완료를 눌렀다면 발송일만 보면 실패로 잘못 센다.
+       *  ⚠️ 확정 시각을 읽지 못하면 **실패라고 단정하지 않는다** — 아무 배지도 붙이지 않는다. */
+      const 확정일 = String(v.createdAt || "").trim().slice(0, 10);
+      if (확정일 && 확정일 >= PDF_보관_시작일) 보관실패.add(docId);
     }
     /* 한 제안서에 여러 발송본이 있을 수 있다 — **좋은 쪽이 이긴다.**
        (v1 은 발송 전이었더라도 v2 가 확정·발송됐으면 확정이다) */

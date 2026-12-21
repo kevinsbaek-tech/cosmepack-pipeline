@@ -5540,7 +5540,8 @@
           확정.add(docId);
           continue;
         }
-        if (발송.slice(0, 10) >= PDF_보관_시작일) 보관실패.add(docId);
+        const 확정일 = String(v.createdAt || "").trim().slice(0, 10);
+        if (확정일 && 확정일 >= PDF_보관_시작일) 보관실패.add(docId);
       }
       for (const id of 확정) {
         발송필요.delete(id);
