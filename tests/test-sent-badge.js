@@ -24,8 +24,8 @@ const 목록 = SRC.slice(시작, SRC.indexOf("function InvoiceListView(", 시작
 
 /* ── 1. 어디서 데이터를 가져오는가 ─────────────────────────── */
 
-const 추림 = 목록.slice(목록.indexOf("const 발송본확정된제안서"),
-  목록.indexOf("const 발송본확정된제안서") + 1200);
+const 추림 = 목록.slice(목록.indexOf("const 제안서연동상태"),
+  목록.indexOf("const 제안서연동상태") + 2000);
 
 ok("★발송본확정 목록을 만든다", 추림.length > 100);
 ok("★★이미 들고 있는 docVersions 로만 계산한다 (서버에 더 묻지 않는다)",
@@ -39,13 +39,25 @@ ok("★빠르게 찾을 수 있게 Set 으로 모은다", /new Set\(\)/.test(추
 
 ok("★제안서 종류만 본다 (인보이스·계약서 발송본은 아니다)",
   /docKind[\s\S]{0,40}!==\s*"proposal"[\s\S]{0,20}continue/.test(추림));
-ok("★★발송완료 기록이 있어야 한다", /sentAt[\s\S]{0,40}continue/.test(추림));
-ok("★★보관 경로가 있어야 한다", /sentPdfPath[\s\S]{0,40}continue/.test(추림));
-ok("★★보관 지문이 있어야 한다", /sentPdfSha256[\s\S]{0,40}continue/.test(추림));
-ok("★★발송완료만으로는 붙지 않는다 (조건이 네 가지다)",
-  (추림.match(/continue;/g) || []).length >= 4);
+ok("★★발송완료 기록을 본다", /sentAt/.test(추림));
+ok("★★보관 경로를 본다", /sentPdfPath/.test(추림));
+ok("★★보관 지문을 본다", /sentPdfSha256/.test(추림));
+ok("★★발송완료만으로는 확정 배지가 붙지 않는다 — PDF 가 묶였을 때**만** 넣는다",
+  /if \(pdf있음\) \{ 확정\.add\(docId\); continue; \}/.test(추림) &&
+  (추림.match(/확정\.add\(/g) || []).length === 1 &&
+  /sentPdfPath/.test(추림) && /sentPdfSha256/.test(추림));
 ok("★공개 허락 여부를 보지 않는다 (파트너센터와 별개)",
   !/disclos|공개허락|portalEnabled/i.test(추림));
+
+/* ── 2-2. 나머지 두 가지 상태 (지시서 §51~§61) ────────────── */
+
+ok("★발송완료가 아직이면 '발송완료 필요' 로 모은다", /발송필요\.add\(docId\)/.test(추림));
+ok("★★PDF 가 안 묶였을 때만 '보관 실패' 로 모은다", /보관실패\.add\(docId\)/.test(추림));
+ok("★★과거 발송본을 보관 실패라고 하지 않는다 (지시서 §61)",
+  /PDF_보관_시작일/.test(추림) && /발송\.slice\(0, 10\) >= PDF_보관_시작일/.test(추림));
+ok("★보관 시작일이 실제 그날이다", /const PDF_보관_시작일 = "2026-12-19";/.test(SRC));
+ok("★한 제안서에 여러 발송본이면 좋은 쪽이 이긴다",
+  /for \(const id of 확정\)/.test(추림) && /발송필요\.delete\(id\)/.test(추림));
 
 /* ── 3. 화면에 어떻게 붙는가 ──────────────────────────────── */
 
@@ -60,6 +72,13 @@ ok("★기존 상태 배지보다 작다",
 ok("★상태 배지 **아래** 가운데에 놓인다",
   /flex flex-col items-center/.test(칸) && 칸.indexOf("✓ 발송본확정") > 칸.indexOf("REVIEW_STATUS_LABELS"));
 ok("무엇인지 알려 주는 설명이 붙어 있다", /title="발송본을 확정하고/.test(칸));
+
+ok("★'PDF 보관 실패' 배지가 있다", /PDF 보관 실패/.test(칸) && /bg-rose-100/.test(칸));
+ok("★'발송완료 필요' 배지가 있다", /발송완료 필요/.test(칸) && /bg-amber-100/.test(칸));
+ok("★세 배지 모두 같은 칸 안에 세로로 놓인다",
+  /flex flex-col items-center/.test(칸) &&
+  칸.indexOf("PDF 보관 실패") > 칸.indexOf("REVIEW_STATUS_LABELS") &&
+  칸.indexOf("발송완료 필요") > 칸.indexOf("REVIEW_STATUS_LABELS"));
 
 /* ── 4. 기존 것을 건드리지 않았는가 ───────────────────────── */
 
