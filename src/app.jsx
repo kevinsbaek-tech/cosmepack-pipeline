@@ -6571,6 +6571,11 @@ function ProposalSummaryModal({ proposal, onClose, onOpenFull, onEdit, docVersio
   );
 }
 
+/* 실제 발송 PDF 를 서버가 만들어 보관하기 시작한 날 (확정 단추에 붙었다).
+   ⚠️ 이 날 **전에 확정된** 발송본에는 PDF 가 애초에 없다 — 보관 실패가 아니라 **옛 방식**이다.
+      발송일이 아니라 **확정일**로 가른다. 확정은 전에 하고 발송만 뒤에 누른 건이 있기 때문이다. */
+const PDF_보관_시작일 = "2026-12-19";
+
 function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView, onLoad, onCopy, onDelete, onStatusChange, onReviewStatusChange, onCreateSample, onCreateInvoice, onHandleRequest, onBulkDelete, onBulkCompressImages, bulkCompressProgress, isAdmin, docVersions, products}) {
   /* ✓ 발송본확정 배지 — 어느 제안서가 "확정 + PDF 원본 보관"까지 끝났는가.
    *
@@ -6581,17 +6586,35 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
    *     PDF 를 만들다 실패하면 뒤의 두 칸이 비어 있으므로 자연히 빠진다.
    *  ⚠️ 파트너센터의 공개 허락과는 상관이 없다 — 여기서는 보관 사실만 본다.
    *  ⚠️ 옛 제안서도 같은 기준으로 저절로 붙는다. 따로 등록하거나 고쳐 넣지 않는다. */
-  const 발송본확정된제안서 = useMemo(() => {
-    const 모음 = new Set();
+  const 제안서연동상태 = useMemo(() => {
+    const 확정 = new Set();        // ✓ 발송본확정 — 확정 + 발송완료 + PDF 보관
+    const 발송필요 = new Set();     // 확정본은 있는데 아직 발송완료가 아니다
+    const 보관실패 = new Set();     // 발송완료인데 PDF 가 묶이지 않았다 (보관이 실패한 것)
     for (const v of (Array.isArray(docVersions) ? docVersions : [])) {
       if (String(v && v.docKind || "") !== "proposal") continue;
-      if (String(v.sentAt || "").trim() === "") continue;
-      if (String(v.sentPdfPath || "").trim() === "") continue;
-      if (String(v.sentPdfSha256 || "").trim() === "") continue;
-      모음.add(String(v.docId));
+      const docId = String(v.docId);
+      const 발송 = String(v.sentAt || "").trim();
+      if (발송 === "") { 발송필요.add(docId); continue; }
+      const pdf있음 = String(v.sentPdfPath || "").trim() !== "" && String(v.sentPdfSha256 || "").trim() !== "";
+      if (pdf있음) { 확정.add(docId); continue; }
+      /* ⚠️ PDF 칸이 비었다고 무조건 실패가 아니다 (지시서 §61).
+       *
+       *  가르는 기준은 **발송일이 아니라 이 확정본을 언제 만들었는가** 다.
+       *  PDF 를 만들어 보관하는 길은 확정 단추에 붙어 있으므로,
+       *    · 보관 기능 **전에 확정**된 발송본 → 애초에 PDF 를 만든 적이 없다 = 옛 방식(미보관)
+       *    · 보관 기능 **뒤에 확정**된 발송본 → 그 길을 지났는데도 PDF 가 없다 = 실제 보관 실패
+       *  확정본을 12-18 에 만들고 12-20 에 발송완료를 눌렀다면 발송일만 보면 실패로 잘못 센다.
+       *  ⚠️ 확정 시각을 읽지 못하면 **실패라고 단정하지 않는다** — 아무 배지도 붙이지 않는다. */
+      const 확정일 = String(v.createdAt || "").trim().slice(0, 10);
+      if (확정일 && 확정일 >= PDF_보관_시작일) 보관실패.add(docId);
     }
-    return 모음;
+    /* 한 제안서에 여러 발송본이 있을 수 있다 — **좋은 쪽이 이긴다.**
+       (v1 은 발송 전이었더라도 v2 가 확정·발송됐으면 확정이다) */
+    for (const id of 확정) { 발송필요.delete(id); 보관실패.delete(id); }
+    for (const id of 보관실패) 발송필요.delete(id);
+    return { 확정, 발송필요, 보관실패 };
   }, [docVersions]);
+  const 발송본확정된제안서 = 제안서연동상태.확정;
 
   const [summaryProposal, setSummaryProposal] = useState(null); // 📋 제안번호 클릭 시 뜨는 요약 팝업(목록 상태는 그대로 유지)
   const [search, setSearch] = useState("");
@@ -6755,6 +6778,18 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
               title="발송본을 확정하고 실제 발송 PDF 원본까지 보관된 제안서입니다 (파트너센터 공개 허락과는 별개입니다)"
               className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full whitespace-nowrap bg-violet-100 text-violet-700"
             >✓ 발송본확정</span>
+          )}
+          {제안서연동상태.보관실패.has(String(p.id)) && (
+            <span
+              title="발송완료로 기록됐는데 발송 PDF 원본이 보관되지 않았습니다. 발송 화면에서 ① 발송본 확정하기부터 다시 해주세요."
+              className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full whitespace-nowrap bg-rose-100 text-rose-700"
+            >PDF 보관 실패</span>
+          )}
+          {제안서연동상태.발송필요.has(String(p.id)) && (
+            <span
+              title="발송본은 확정됐지만 아직 발송완료로 기록되지 않았습니다. 고객에게 보내신 뒤 발송완료를 눌러 주세요."
+              className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full whitespace-nowrap bg-amber-100 text-amber-700"
+            >발송완료 필요</span>
           )}
           </div>
         </td>
