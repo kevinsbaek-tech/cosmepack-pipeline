@@ -86,10 +86,11 @@ const MUTATIONS = [
   /* ✓ 발송본확정 배지 */
   { name: "B1 발송완료라는 이유만으로 배지를 붙인다 (PDF 보관을 보지 않는다)",
     apply: (d) => edit(d, "src/app.jsx",
-      '      if (String(v.sentPdfPath || "").trim() === "") continue;\n', "") },
+      "      if (pdf있음) { 확정.add(docId); continue; }",
+      "      확정.add(docId); if (pdf있음) { continue; }") },
   { name: "B2 보관 지문을 확인하지 않는다",
     apply: (d) => edit(d, "src/app.jsx",
-      '      if (String(v.sentPdfSha256 || "").trim() === "") continue;\n', "") },
+      'String(v.sentPdfSha256 || "").trim() !== ""', "true") },
   { name: "B3 인보이스 발송본에도 제안서 배지를 붙인다",
     apply: (d) => edit(d, "src/app.jsx",
       '      if (String(v && v.docKind || "") !== "proposal") continue;\n', "") },
@@ -104,7 +105,14 @@ const MUTATIONS = [
       '<div className="flex flex-col items-center gap-1">', '<div className="flex flex-row items-center gap-1">') },
   { name: "B7 제안서마다 서버에 따로 묻는다 (목록이 느려진다)",
     apply: (d) => edit(d, "src/app.jsx",
-      "    const 모음 = new Set();", "    const 모음 = new Set(); await fetch('/api/x');") },
+      "    const 확정 = new Set();", "    const 확정 = new Set(); await fetch('/api/x');") },
+  { name: "B8 과거 발송본까지 'PDF 보관 실패' 라고 한다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "      if (발송.slice(0, 10) >= PDF_보관_시작일) 보관실패.add(docId);",
+      "      보관실패.add(docId);") },
+  { name: "B9 발송완료 필요 배지를 없앤다",
+    apply: (d) => edit(d, "src/app.jsx", "      if (발송 === \"\") { 발송필요.add(docId); continue; }",
+      "      if (발송 === \"\") { continue; }") },
 
 ];
 
