@@ -84,10 +84,14 @@ class FirestoreRestError extends Error {
  * @param projectId  프로젝트 ID
  * @param getToken   async () => 접근 토큰 (요청마다 새로 받는다)
  * @param fetchImpl  시험에서 바꿔 끼우기 위한 자리 (기본: 전역 fetch)
+ * @param databaseId 데이터베이스 이름. 적지 않으면 기본 데이터베이스다.
+ *                   ⚠️ 제작관리와 주고받는 기록은 **mfg-links** 라는 다른 데이터베이스에 있다.
+ *                      그 쪽은 보안 규칙이 브라우저를 통째로 막아 둔 곳이라, 서버만 읽는다.
  */
-function makeFirestoreRest(projectId, getToken, fetchImpl) {
+function makeFirestoreRest(projectId, getToken, fetchImpl, databaseId) {
   const doFetch = fetchImpl || ((...a) => fetch(...a));
-  const root = BASE + "/projects/" + encodeURIComponent(projectId) + "/databases/(default)/documents";
+  const dbName = String(databaseId || "(default)");
+  const root = BASE + "/projects/" + encodeURIComponent(projectId) + "/databases/" + encodeURIComponent(dbName) + "/documents";
 
   const docUrl = (collection, id) =>
     root + "/" + encodeURIComponent(collection) + "/" + encodeURIComponent(id);

@@ -44,14 +44,24 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    /* 파트너센터 공개 기록 — 직원은 **읽기만**. 쓰기는 서버(/api/portal-publish)만 한다.
+       (2026-12-21 공개 구조 개편 지시서 §53 — 공개 관련 기록을 서버만 고치게 한다)
+       ⚠️ 직원이 브라우저에서 공개 상태를 직접 바꾸는 길을 막는 자리다. 지우면 안 된다.
+       ⚠️ 발송본(docVersions)은 그대로 직원이 쓴다 — 발송 업무는 바뀌지 않는다. */
+    match /portal_publishes/{doc=**} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
     /* 그 밖의 업무 자료 — 로그인한 직원만.
-       ⚠️ 규칙은 하나라도 허용하면 허용된다. 그래서 위에서 막은 셋을
+       ⚠️ 규칙은 하나라도 허용하면 허용된다. 그래서 위에서 막은 넷을
           **이 조건 안에서** 다시 빼야 한다. 아래 예외를 지우면 안 된다. */
     match /{col}/{doc=**} {
       allow read, write: if isStaff()
         && col != 'accounts'
         && col != 'staff_secrets'
-        && col != 'audit_log';
+        && col != 'audit_log'
+        && col != 'portal_publishes';
     }
   }
 }

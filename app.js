@@ -202,8 +202,12 @@
     // 한국 본사 샘플 재고 현황
     invoices: "invoices",
     // INVOICE(인보이스) 발행 — 제안서에서 파생, proposalId로 연결
-    docVersions: "doc_versions"
+    docVersions: "doc_versions",
     // 📌 고객 발송본(발송 시점 문서를 통째로 얼려 보관) — 원본과 분리된 별도 기록
+    /* 📌 파트너센터 공개 기록 — 발송본 하나에 한 줄. **읽기 전용**이다.
+       쓰기는 보안 규칙에서 막혀 있고 서버(/api/portal-publish)만 적는다
+       (2026-12-21 공개 구조 개편 지시서 §37·§53). */
+    portalPublishes: "portal_publishes"
   };
   function snapshotHash(obj) {
     let s;
@@ -5396,7 +5400,7 @@
     return raw.replace(/^PROP-/i, "");
   }
   function ProposalTableColGroup({ withAction, withCheckbox }) {
-    return /* @__PURE__ */ React.createElement("colgroup", null, withCheckbox && /* @__PURE__ */ React.createElement("col", { style: { width: "40px" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "12%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "11%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "13%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "30%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "12%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "10%" } }), withAction && /* @__PURE__ */ React.createElement("col", { style: { width: "12%" } }));
+    return /* @__PURE__ */ React.createElement("colgroup", null, withCheckbox && /* @__PURE__ */ React.createElement("col", { style: { width: "40px" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "12%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "11%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "13%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "26%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "10%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "10%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "8%" } }), withAction && /* @__PURE__ */ React.createElement("col", { style: { width: "12%" } }));
   }
   function AltQuotePickModal({ proposal, onCancel, onConfirm, saving }) {
     const items = proposal && Array.isArray(proposal.items) ? proposal.items : [];
@@ -5522,7 +5526,110 @@
     ));
   }
   const PDF_보관_시작일 = "2026-12-19";
-  function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView, onLoad, onCopy, onDelete, onStatusChange, onReviewStatusChange, onCreateSample, onCreateInvoice, onHandleRequest, onBulkDelete, onBulkCompressImages, bulkCompressProgress, isAdmin, docVersions, products }) {
+  const PORTAL_STATE = { 공개: "공개", 미공개: "미공개", 연결확인필요: "연결 확인 필요", 확인불가: "확인 불가" };
+  const PORTAL_STATE_STYLE = {
+    "공개": "bg-emerald-100 text-emerald-800",
+    "미공개": "bg-slate-100 text-slate-600",
+    "연결 확인 필요": "bg-amber-100 text-amber-800",
+    "확인 불가": "bg-rose-100 text-rose-700"
+  };
+  function latestSentVersionOf(versions, docId) {
+    let best = null;
+    for (const v of Array.isArray(versions) ? versions : []) {
+      if (String(v && v.docKind || "") !== "proposal") continue;
+      if (String(v.docId) !== String(docId)) continue;
+      if (String(v.sentAt || "").trim() === "") continue;
+      if (!best) {
+        best = v;
+        continue;
+      }
+      const a = String(v.sentAt || ""), b = String(best.sentAt || "");
+      if (a > b || a === b && (Number(v.version) || 0) > (Number(best.version) || 0)) best = v;
+    }
+    return best;
+  }
+  function buildPortalStates(docVersions, publishes, loaded) {
+    const recs = /* @__PURE__ */ new Map();
+    for (const r of Array.isArray(publishes) ? publishes : []) {
+      const id = String(r && (r.versionId || r.id) || "").trim();
+      if (id) recs.set(id, r);
+    }
+    const out = /* @__PURE__ */ new Map();
+    const docIds = new Set((Array.isArray(docVersions) ? docVersions : []).filter((v) => String(v && v.docKind || "") === "proposal" && String(v.sentAt || "").trim() !== "").map((v) => String(v.docId)));
+    for (const docId of docIds) {
+      const v = latestSentVersionOf(docVersions, docId);
+      if (!v) continue;
+      const versionId = String(v.id);
+      if (!loaded) {
+        out.set(docId, { state: PORTAL_STATE.확인불가, versionId, reason: "공개기록미수신" });
+        continue;
+      }
+      const rec = recs.get(versionId) || null;
+      if (rec && rec.publish === true) {
+        const 적힌지문 = String(rec.checkedSha256 || "").trim();
+        const 지금지문 = String(v.sentPdfSha256 || "").trim();
+        if (적힌지문 && 지금지문 && 적힌지문 !== 지금지문) {
+          out.set(docId, { state: PORTAL_STATE.확인불가, versionId, reason: "발송본이바뀜" });
+          continue;
+        }
+        out.set(docId, { state: PORTAL_STATE.공개, versionId, reason: "공개" });
+        continue;
+      }
+      const last = rec && rec.lastCheck || null;
+      const lastState = String(last && last.state || "").trim();
+      if (lastState === PORTAL_STATE.연결확인필요 || lastState === PORTAL_STATE.확인불가) {
+        out.set(docId, { state: lastState, versionId, reason: String(last.reason || "") });
+        continue;
+      }
+      out.set(docId, { state: PORTAL_STATE.미공개, versionId, reason: rec ? "미공개선택" : "선택없음" });
+    }
+    return out;
+  }
+  function isTempClientId(id) {
+    const v = String(id == null ? "" : id).trim();
+    if (v === "") return false;
+    return /^[0-9]+(\.[0-9]+)?$/.test(v);
+  }
+  function checkClientBeforeConfirm(doc, clients) {
+    const id = String(doc && doc.clientId || "").trim();
+    const name = String(doc && doc.clientName || "").trim();
+    const list = Array.isArray(clients) ? clients : [];
+    if (id === "") {
+      return { ok: false, code: "고객사ID없음", message: "이 제안서에 고객사가 지정되어 있지 않습니다.\n\n제안서 수정 화면의 [고객사] 칸에서 **목록에 있는 업체를 골라** 주신 뒤 다시 확정해 주세요.\n(직접 타이핑한 이름만으로는 파트너센터에 연결되지 않습니다)" };
+    }
+    if (isTempClientId(id)) {
+      return { ok: false, code: "임시ID", message: "방금 만든 업체의 **임시 번호**가 들어 있습니다.\n\n화면을 새로고침한 뒤 제안서 수정 화면에서 그 업체를 다시 골라 주세요.\n(이대로 확정하면 파트너센터에 영영 연결되지 않습니다)" };
+    }
+    if (list.length === 0) return { ok: true };
+    const found = list.find((c) => String(c && c.id) === id);
+    if (!found) {
+      return { ok: false, code: "고객사없음", message: "이 제안서가 가리키는 업체를 업체 목록에서 찾지 못했습니다. (삭제되었거나 병합된 업체일 수 있습니다)\n\n제안서 수정 화면에서 지금 쓰는 업체를 다시 골라 주세요." };
+    }
+    const 현재이름 = String(found.name || "").trim();
+    if (name !== "" && 현재이름 !== "" && name !== 현재이름) {
+      return { ok: false, code: "이름불일치", message: `제안서에 적힌 고객사명("${name}")과 업체 목록의 이름("${현재이름}")이 다릅니다.
+
+제안서 수정 화면에서 업체를 다시 골라 주세요. 이름과 번호가 어긋난 채로는 확정하지 않습니다.` };
+    }
+    return { ok: true };
+  }
+  async function callPortalPublish(versionIds, publish, preview) {
+    const u = auth && auth.currentUser;
+    if (!u) return { ok: false, message: "로그인이 필요합니다." };
+    try {
+      const res = await fetch("/api/portal-publish", {
+        method: "POST",
+        headers: { authorization: "Bearer " + await u.getIdToken(), "content-type": "application/json" },
+        body: JSON.stringify({ versionIds, publish: publish === true, preview: preview === true })
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || !j.ok) return { ok: false, message: j && j.message || "처리 실패 HTTP " + res.status };
+      return j;
+    } catch (e) {
+      return { ok: false, message: "서버에 연결하지 못했습니다." };
+    }
+  }
+  function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView, onLoad, onCopy, onDelete, onStatusChange, onReviewStatusChange, onCreateSample, onCreateInvoice, onHandleRequest, onBulkDelete, onBulkCompressImages, bulkCompressProgress, isAdmin, docVersions, products, portalPublishes, portalPublishLoaded, onPortalPublish }) {
     const 제안서연동상태 = useMemo(() => {
       const 확정 = /* @__PURE__ */ new Set();
       const 발송필요 = /* @__PURE__ */ new Set();
@@ -5551,6 +5658,58 @@
       return { 확정, 발송필요, 보관실패 };
     }, [docVersions]);
     const 발송본확정된제안서 = 제안서연동상태.확정;
+    const 파트너센터상태 = useMemo(
+      () => buildPortalStates(docVersions, portalPublishes, portalPublishLoaded !== false),
+      [docVersions, portalPublishes, portalPublishLoaded]
+    );
+    const [portalBusy, setPortalBusy] = useState(false);
+    const [portalDetail, setPortalDetail] = useState(null);
+    const 고른발송본 = (ids) => (ids || []).map((id) => latestSentVersionOf(docVersions, id)).filter(Boolean).map((v) => String(v.id));
+    const 일괄공개 = async (publish) => {
+      if (portalBusy) return;
+      const ids = 고른발송본(selectedIds);
+      if (ids.length === 0) {
+        window.alert("고른 제안서 가운데 발송완료된 발송본이 없습니다.");
+        return;
+      }
+      setPortalBusy(true);
+      try {
+        const pre = await callPortalPublish(ids, publish, true);
+        if (!pre.ok) {
+          window.alert(pre.message || "확인하지 못했습니다.");
+          return;
+        }
+        const 가능 = pre.counts ? pre.counts.가능 : 0;
+        const 불가 = pre.counts ? pre.counts.불가 : 0;
+        const 사유 = {};
+        for (const r of pre.results || []) {
+          if (!r.allow) 사유[r.reason] = (사유[r.reason] || 0) + 1;
+        }
+        const 사유글 = Object.keys(사유).length ? "\n\n처리할 수 없는 사유\n" + Object.entries(사유).map(([k, n]) => `· ${k}: ${n}건`).join("\n") : "";
+        if (!window.confirm(
+          (publish ? "고객에게 공개하시겠습니까?" : "고객 화면에서 내리시겠습니까?") + `
+
+고른 발송본 ${ids.length}건 중
+· 처리 가능 ${가능}건
+· 처리 불가 ${불가}건` + 사유글
+        )) return;
+        const res = await callPortalPublish(ids, publish, false);
+        if (!res.ok) {
+          window.alert(res.message || "처리하지 못했습니다.");
+          return;
+        }
+        const 성공 = (res.results || []).filter((r) => r.allow).length;
+        const 실패 = (res.results || []).length - 성공;
+        window.alert(`${publish ? "공개" : "미공개"} 처리 결과
+
+· 처리됨 ${성공}건
+· 처리 안 됨 ${실패}건`);
+        if (onPortalPublish) await onPortalPublish();
+        setSelectedIds([]);
+      } finally {
+        setPortalBusy(false);
+      }
+    };
     const [summaryProposal, setSummaryProposal] = useState(null);
     const [search, setSearch] = useState("");
     const [statusFilter, setStatusFilter] = useState("전체");
@@ -5699,7 +5858,23 @@
           className: "px-1.5 py-0.5 text-[10px] font-semibold rounded-full whitespace-nowrap bg-amber-100 text-amber-700"
         },
         "발송완료 필요"
-      ))), /* @__PURE__ */ React.createElement("td", { className: "px-2 py-3 align-top" }, /* @__PURE__ */ React.createElement(ActionButtons, { p })));
+      ))), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-center" }, (() => {
+        const st = 파트너센터상태.get(String(p.id));
+        if (!st) return /* @__PURE__ */ React.createElement("span", { className: "text-[11px] text-slate-300" }, "—");
+        return /* @__PURE__ */ React.createElement(
+          "button",
+          {
+            type: "button",
+            onClick: (e) => {
+              e.stopPropagation();
+              setPortalDetail({ p, st });
+            },
+            title: "눌러서 자세한 사유와 공개·미공개 바꾸기",
+            className: "px-2 py-0.5 text-[11px] font-semibold rounded-full whitespace-nowrap " + (PORTAL_STATE_STYLE[st.state] || "bg-slate-100 text-slate-600")
+          },
+          st.state
+        );
+      })()), /* @__PURE__ */ React.createElement("td", { className: "px-2 py-3 align-top" }, /* @__PURE__ */ React.createElement(ActionButtons, { p })));
     };
     return /* @__PURE__ */ React.createElement("div", { className: "max-w-7xl mx-auto px-6 py-8" }, requestView && /* @__PURE__ */ React.createElement("div", { className: "fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4", onClick: () => setRequestView(null) }, /* @__PURE__ */ React.createElement("div", { className: "bg-white rounded-xl w-full max-w-lg overflow-hidden flex flex-col", style: { maxHeight: "85vh" }, onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { className: "px-6 py-4 border-b border-slate-200 flex items-center justify-between" }, /* @__PURE__ */ React.createElement("div", { className: "min-w-0" }, /* @__PURE__ */ React.createElement("h2", { className: "text-base font-bold text-slate-800" }, "💬 고객 요청사항"), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-slate-500 mt-0.5 truncate" }, requestView.clientName || "-", " · ", requestView.customerRequestAt || "")), /* @__PURE__ */ React.createElement("button", { onClick: () => setRequestView(null), className: "text-slate-400 hover:text-slate-600 text-xl leading-none" }, "✕")), /* @__PURE__ */ React.createElement("div", { className: "p-6 overflow-y-auto flex-1 space-y-3" }, /* @__PURE__ */ React.createElement("div", { className: "rounded-xl p-4 text-sm text-slate-800 whitespace-pre-line leading-relaxed border " + (getRequestState(requestView).pending ? "bg-rose-50 border-rose-200" : "bg-slate-50 border-slate-200") }, requestView.customerRequest), !getRequestState(requestView).pending && /* @__PURE__ */ React.createElement("div", { className: "text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2" }, "확인(처리완료) 됨 — ", getRequestState(requestView).handledAt, getRequestState(requestView).handledBy ? ` (${displayStaffName(getRequestState(requestView).handledBy)})` : "")), /* @__PURE__ */ React.createElement("div", { className: "px-6 py-4 border-t border-slate-200 flex justify-end gap-2" }, /* @__PURE__ */ React.createElement(
       "button",
@@ -5778,10 +5953,30 @@
       "🗑️ 선택 삭제 (",
       selectedIds.length,
       "개)"
+    )), onPortalPublish && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        onClick: () => 일괄공개(true),
+        disabled: selectedIds.length === 0 || portalBusy,
+        className: "text-xs px-3 py-2 rounded-lg border border-emerald-200 text-emerald-700 font-medium hover:bg-emerald-50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+      },
+      "🌐 선택 공개 (",
+      selectedIds.length,
+      "개)"
+    ), /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        onClick: () => 일괄공개(false),
+        disabled: selectedIds.length === 0 || portalBusy,
+        className: "text-xs px-3 py-2 rounded-lg border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+      },
+      "🚫 선택 미공개 (",
+      selectedIds.length,
+      "개)"
     ))), filtered.length === 0 ? /* @__PURE__ */ React.createElement("div", { className: "bg-white rounded-xl border-2 border-dashed border-slate-200 p-16 text-center text-slate-400 text-sm" }, proposals.length === 0 ? "아직 저장된 제안서가 없습니다." : "검색 조건에 맞는 제안서가 없습니다.") : groupByClient ? /* @__PURE__ */ React.createElement("div", { className: "space-y-3" }, Object.entries(grouped).sort((a, b) => a[0].localeCompare(b[0], "ko")).map(([client, list]) => /* @__PURE__ */ React.createElement("div", { key: client, className: "bg-white border border-slate-300 rounded-xl overflow-hidden shadow-sm" }, /* @__PURE__ */ React.createElement("button", { onClick: () => setOpenClient(openClient === client ? null : client), className: "w-full flex items-center justify-between px-5 py-4 hover:bg-slate-50" }, /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-2" }, /* @__PURE__ */ React.createElement("span", { className: "text-lg" }, "📁"), /* @__PURE__ */ React.createElement("span", { className: "font-semibold text-slate-800 text-sm" }, client), /* @__PURE__ */ React.createElement("span", { className: "text-xs text-slate-400" }, list.length, "건")), /* @__PURE__ */ React.createElement("span", { className: "text-xs text-slate-400" }, openClient === client ? "접기 ▲" : "펼치기 ▼")), openClient === client && /* @__PURE__ */ React.createElement("div", { className: "overflow-x-auto border-t border-slate-100" }, /* @__PURE__ */ React.createElement("table", { className: "w-full table-fixed", style: { tableLayout: "fixed", width: "100%" } }, /* @__PURE__ */ React.createElement(ProposalTableColGroup, { withAction: true, withCheckbox: isAdmin && !!onBulkDelete }), /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", { className: "bg-slate-50 text-xs font-semibold", style: { color: "#1E293B" } }, isAdmin && onBulkDelete && /* @__PURE__ */ React.createElement("th", { className: "text-center px-2 py-2 font-medium" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: list.length > 0 && list.every((p) => selectedIds.includes(p.id)), onChange: () => {
       const allIn = list.every((p) => selectedIds.includes(p.id));
       setSelectedIds((prev) => allIn ? prev.filter((id) => !list.some((p) => p.id === id)) : [.../* @__PURE__ */ new Set([...prev, ...list.map((p) => p.id)])]);
-    } })), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-2 font-medium" }, "제안번호"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-2 font-medium" }, "발송일시"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-2 font-medium" }, "고객사명"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-2 font-medium" }, "대표 제품명"), /* @__PURE__ */ React.createElement("th", { className: "text-right px-3 py-2 font-medium" }, "총 제안금액"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-2 font-medium" }, "발송·승인 상태"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-2 font-medium" }, "관리"))), /* @__PURE__ */ React.createElement("tbody", null, list.map((p) => /* @__PURE__ */ React.createElement(ProposalRow, { key: p.id, p })))))))) : /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { className: "bg-white border border-slate-300 rounded-xl overflow-hidden shadow-sm overflow-x-auto" }, /* @__PURE__ */ React.createElement("table", { className: "w-full table-fixed", style: { tableLayout: "fixed", width: "100%" } }, /* @__PURE__ */ React.createElement(ProposalTableColGroup, { withAction: true, withCheckbox: isAdmin && !!onBulkDelete }), /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", { className: "bg-slate-50 text-xs font-semibold", style: { color: "#1E293B" } }, isAdmin && onBulkDelete && /* @__PURE__ */ React.createElement("th", { className: "text-center px-2 py-3 font-medium" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: allPagedSelected, onChange: toggleSelectAll })), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "제안번호"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "발송일시"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "고객사명"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "대표 제품명/품목요약"), /* @__PURE__ */ React.createElement("th", { className: "text-right px-3 py-3 font-medium" }, "총 제안금액"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-3 font-medium" }, "발송·승인 상태"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-3 font-medium" }, "관리"))), /* @__PURE__ */ React.createElement("tbody", null, pagedList.map((p) => /* @__PURE__ */ React.createElement(ProposalRow, { key: p.id, p }))))), /* @__PURE__ */ React.createElement(Pagination, { page, totalPages, onChange: setPage, totalItems: filtered.length })), summaryProposal && /* @__PURE__ */ React.createElement(
+    } })), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-2 font-medium" }, "제안번호"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-2 font-medium" }, "발송일시"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-2 font-medium" }, "고객사명"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-2 font-medium" }, "대표 제품명"), /* @__PURE__ */ React.createElement("th", { className: "text-right px-3 py-2 font-medium" }, "총 제안금액"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-2 font-medium" }, "발송·승인 상태"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-2 font-medium" }, "파트너센터"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-2 font-medium" }, "관리"))), /* @__PURE__ */ React.createElement("tbody", null, list.map((p) => /* @__PURE__ */ React.createElement(ProposalRow, { key: p.id, p })))))))) : /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { className: "bg-white border border-slate-300 rounded-xl overflow-hidden shadow-sm overflow-x-auto" }, /* @__PURE__ */ React.createElement("table", { className: "w-full table-fixed", style: { tableLayout: "fixed", width: "100%" } }, /* @__PURE__ */ React.createElement(ProposalTableColGroup, { withAction: true, withCheckbox: isAdmin && !!onBulkDelete }), /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", { className: "bg-slate-50 text-xs font-semibold", style: { color: "#1E293B" } }, isAdmin && onBulkDelete && /* @__PURE__ */ React.createElement("th", { className: "text-center px-2 py-3 font-medium" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: allPagedSelected, onChange: toggleSelectAll })), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "제안번호"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "발송일시"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "고객사명"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "대표 제품명/품목요약"), /* @__PURE__ */ React.createElement("th", { className: "text-right px-3 py-3 font-medium" }, "총 제안금액"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-3 font-medium" }, "발송·승인 상태"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-3 font-medium" }, "파트너센터"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-3 font-medium" }, "관리"))), /* @__PURE__ */ React.createElement("tbody", null, pagedList.map((p) => /* @__PURE__ */ React.createElement(ProposalRow, { key: p.id, p }))))), /* @__PURE__ */ React.createElement(Pagination, { page, totalPages, onChange: setPage, totalItems: filtered.length })), summaryProposal && /* @__PURE__ */ React.createElement(
       ProposalSummaryModal,
       {
         docVersions,
@@ -5790,7 +5985,76 @@
         onOpenFull: onView,
         onEdit: onLoad
       }
+    ), portalDetail && /* @__PURE__ */ React.createElement(
+      PortalStateModal,
+      {
+        proposal: portalDetail.p,
+        state: portalDetail.st,
+        busy: portalBusy,
+        onClose: () => setPortalDetail(null),
+        onChange: async (publish) => {
+          if (portalBusy) return;
+          setPortalBusy(true);
+          try {
+            const res = await callPortalPublish([portalDetail.st.versionId], publish, false);
+            if (!res.ok) {
+              window.alert(res.message || "처리하지 못했습니다.");
+              return;
+            }
+            const r = (res.results || [])[0] || {};
+            if (!r.allow) {
+              window.alert("공개하지 못했습니다.\n\n사유: " + (PORTAL_REASON_TEXT[r.reason] || r.reason || "알 수 없음"));
+            }
+            if (onPortalPublish) await onPortalPublish();
+            setPortalDetail(null);
+          } finally {
+            setPortalBusy(false);
+          }
+        }
+      }
     ));
+  }
+  const PORTAL_REASON_TEXT = {
+    "공개": "고객 화면에 올라가 있습니다.",
+    "미공개선택": "직원이 미공개로 두었습니다.",
+    "선택없음": "아직 공개 여부를 고르지 않았습니다. 아무 선택 없이 공개되지는 않습니다.",
+    "미공개전환": "미공개로 바꾸었습니다.",
+    "이미미공개": "이미 미공개입니다.",
+    "발송완료전": "아직 발송완료로 기록되지 않았습니다. 고객에게 보내신 뒤 발송완료를 눌러 주세요.",
+    "PDF원본없음": "실제 발송한 PDF 원본이 보관되어 있지 않습니다. 이 제안서는 공개할 수 없습니다.",
+    "PDF확인불가": "보관소를 읽지 못해 PDF 원본을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "고객사ID없음": "발송 당시 고객사가 지정되지 않았습니다. 업체를 골라 새 발송본을 확정해 주세요.",
+    "고객사없음": "발송 당시 고객사를 지금 업체 목록에서 찾지 못했습니다.",
+    "고객사확인불가": "업체 목록을 읽지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "연결없음": "이 업체가 파트너센터와 연결되어 있지 않습니다. 제작관리에서 업체를 연결해 주세요.",
+    "연결해제됨": "파트너센터 업체 연결이 해제되어 있습니다.",
+    "연결확인불가": "연결 정보를 읽지 못했습니다. 정상이라고 보지 않고 공개를 보류합니다.",
+    "연결정보낡음": "연결 정보가 오래되어 믿을 수 없습니다. 제작관리에서 연결 상태를 확인해 주세요.",
+    "공개취소건_관리자만": "한 번 공개를 거둔 발송본입니다. 다시 공개하려면 관리자에게 요청해 주세요.",
+    "발송본이바뀜": "공개할 때와 발송본이 달라졌습니다. 확인하기 전까지 공개로 보지 않습니다.",
+    "공개기록미수신": "공개 기록을 아직 받지 못했습니다. 잠시 후 다시 확인해 주세요.",
+    "제안서아님": "제안서 발송본이 아닙니다.",
+    "저장실패": "기록을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요."
+  };
+  function PortalStateModal({ proposal, state, busy, onClose, onChange }) {
+    const 공개중 = state.state === PORTAL_STATE.공개;
+    return /* @__PURE__ */ React.createElement("div", { className: "fixed inset-0 bg-black/50 z-[70] flex items-center justify-center p-4", onClick: onClose }, /* @__PURE__ */ React.createElement("div", { className: "bg-white rounded-xl w-full max-w-md overflow-hidden", onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { className: "px-5 py-4 border-b border-slate-200 flex items-center justify-between" }, /* @__PURE__ */ React.createElement("h3", { className: "text-sm font-bold text-slate-800" }, "파트너센터 공개 상태"), /* @__PURE__ */ React.createElement("button", { onClick: onClose, className: "text-slate-400 hover:text-slate-600 text-xl leading-none" }, "✕")), /* @__PURE__ */ React.createElement("div", { className: "p-5 space-y-3" }, /* @__PURE__ */ React.createElement("div", { className: "text-xs text-slate-500" }, shortDocCode(proposal.code) || proposal.code, " · ", proposal.clientName || "-"), /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-2" }, /* @__PURE__ */ React.createElement("span", { className: "px-2.5 py-1 text-xs font-semibold rounded-full " + (PORTAL_STATE_STYLE[state.state] || "bg-slate-100 text-slate-600") }, state.state)), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-slate-600 leading-relaxed" }, PORTAL_REASON_TEXT[state.reason] || "상태를 확인했습니다."), /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-slate-400 leading-relaxed" }, "공개는 발송완료 기록 · 발송 당시 고객사 일치 · PDF 원본 보관 · 파트너센터 업체 연결을 서버가 모두 확인한 경우에만 됩니다. 발송 기록과 PDF 원본은 이 창에서 바뀌지 않습니다."), /* @__PURE__ */ React.createElement("div", { className: "flex gap-2 pt-1" }, /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        onClick: () => onChange(true),
+        disabled: busy || 공개중,
+        className: "flex-1 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold disabled:opacity-40"
+      },
+      공개중 ? "이미 공개 중" : "고객에게 공개"
+    ), /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        onClick: () => onChange(false),
+        disabled: busy,
+        className: "flex-1 px-3 py-2 rounded-lg border border-slate-200 text-slate-600 text-xs font-bold disabled:opacity-40"
+      },
+      "미공개로 두기"
+    )))));
   }
   function PaymentConfirmModal({ invoice, stageKey, onConfirm, onClose }) {
     const info = PAYMENT_STAGE_MAP[stageKey] || {};
@@ -6813,6 +7077,7 @@ ${body}
         onSent: () => {
           if (onSendComplete && data.id) onSendComplete(data.id, "카카오톡");
         },
+        onPortalDone: () => fsRefreshCollection(COLLECTIONS.portalPublishes),
         onClose: () => setShowProposalSend(false)
       }
     ), /* @__PURE__ */ React.createElement("div", { className: isInvoice && !data.consentView ? "flex flex-row gap-6 p-6 items-start overflow-hidden" : "" }, isInvoice && !data.readOnly && /* @__PURE__ */ React.createElement(
@@ -12144,6 +12409,8 @@ SKU: ${p.sku || "-"}
     const [proposalList, setProposalList] = useState([]);
     const [invoiceList, setInvoiceList] = useState([]);
     const [docVersions, setDocVersions] = useState([]);
+    const [portalPublishes, setPortalPublishes] = useState([]);
+    const [portalPublishLoaded, setPortalPublishLoaded] = useState(false);
     const [factoriesList, setFactoriesList] = useState([]);
     const [productsList, setProductsList] = useState([]);
     const [excelArchiveList, setExcelArchiveList] = useState([]);
@@ -12593,6 +12860,10 @@ SKU: ${p.sku || "-"}
       const unsub9 = fsSubscribe(COLLECTIONS.sourcing, markResponded(COLLECTIONS.sourcing, (list) => setSourcingItems(list)), handleFsError);
       const unsub10 = fsSubscribe(COLLECTIONS.products, markResponded(COLLECTIONS.products, (list) => setProductsList(list)), handleFsError);
       const unsub11 = fsSubscribe(COLLECTIONS.proposals, markResponded(COLLECTIONS.proposals, (list) => setProposalList(list)), handleFsError);
+      const unsub12 = fsSubscribe(COLLECTIONS.portalPublishes, markResponded(COLLECTIONS.portalPublishes, (list) => {
+        setPortalPublishes(list);
+        setPortalPublishLoaded(true);
+      }), handleFsError);
       const slowTimer = setTimeout(() => {
         if (FIREBASE_ENABLED && !gotAnyResponse) setFsSlowWarning(true);
       }, 8e3);
@@ -12608,6 +12879,7 @@ SKU: ${p.sku || "-"}
         unsub9();
         unsub10();
         unsub11();
+        unsub12();
         clearTimeout(slowTimer);
       };
     }, []);
@@ -12739,11 +13011,21 @@ SKU: ${p.sku || "-"}
       setPendingQueue(rest);
     };
     const addClientRecord = async (c) => {
+      const 임시번호 = c && c.id;
       setClientsList((prev) => [c, ...prev]);
       try {
-        await fsAdd(COLLECTIONS.clients, c);
+        const payload = { ...c };
+        delete payload.id;
+        const saved = await fsAdd(COLLECTIONS.clients, payload);
+        const 정식번호 = saved && saved.id;
+        if (정식번호 && String(정식번호) !== String(임시번호)) {
+          setClientsList((prev) => prev.map((x) => String(x.id) === String(임시번호) ? { ...x, id: 정식번호 } : x));
+        }
+        return 정식번호 || 임시번호;
       } catch (e) {
         console.error(e);
+        setToast("⚠️ 업체를 저장하지 못했습니다. 이 업체로 제안서를 확정하기 전에 새로고침해 확인해 주세요.");
+        return null;
       }
     };
     const updateClientRecord = async (id, patch) => {
@@ -14393,6 +14675,13 @@ ${sample}${plans.length > 5 ? `
         setToast("⚠️ 저장되지 않은 문서는 발송본을 만들 수 없습니다. 먼저 저장해주세요.");
         return null;
       }
+      if ((docKind || "invoice") === "proposal") {
+        const 확인 = checkClientBeforeConfirm(doc, clientsList);
+        if (!확인.ok) {
+          window.alert("발송본을 확정하지 않았습니다.\n\n" + 확인.message);
+          return null;
+        }
+      }
       const snapshot = buildDocSnapshot(doc, {
         supplierLogo,
         /* 제안서 확정본에만 인사말·거래조건·공급자 정보를 얼린다 (5차 지시서 §2).
@@ -15475,6 +15764,9 @@ ${sample}${plans.length > 5 ? `
         products: productsList,
         docVersions,
         proposals: proposalList,
+        portalPublishes,
+        portalPublishLoaded,
+        onPortalPublish: () => fsRefreshCollection(COLLECTIONS.portalPublishes),
         onBack: () => {
           setEditingProposalId(null);
           setProposalReadOnly(false);
@@ -16731,7 +17023,7 @@ ${sample}${plans.length > 5 ? `
       submitting ? "승인 처리 중..." : `🚀 ${typeTitle} 최종 승인 완료`
     ), !canSubmit && !submitting && /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-slate-400 mt-2 text-center" }, "승인 체크 · 성함 입력 · 서명이 모두 완료되면 승인할 수 있습니다.")))), /* @__PURE__ */ React.createElement(CustomerFooter, null));
   }
-  function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersion, onMarkSent }) {
+  function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersion, onMarkSent, onPortalDone }) {
     const link = `${window.location.origin}/agree?type=proposal&id=${proposal.id}`;
     const [sentVer, setSentVer] = useState(null);
     const [sentPdf, setSentPdf] = useState(null);
@@ -16739,6 +17031,8 @@ ${sample}${plans.length > 5 ? `
     const [busy, setBusy] = useState(false);
     const [reason, setReason] = useState("");
     const [recorded, setRecorded] = useState(false);
+    const [portalChoice, setPortalChoice] = useState("");
+    const [portalResult, setPortalResult] = useState("");
     const myVersions = versionsOf(versions || [], proposal.id, "");
     const hasPrev = myVersions.length > 0;
     const activeLink = sentVer ? sentLinkFor(sentVer) : link;
@@ -16834,7 +17128,16 @@ ${link}
         className: "w-full px-3 py-2.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold border border-slate-200"
       },
       copied === "msg" ? "✅ 복사되었습니다" : "③ 💬 안내 문구 복사"
-    ), /* @__PURE__ */ React.createElement(
+    ), /* @__PURE__ */ React.createElement("div", { className: "rounded-lg border p-3 " + (portalChoice === "" ? "border-amber-300 bg-amber-50/60" : "border-slate-200 bg-slate-50") }, /* @__PURE__ */ React.createElement("div", { className: "text-[11px] font-bold text-slate-700 mb-1.5" }, "④ 파트너센터 공개 여부"), /* @__PURE__ */ React.createElement("div", { className: "flex gap-2" }, ["공개", "미공개"].map((v) => /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        key: v,
+        type: "button",
+        onClick: () => setPortalChoice(v),
+        className: "flex-1 px-3 py-2 rounded-lg text-xs font-bold border " + (portalChoice === v ? v === "공개" ? "bg-emerald-600 text-white border-emerald-600" : "bg-slate-700 text-white border-slate-700" : "bg-white text-slate-600 border-slate-200")
+      },
+      v === "공개" ? "🌐 공개" : "🚫 미공개"
+    ))), /* @__PURE__ */ React.createElement("p", { className: "text-[10px] text-slate-500 mt-1.5 leading-relaxed" }, portalChoice === "공개" ? "이 고객사의 파트너센터에 올립니다. 발송완료 기록 · 발송 당시 고객사 일치 · PDF 원본 · 업체 연결을 서버가 모두 확인한 경우에만 실제로 올라갑니다." : portalChoice === "미공개" ? "고객 화면에 올리지 않습니다. 발송 기록만 남습니다. 나중에 목록에서 바꾸실 수 있습니다." : "고르지 않으면 발송완료를 기록할 수 없습니다. 아무 선택 없이 공개되는 일은 없습니다.")), /* @__PURE__ */ React.createElement(
       "button",
       {
         onClick: async () => {
@@ -16843,7 +17146,11 @@ ${link}
             setSendErr("먼저 ①에서 발송본을 확정해 주세요. 확정 전에는 발송완료로 기록하지 않습니다.");
             return;
           }
-          if (!window.confirm("카카오톡으로 실제 전달을 마치셨습니까?\n\n확인을 누르면 발송 이력에 기록되고 상태가 [발송완료]로 바뀝니다.")) return;
+          if (portalChoice === "") {
+            setSendErr("④ 파트너센터 공개 여부를 먼저 골라 주세요.");
+            return;
+          }
+          if (!window.confirm("카카오톡으로 실제 전달을 마치셨습니까?\n\n확인을 누르면 발송 이력에 기록되고 상태가 [발송완료]로 바뀝니다.\n파트너센터: " + portalChoice)) return;
           setBusy(true);
           setSendErr("");
           try {
@@ -16856,6 +17163,22 @@ ${link}
             }
             setRecorded(true);
             if (onSent) onSent();
+            const want = portalChoice === "공개";
+            const r = await callPortalPublish([String(sentVer.id)], want, false);
+            const one = (r.results || [])[0] || {};
+            if (!r.ok) {
+              setPortalResult("발송은 기록했습니다. 파트너센터 처리는 하지 못했습니다 — " + (r.message || "") + " 제안서 목록에서 다시 하실 수 있습니다.");
+            } else if (one.allow) {
+              setPortalResult(want ? "✓ 고객 파트너센터에 공개했습니다." : "✓ 미공개로 두었습니다. 고객 화면에 올라가지 않습니다.");
+            } else {
+              setPortalResult("발송은 기록했습니다. 공개는 보류되었습니다 — " + (PORTAL_REASON_TEXT[one.reason] || one.reason || "사유 확인 불가"));
+            }
+            if (onPortalDone) {
+              try {
+                await onPortalDone();
+              } catch (e) {
+              }
+            }
           } finally {
             setBusy(false);
           }
@@ -16863,8 +17186,8 @@ ${link}
         disabled: recorded || busy,
         className: "w-full px-3 py-2.5 rounded-lg bg-amber-400 text-slate-900 text-sm font-bold disabled:opacity-60"
       },
-      recorded ? "✅ 발송완료로 기록되었습니다" : busy ? "기록 중…" : "④ 실제 발송했습니다 — 발송완료 기록"
-    ), sendErr && /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-red-600 font-semibold" }, "⚠️ ", sendErr), !sentVer && /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-amber-600" }, "⚠️ 발송본을 확정하지 않고 기록하면 ", /* @__PURE__ */ React.createElement("b", null, "발송 당시 내용이 보존되지 않습니다."), " ①을 먼저 눌러주세요."), /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-slate-400" }, "복사한 문구를 카카오톡·문자에 붙여넣어 보내주세요. 고객이 제안서를 확인하면 목록에 ", /* @__PURE__ */ React.createElement("b", null, "👁️ 고객확인"), " 배지가 자동으로 표시됩니다."))));
+      recorded ? "✅ 발송완료로 기록되었습니다" : busy ? "기록 중…" : "⑤ 실제 발송했습니다 — 발송완료 기록"
+    ), portalResult && /* @__PURE__ */ React.createElement("p", { className: "text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 leading-relaxed" }, portalResult), sendErr && /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-red-600 font-semibold" }, "⚠️ ", sendErr), !sentVer && /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-amber-600" }, "⚠️ 발송본을 확정하지 않고 기록하면 ", /* @__PURE__ */ React.createElement("b", null, "발송 당시 내용이 보존되지 않습니다."), " ①을 먼저 눌러주세요."), /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-slate-400" }, "복사한 문구를 카카오톡·문자에 붙여넣어 보내주세요. 고객이 제안서를 확인하면 목록에 ", /* @__PURE__ */ React.createElement("b", null, "👁️ 고객확인"), " 배지가 자동으로 표시됩니다."))));
   }
   function ProposalViewPage({ proposalId }) {
     const [proposal, setProposal] = useState(null);
