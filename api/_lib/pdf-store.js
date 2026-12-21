@@ -86,6 +86,22 @@ function makePdfStore(opts) {
       };
     },
 
+    /** 보관된 파일이 **있는지와 크기만** 본다 (내려받지 않는다).
+     *
+     *  일괄 공개처럼 여러 건을 한꺼번에 확인할 때 쓴다 — 100건을 모두 내려받지 않기 위해서다.
+     *  ⚠️ 읽지 못하면 null 을 돌려준다. **있다고 단정하지 않는다.**
+     *  ⚠️ 지문(SHA-256) 대조는 여기서 하지 않는다. 고객에게 내보내는 read() 가 매번 다시 잰다. */
+    async stat(path) {
+      const url = OBJECT_BASE + encodeURIComponent(bucket) + "/o/" + encodeURIComponent(path);
+      let res;
+      try { res = await doFetch(url, { headers: await auth() }); } catch (e) { return null; }
+      if (res.status === 404) return { exists: false, size: 0 };
+      if (!res.ok) return null;                       // 권한·장애 — 모르는 것이다
+      const meta = await res.json().catch(() => null);
+      if (!meta) return null;
+      return { exists: true, size: Number(meta.size) || 0, generation: String(meta.generation || "") };
+    },
+
     /** 보관된 PDF 를 읽어 온다. 읽을 때마다 지문을 다시 재어 바뀌지 않았는지 확인한다 */
     async read(path, expectSha256) {
       const url = OBJECT_BASE + encodeURIComponent(bucket) + "/o/" + encodeURIComponent(path) + "?alt=media";

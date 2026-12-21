@@ -122,9 +122,119 @@ const MUTATIONS = [
     apply: (d) => edit(d, "src/app.jsx", "      if (발송 === \"\") { 발송필요.add(docId); continue; }",
       "      if (발송 === \"\") { continue; }") },
 
+  /* ── 2026-12-21 파트너센터 공개 구조 개편 ───────────────────────── */
+
+  { name: "C1 발송완료 전에도 공개한다",
+    apply: (d) => edit(d, "api/_lib/portal-publish.js",
+      '  if (text(v.sentAt) === "") return deny("발송완료전", STATE.미공개);', "") },
+  { name: "C2 PDF 원본이 없어도 공개한다",
+    apply: (d) => edit(d, "api/_lib/portal-publish.js",
+      '  if (!hasSentPdf(v)) return deny("PDF원본없음", STATE.미공개);', "") },
+  { name: "C3 저장소를 못 읽었는데 있다고 본다",
+    apply: (d) => edit(d, "api/_lib/portal-publish.js",
+      '  if (pdf == null) return deny("PDF확인불가", STATE.확인불가);', "") },
+  { name: "C4 발송 당시 고객사 ID 가 없어도 공개한다",
+    apply: (d) => edit(d, "api/_lib/portal-publish.js",
+      '  if (sentClientId === "") return deny("고객사ID없음", STATE.연결확인필요);', "") },
+  { name: "C5 업체 목록을 못 읽었는데 있다고 본다",
+    apply: (d) => edit(d, "api/_lib/portal-publish.js",
+      "  if (p.clientExists == null) return deny(\"고객사확인불가\", STATE.확인불가);", "") },
+  { name: "C6 파트너센터 연결을 보지 않는다",
+    apply: (d) => edit(d, "api/_lib/portal-publish.js",
+      '  if (link === null) return deny("연결없음", STATE.연결확인필요);', "") },
+  { name: "C7 연결 정보를 못 읽었는데 정상이라고 본다",
+    apply: (d) => edit(d, "api/_lib/portal-publish.js",
+      '  if (link === undefined) return deny("연결확인불가", STATE.확인불가);', "") },
+  { name: "C8 연결 정보가 아무리 낡아도 믿는다",
+    apply: (d) => edit(d, "api/_lib/portal-publish.js",
+      "  if (stamp <= 0 || now - stamp > LINK_STALE_MS) return deny(\"연결정보낡음\", STATE.확인불가);", "") },
+  { name: "C9 공개 취소한 건을 일반 직원도 되살린다",
+    apply: (d) => edit(d, "api/_lib/portal-publish.js",
+      '  if (existing && existing.revoked === true && caller.role !== "admin") {', "  if (false) {") },
+  { name: "C10 처리자를 브라우저가 보낸 값으로 적는다",
+    apply: (d) => edit(d, "api/_lib/portal-publish.js",
+      "  const by = text(p.caller && p.caller.username);", "  const by = text(p.by);") },
+  { name: "C11 공개 취소 표시를 남기지 않는다 (거둔 건이 되살아난다)",
+    apply: (d) => edit(d, "api/_lib/portal-publish.js",
+      "    revoked: want ? false : (existing ? existing.revoked === true || existing.publish === true : false),",
+      "    revoked: false,") },
+  { name: "C12 창구가 토큰을 보지 않는다",
+    apply: (d) => edit(d, "api/portal-publish.js",
+      '  if (!caller) return send(res, 401, { ok: false, message: "직원 로그인이 필요합니다." });', "") },
+  { name: "C13 미리 보기인데 기록을 적는다",
+    apply: (d) => edit(d, "api/portal-publish.js", "    if (preview) continue;", "")  },
+  { name: "C14 공개 기록을 발송본 문서에 적는다 (브라우저가 고칠 수 있게 된다)",
+    apply: (d) => edit(d, "api/portal-publish.js",
+      "      await fsdb.patch(PUBLISH_COLLECTION, versionId, record);",
+      "      await fsdb.patch(VERSIONS_COLLECTION, versionId, record);") },
+  { name: "C15 한 번에 처리할 건수를 제한하지 않는다",
+    apply: (d) => edit(d, "api/portal-publish.js", ".slice(0, MAX_IDS)", "") },
+  { name: "C16 보안 규칙에서 공개 기록 쓰기를 열어 준다",
+    apply: (d) => edit(d, "test-auth/rules/final.rules",
+      "      allow read: if isStaff();\n      allow write: if false;\n    }\n\n    /* 그 밖의 업무 자료",
+      "      allow read, write: if isStaff();\n    }\n\n    /* 그 밖의 업무 자료") },
+  { name: "C17 포괄 규칙에서 공개 기록을 빼지 않는다 (하나라도 허용하면 뚫린다)",
+    apply: (d) => edit(d, "test-auth/rules/final.rules",
+      "\n        && col != 'portal_publishes'", "") },
+  { name: "C18 공개 기록을 못 받았는데 미공개라고 단정한다",
+    apply: (d) => edit(d, "src/app.jsx",
+      '    if (!loaded) { out.set(docId, { state: PORTAL_STATE.확인불가, versionId, reason: "공개기록미수신" }); continue; }', "") },
+  { name: "C19 발송본이 바뀌어도 공개로 표시한다",
+    apply: (d) => edit(d, "src/app.jsx",
+      '        out.set(docId, { state: PORTAL_STATE.확인불가, versionId, reason: "발송본이바뀜" });\n        continue;',
+      "        /* 지운다 */") },
+  { name: "C20 기록이 없어도 공개로 본다 (아무 선택 없이 공개)",
+    apply: (d) => edit(d, "src/app.jsx",
+      '    out.set(docId, { state: PORTAL_STATE.미공개, versionId, reason: rec ? "미공개선택" : "선택없음" });',
+      '    out.set(docId, { state: PORTAL_STATE.공개, versionId, reason: "선택없음" });') },
+  { name: "C21 목록 상태를 제안서마다 서버에 묻는다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "  const 파트너센터상태 = useMemo(", "  const 파트너센터상태 = (await fetch('/api/x'), ((") },
+  { name: "C22 발송 팝업에서 공개 선택 없이도 기록한다",
+    apply: (d) => edit(d, "src/app.jsx",
+      '              if (portalChoice === "") { setSendErr("④ 파트너센터 공개 여부를 먼저 골라 주세요."); return; }', "") },
+  { name: "C24 일괄 처리 전에 건수를 보여 주지 않는다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "      const pre = await callPortalPublish(ids, publish, true);",
+      "      const pre = { ok: true, counts: { 가능: 0, 불가: 0 }, results: [] };") },
+  { name: "C25 임시 업체 번호를 알아보지 못한다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "  return /^[0-9]+(\\.[0-9]+)?$/.test(v);", "  return false;") },
+  { name: "C26 고객사 ID 가 없어도 발송본을 확정한다",
+    apply: (d) => edit(d, "src/app.jsx",
+      '    return { ok: false, code: "고객사ID없음", message:', '    return { ok: true, code: "고객사ID없음", message:') },
+  { name: "C27 없는 업체를 가리켜도 확정한다",
+    apply: (d) => edit(d, "src/app.jsx",
+      '    return { ok: false, code: "고객사없음", message:', '    return { ok: true, code: "고객사없음", message:') },
+  { name: "C28 이름과 번호가 어긋나도 확정한다",
+    apply: (d) => edit(d, "src/app.jsx",
+      '    return { ok: false, code: "이름불일치", message:', '    return { ok: true, code: "이름불일치", message:') },
+  { name: "C29 업체 목록을 못 받았는데 없는 업체라고 막는다 (발송 자체가 막힌다)",
+    apply: (d) => edit(d, "src/app.jsx",
+      "  if (list.length === 0) return { ok: true };", "") },
+  { name: "C30 확정 길목에서 고객사를 확인하지 않는다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "      const 확인 = checkClientBeforeConfirm(doc, clientsList);",
+      "      const 확인 = { ok: true };") },
+  { name: "C31 업체를 새로 만들어도 임시 번호를 그대로 둔다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "      const saved = await fsAdd(COLLECTIONS.clients, payload);",
+      "      const saved = { id: 임시번호 };") },
+
 ];
 
-const TESTS = ["tests/test-snapshot.js", "tests/test-sent-badge.js", "tests/test-sent-pdf-wiring.js"];
+/** 폴더를 통째로 베낀다 (없으면 조용히 넘어간다) */
+function copyDir(from, to) {
+  if (!fs.existsSync(from)) return;
+  fs.mkdirSync(to, { recursive: true });
+  for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+    const a = path.join(from, e.name), b = path.join(to, e.name);
+    if (e.isDirectory()) copyDir(a, b);
+    else fs.copyFileSync(a, b);
+  }
+}
+
+const TESTS = ["tests/test-snapshot.js", "tests/test-sent-badge.js", "tests/test-portal-publish.js", "tests/test-sent-pdf-wiring.js"];
 
 function runTests(dir) {
   for (const t of TESTS) {
@@ -154,6 +264,10 @@ for (const mu of MUTATIONS) {
     for (const f of fs.readdirSync(path.join(ROOT, "tests"))) {
       fs.copyFileSync(path.join(ROOT, "tests", f), path.join(dir, "tests", f));
     }
+    /* 서버 창구와 보안 규칙도 함께 베낀다 — 공개 구조 시험이 그 파일들을 읽는다
+       (2026-12-21 공개 구조 개편). node_modules 는 베끼지 않는다 — 시험이 쓰지 않는다. */
+    copyDir(path.join(ROOT, "api"), path.join(dir, "api"));
+    copyDir(path.join(ROOT, "test-auth", "rules"), path.join(dir, "test-auth", "rules"));
     mu.apply(dir);
     const failed = runTests(dir);
     if (failed) { caught++; console.log(`  잡아냈다: ${mu.name}  (${path.basename(failed)})`); }

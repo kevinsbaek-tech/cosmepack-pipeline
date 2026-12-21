@@ -275,6 +275,10 @@ const COLLECTIONS = {
   sampleStock: "sample_stock", // 한국 본사 샘플 재고 현황
   invoices: "invoices", // INVOICE(인보이스) 발행 — 제안서에서 파생, proposalId로 연결
   docVersions: "doc_versions", // 📌 고객 발송본(발송 시점 문서를 통째로 얼려 보관) — 원본과 분리된 별도 기록
+  /* 📌 파트너센터 공개 기록 — 발송본 하나에 한 줄. **읽기 전용**이다.
+     쓰기는 보안 규칙에서 막혀 있고 서버(/api/portal-publish)만 적는다
+     (2026-12-21 공개 구조 개편 지시서 §37·§53). */
+  portalPublishes: "portal_publishes",
 };
 
 /* ===================== 📌 고객 발송본 보존 =====================
@@ -6268,9 +6272,10 @@ function ProposalTableColGroup({ withAction, withCheckbox }) {
       <col style={{ width: "12%" }} />{/* 제안번호 */}
       <col style={{ width: "11%" }} />{/* 발송일시 */}
       <col style={{ width: "13%" }} />{/* 고객사 */}
-      <col style={{ width: "30%" }} />{/* 제품 사진 / 제품명 */}
-      <col style={{ width: "12%" }} />{/* 총 제안금액 */}
+      <col style={{ width: "26%" }} />{/* 제품 사진 / 제품명 */}
+      <col style={{ width: "10%" }} />{/* 총 제안금액 */}
       <col style={{ width: "10%" }} />{/* 발송·승인 상태 */}
+      <col style={{ width: "8%" }} />{/* 파트너센터 (2026-12-21 공개 구조 개편 §66) */}
       {withAction && <col style={{ width: "12%" }} />}{/* 관리 */}
       {/* ⚠️ 관리 열은 아이콘이 최대 8개 들어가므로 지시서의 8%(1024px에서 66px)로는 버튼이 잘린다.
          12%로 두면 1024px에서 123px - 좌우 여백 16px = 107px → 28px 아이콘 3개(92px)가 한 줄에 들어가고,
@@ -6576,7 +6581,152 @@ function ProposalSummaryModal({ proposal, onClose, onOpenFull, onEdit, docVersio
       발송일이 아니라 **확정일**로 가른다. 확정은 전에 하고 발송만 뒤에 누른 건이 있기 때문이다. */
 const PDF_보관_시작일 = "2026-12-19";
 
-function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView, onLoad, onCopy, onDelete, onStatusChange, onReviewStatusChange, onCreateSample, onCreateInvoice, onHandleRequest, onBulkDelete, onBulkCompressImages, bulkCompressProgress, isAdmin, docVersions, products}) {
+/* ═══════════ 파트너센터 공개 상태 (2026-12-21 공개 구조 개편) ═══════════
+ *
+ *  공개 여부의 **단일 기준**은 발송본마다 서버가 적는 portal_publishes.publish 하나다.
+ *  화면은 그 기록을 읽기만 한다 — 업체별 자동 공개도, 건별 허락도 보지 않는다 (지시서 §96).
+ *
+ *  ⚠️ "공개로 골랐다"와 "지금 실제로 고객에게 보인다"는 다르다 (§116).
+ *     발송본이 그 뒤에 바뀌었거나 검사를 끝내지 못했으면 **공개로 표시하지 않는다** (§118).
+ *  ⚠️ 기록을 한 번도 받지 못했으면 미공개라고 단정하지 않는다 — 「확인 불가」다.
+ *  ⚠️ 제안서마다 서버에 따로 묻지 않는다. 이미 받아 둔 목록 두 개로만 계산한다 (§124).
+ */
+const PORTAL_STATE = { 공개: "공개", 미공개: "미공개", 연결확인필요: "연결 확인 필요", 확인불가: "확인 불가" };
+
+const PORTAL_STATE_STYLE = {
+  "공개": "bg-emerald-100 text-emerald-800",
+  "미공개": "bg-slate-100 text-slate-600",
+  "연결 확인 필요": "bg-amber-100 text-amber-800",
+  "확인 불가": "bg-rose-100 text-rose-700",
+};
+
+/** 한 제안서의 **가장 최근 발송완료된** 발송본을 고른다 (없으면 null) */
+function latestSentVersionOf(versions, docId) {
+  let best = null;
+  for (const v of (Array.isArray(versions) ? versions : [])) {
+    if (String(v && v.docKind || "") !== "proposal") continue;
+    if (String(v.docId) !== String(docId)) continue;
+    if (String(v.sentAt || "").trim() === "") continue;
+    if (!best) { best = v; continue; }
+    const a = String(v.sentAt || ""), b = String(best.sentAt || "");
+    if (a > b || (a === b && (Number(v.version) || 0) > (Number(best.version) || 0))) best = v;
+  }
+  return best;
+}
+
+/** 제안서 ID → { state, versionId, reason } */
+function buildPortalStates(docVersions, publishes, loaded) {
+  const recs = new Map();
+  for (const r of (Array.isArray(publishes) ? publishes : [])) {
+    const id = String((r && (r.versionId || r.id)) || "").trim();
+    if (id) recs.set(id, r);
+  }
+  const out = new Map();
+  const docIds = new Set((Array.isArray(docVersions) ? docVersions : [])
+    .filter((v) => String(v && v.docKind || "") === "proposal" && String(v.sentAt || "").trim() !== "")
+    .map((v) => String(v.docId)));
+
+  for (const docId of docIds) {
+    const v = latestSentVersionOf(docVersions, docId);
+    if (!v) continue;
+    const versionId = String(v.id);
+    if (!loaded) { out.set(docId, { state: PORTAL_STATE.확인불가, versionId, reason: "공개기록미수신" }); continue; }
+    const rec = recs.get(versionId) || null;
+
+    if (rec && rec.publish === true) {
+      /* 공개로 적은 **그 발송본 그대로인가.** 지문이 다르면 공개로 표시하지 않는다. */
+      const 적힌지문 = String(rec.checkedSha256 || "").trim();
+      const 지금지문 = String(v.sentPdfSha256 || "").trim();
+      if (적힌지문 && 지금지문 && 적힌지문 !== 지금지문) {
+        out.set(docId, { state: PORTAL_STATE.확인불가, versionId, reason: "발송본이바뀜" });
+        continue;
+      }
+      out.set(docId, { state: PORTAL_STATE.공개, versionId, reason: "공개" });
+      continue;
+    }
+
+    /* 공개를 시도했다가 막힌 사유가 있으면 그대로 보여 준다 */
+    const last = (rec && rec.lastCheck) || null;
+    const lastState = String((last && last.state) || "").trim();
+    if (lastState === PORTAL_STATE.연결확인필요 || lastState === PORTAL_STATE.확인불가) {
+      out.set(docId, { state: lastState, versionId, reason: String(last.reason || "") });
+      continue;
+    }
+    out.set(docId, { state: PORTAL_STATE.미공개, versionId, reason: rec ? "미공개선택" : "선택없음" });
+  }
+  return out;
+}
+
+/* ═══════════ 고객사 ID 안전장치 (2026-12-21 지시서 §57~§71) ═══════════
+ *
+ *  왜 필요한가
+ *    업체를 새로 만들면 화면에는 잠깐 **임시 번호**(Date.now 로 만든 숫자)가 붙고,
+ *    Firestore 에는 **다른 정식 번호**로 저장된다. 그 사이에 만든 제안서는 없는 번호를
+ *    영구히 물고 간다 — PROP-20261119-413 · PROP-20261219-474 가 그렇게 생겼다.
+ *
+ *  ⚠️ 제안서 작성과 임시저장은 그대로 자유롭다. **발송본을 확정할 때만** 막는다 (§73·§75).
+ *  ⚠️ 과거 제안서 346건을 건드리지 않는다. 이름이 같다고 번호를 채워 넣지도 않는다 (§79).
+ */
+
+/** Firestore 가 준 정식 번호인가 — 임시 번호(숫자·소수점만)는 아니다 */
+function isTempClientId(id) {
+  const v = String(id == null ? "" : id).trim();
+  if (v === "") return false;                 // 비어 있는 것은 "임시"가 아니라 "없음"이다
+  return /^[0-9]+(\.[0-9]+)?$/.test(v);        // 1797231199248 · 1785754837963.8948 꼴
+}
+
+/**
+ * 이 제안서를 발송본으로 확정해도 되는가 — 고객사 쪽만 본다.
+ * @returns {{ok:true} | {ok:false, code:string, message:string}}
+ */
+function checkClientBeforeConfirm(doc, clients) {
+  const id = String((doc && doc.clientId) || "").trim();
+  const name = String((doc && doc.clientName) || "").trim();
+  const list = Array.isArray(clients) ? clients : [];
+
+  if (id === "") {
+    return { ok: false, code: "고객사ID없음", message:
+      "이 제안서에 고객사가 지정되어 있지 않습니다.\n\n제안서 수정 화면의 [고객사] 칸에서 **목록에 있는 업체를 골라** 주신 뒤 다시 확정해 주세요.\n(직접 타이핑한 이름만으로는 파트너센터에 연결되지 않습니다)" };
+  }
+  if (isTempClientId(id)) {
+    return { ok: false, code: "임시ID", message:
+      "방금 만든 업체의 **임시 번호**가 들어 있습니다.\n\n화면을 새로고침한 뒤 제안서 수정 화면에서 그 업체를 다시 골라 주세요.\n(이대로 확정하면 파트너센터에 영영 연결되지 않습니다)" };
+  }
+  /* 업체 목록을 아직 못 받았으면 **없다고 단정하지 않는다** — 그대로 통과시킨다 */
+  if (list.length === 0) return { ok: true };
+
+  const found = list.find((c) => String(c && c.id) === id);
+  if (!found) {
+    return { ok: false, code: "고객사없음", message:
+      "이 제안서가 가리키는 업체를 업체 목록에서 찾지 못했습니다. (삭제되었거나 병합된 업체일 수 있습니다)\n\n제안서 수정 화면에서 지금 쓰는 업체를 다시 골라 주세요." };
+  }
+  const 현재이름 = String(found.name || "").trim();
+  if (name !== "" && 현재이름 !== "" && name !== 현재이름) {
+    return { ok: false, code: "이름불일치", message:
+      `제안서에 적힌 고객사명("${name}")과 업체 목록의 이름("${현재이름}")이 다릅니다.\n\n제안서 수정 화면에서 업체를 다시 골라 주세요. 이름과 번호가 어긋난 채로는 확정하지 않습니다.` };
+  }
+  return { ok: true };
+}
+
+/** 공개·미공개를 서버에 맡긴다 — 브라우저는 발송본 번호와 공개 여부만 보낸다 (지시서 §39) */
+async function callPortalPublish(versionIds, publish, preview) {
+  const u = auth && auth.currentUser;
+  if (!u) return { ok: false, message: "로그인이 필요합니다." };
+  try {
+    const res = await fetch("/api/portal-publish", {
+      method: "POST",
+      headers: { authorization: "Bearer " + (await u.getIdToken()), "content-type": "application/json" },
+      body: JSON.stringify({ versionIds: versionIds, publish: publish === true, preview: preview === true }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.ok) return { ok: false, message: (j && j.message) || ("처리 실패 HTTP " + res.status) };
+    return j;
+  } catch (e) {
+    return { ok: false, message: "서버에 연결하지 못했습니다." };
+  }
+}
+
+function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView, onLoad, onCopy, onDelete, onStatusChange, onReviewStatusChange, onCreateSample, onCreateInvoice, onHandleRequest, onBulkDelete, onBulkCompressImages, bulkCompressProgress, isAdmin, docVersions, products, portalPublishes, portalPublishLoaded, onPortalPublish}) {
   /* ✓ 발송본확정 배지 — 어느 제안서가 "확정 + PDF 원본 보관"까지 끝났는가.
    *
    *  ⚠️ 이미 화면에 들고 있는 docVersions 로만 계산한다. **서버에 더 묻지 않는다.**
@@ -6615,6 +6765,51 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
     return { 확정, 발송필요, 보관실패 };
   }, [docVersions]);
   const 발송본확정된제안서 = 제안서연동상태.확정;
+
+  /* 파트너센터 공개 상태 — 발송본별 공개 기록 하나만 본다 (지시서 §96·§109) */
+  const 파트너센터상태 = useMemo(
+    () => buildPortalStates(docVersions, portalPublishes, portalPublishLoaded !== false),
+    [docVersions, portalPublishes, portalPublishLoaded]);
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [portalDetail, setPortalDetail] = useState(null);   // 상태 배지를 눌렀을 때 뜨는 자세한 사유
+
+  /* 고른 제안서들의 **가장 최근 발송완료 발송본**을 모은다.
+     발송완료되지 않은 제안서는 애초에 공개 대상이 아니므로 여기서 빠진다. */
+  const 고른발송본 = (ids) => (ids || [])
+    .map((id) => latestSentVersionOf(docVersions, id))
+    .filter(Boolean)
+    .map((v) => String(v.id));
+
+  /** 일괄 공개·미공개 — ① 서버에 먼저 물어 건수를 보여 주고 ② 확인받은 뒤 ③ 서버가 처리한다 */
+  const 일괄공개 = async (publish) => {
+    if (portalBusy) return;
+    const ids = 고른발송본(selectedIds);
+    if (ids.length === 0) { window.alert("고른 제안서 가운데 발송완료된 발송본이 없습니다."); return; }
+    setPortalBusy(true);
+    try {
+      const pre = await callPortalPublish(ids, publish, true);
+      if (!pre.ok) { window.alert(pre.message || "확인하지 못했습니다."); return; }
+      const 가능 = pre.counts ? pre.counts.가능 : 0;
+      const 불가 = pre.counts ? pre.counts.불가 : 0;
+      const 사유 = {};
+      for (const r of (pre.results || [])) { if (!r.allow) 사유[r.reason] = (사유[r.reason] || 0) + 1; }
+      const 사유글 = Object.keys(사유).length
+        ? "\n\n처리할 수 없는 사유\n" + Object.entries(사유).map(([k, n]) => `· ${k}: ${n}건`).join("\n")
+        : "";
+      if (!window.confirm(
+        (publish ? "고객에게 공개하시겠습니까?" : "고객 화면에서 내리시겠습니까?") +
+        `\n\n고른 발송본 ${ids.length}건 중\n· 처리 가능 ${가능}건\n· 처리 불가 ${불가}건` + 사유글
+      )) return;
+
+      const res = await callPortalPublish(ids, publish, false);
+      if (!res.ok) { window.alert(res.message || "처리하지 못했습니다."); return; }
+      const 성공 = (res.results || []).filter((r) => r.allow).length;
+      const 실패 = (res.results || []).length - 성공;
+      window.alert(`${publish ? "공개" : "미공개"} 처리 결과\n\n· 처리됨 ${성공}건\n· 처리 안 됨 ${실패}건`);
+      if (onPortalPublish) await onPortalPublish();
+      setSelectedIds([]);
+    } finally { setPortalBusy(false); }
+  };
 
   const [summaryProposal, setSummaryProposal] = useState(null); // 📋 제안번호 클릭 시 뜨는 요약 팝업(목록 상태는 그대로 유지)
   const [search, setSearch] = useState("");
@@ -6793,6 +6988,23 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
           )}
           </div>
         </td>
+
+        {/* 파트너센터 — 공개 / 미공개 / 연결 확인 필요 / 확인 불가 네 가지만 (지시서 §109).
+            자세한 사유는 눌렀을 때 알려 준다 (§73). 추가 서버 요청은 없다 (§124). */}
+        <td className="px-3 py-3 text-center">
+          {(() => {
+            const st = 파트너센터상태.get(String(p.id));
+            if (!st) return <span className="text-[11px] text-slate-300">—</span>;
+            return (
+              <button type="button"
+                onClick={(e) => { e.stopPropagation(); setPortalDetail({ p, st }); }}
+                title="눌러서 자세한 사유와 공개·미공개 바꾸기"
+                className={"px-2 py-0.5 text-[11px] font-semibold rounded-full whitespace-nowrap " + (PORTAL_STATE_STYLE[st.state] || "bg-slate-100 text-slate-600")}>
+                {st.state}
+              </button>
+            );
+          })()}
+        </td>
         <td className="px-2 py-3 align-top"><ActionButtons p={p} /></td>
       </tr>
     );
@@ -6912,6 +7124,26 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
             </button>
           </React.Fragment>
         )}
+        {/* 일괄 공개·미공개 (지시서 §130) — 누르기 전에 가능·불가 건수를 먼저 보여 주고,
+            실제 처리는 서버가 **한 건씩 다시 검사**한 뒤에 한다 (§132). */}
+        {onPortalPublish && (
+          <React.Fragment>
+            <button
+              onClick={() => 일괄공개(true)}
+              disabled={selectedIds.length === 0 || portalBusy}
+              className="text-xs px-3 py-2 rounded-lg border border-emerald-200 text-emerald-700 font-medium hover:bg-emerald-50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              🌐 선택 공개 ({selectedIds.length}개)
+            </button>
+            <button
+              onClick={() => 일괄공개(false)}
+              disabled={selectedIds.length === 0 || portalBusy}
+              className="text-xs px-3 py-2 rounded-lg border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              🚫 선택 미공개 ({selectedIds.length}개)
+            </button>
+          </React.Fragment>
+        )}
       </div>
 
       {filtered.length === 0 ? (
@@ -6945,7 +7177,7 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
                       )}
                       <th className="text-left px-3 py-2 font-medium">제안번호</th><th className="text-left px-3 py-2 font-medium">발송일시</th>
                       <th className="text-left px-3 py-2 font-medium">고객사명</th><th className="text-left px-3 py-2 font-medium">대표 제품명</th>
-                      <th className="text-right px-3 py-2 font-medium">총 제안금액</th><th className="text-center px-3 py-2 font-medium">발송·승인 상태</th><th className="text-center px-3 py-2 font-medium">관리</th>
+                      <th className="text-right px-3 py-2 font-medium">총 제안금액</th><th className="text-center px-3 py-2 font-medium">발송·승인 상태</th><th className="text-center px-3 py-2 font-medium">파트너센터</th><th className="text-center px-3 py-2 font-medium">관리</th>
                     </tr></thead>
                     <tbody>{list.map((p) => <ProposalRow key={p.id} p={p} />)}</tbody>
                   </table>
@@ -6965,7 +7197,7 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
                 )}
                 <th className="text-left px-3 py-3 font-medium">제안번호</th><th className="text-left px-3 py-3 font-medium">발송일시</th>
                 <th className="text-left px-3 py-3 font-medium">고객사명</th><th className="text-left px-3 py-3 font-medium">대표 제품명/품목요약</th>
-                <th className="text-right px-3 py-3 font-medium">총 제안금액</th><th className="text-center px-3 py-3 font-medium">발송·승인 상태</th><th className="text-center px-3 py-3 font-medium">관리</th>
+                <th className="text-right px-3 py-3 font-medium">총 제안금액</th><th className="text-center px-3 py-3 font-medium">발송·승인 상태</th><th className="text-center px-3 py-3 font-medium">파트너센터</th><th className="text-center px-3 py-3 font-medium">관리</th>
               </tr></thead>
               <tbody>{pagedList.map((p) => <ProposalRow key={p.id} p={p} />)}</tbody>
             </table>
@@ -6984,6 +7216,91 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
           onEdit={onLoad}
         />
       )}
+
+      {/* 파트너센터 상태를 눌렀을 때 — 자세한 사유와 바꾸기 (지시서 §73·§128) */}
+      {portalDetail && (
+        <PortalStateModal
+          proposal={portalDetail.p}
+          state={portalDetail.st}
+          busy={portalBusy}
+          onClose={() => setPortalDetail(null)}
+          onChange={async (publish) => {
+            if (portalBusy) return;
+            setPortalBusy(true);
+            try {
+              const res = await callPortalPublish([portalDetail.st.versionId], publish, false);
+              if (!res.ok) { window.alert(res.message || "처리하지 못했습니다."); return; }
+              const r = (res.results || [])[0] || {};
+              if (!r.allow) {
+                window.alert("공개하지 못했습니다.\n\n사유: " + (PORTAL_REASON_TEXT[r.reason] || r.reason || "알 수 없음"));
+              }
+              if (onPortalPublish) await onPortalPublish();
+              setPortalDetail(null);
+            } finally { setPortalBusy(false); }
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/* 왜 그 상태인지 사람 말로 — 상태 종류는 넷뿐이고 자세한 사유는 여기서만 보여 준다 (지시서 §73) */
+const PORTAL_REASON_TEXT = {
+  "공개": "고객 화면에 올라가 있습니다.",
+  "미공개선택": "직원이 미공개로 두었습니다.",
+  "선택없음": "아직 공개 여부를 고르지 않았습니다. 아무 선택 없이 공개되지는 않습니다.",
+  "미공개전환": "미공개로 바꾸었습니다.",
+  "이미미공개": "이미 미공개입니다.",
+  "발송완료전": "아직 발송완료로 기록되지 않았습니다. 고객에게 보내신 뒤 발송완료를 눌러 주세요.",
+  "PDF원본없음": "실제 발송한 PDF 원본이 보관되어 있지 않습니다. 이 제안서는 공개할 수 없습니다.",
+  "PDF확인불가": "보관소를 읽지 못해 PDF 원본을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+  "고객사ID없음": "발송 당시 고객사가 지정되지 않았습니다. 업체를 골라 새 발송본을 확정해 주세요.",
+  "고객사없음": "발송 당시 고객사를 지금 업체 목록에서 찾지 못했습니다.",
+  "고객사확인불가": "업체 목록을 읽지 못했습니다. 잠시 후 다시 시도해 주세요.",
+  "연결없음": "이 업체가 파트너센터와 연결되어 있지 않습니다. 제작관리에서 업체를 연결해 주세요.",
+  "연결해제됨": "파트너센터 업체 연결이 해제되어 있습니다.",
+  "연결확인불가": "연결 정보를 읽지 못했습니다. 정상이라고 보지 않고 공개를 보류합니다.",
+  "연결정보낡음": "연결 정보가 오래되어 믿을 수 없습니다. 제작관리에서 연결 상태를 확인해 주세요.",
+  "공개취소건_관리자만": "한 번 공개를 거둔 발송본입니다. 다시 공개하려면 관리자에게 요청해 주세요.",
+  "발송본이바뀜": "공개할 때와 발송본이 달라졌습니다. 확인하기 전까지 공개로 보지 않습니다.",
+  "공개기록미수신": "공개 기록을 아직 받지 못했습니다. 잠시 후 다시 확인해 주세요.",
+  "제안서아님": "제안서 발송본이 아닙니다.",
+  "저장실패": "기록을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+};
+
+function PortalStateModal({ proposal, state, busy, onClose, onChange }) {
+  const 공개중 = state.state === PORTAL_STATE.공개;
+  return (
+    <div className="fixed inset-0 bg-black/50 z-[70] flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl w-full max-w-md overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+          <h3 className="text-sm font-bold text-slate-800">파트너센터 공개 상태</h3>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 text-xl leading-none">✕</button>
+        </div>
+        <div className="p-5 space-y-3">
+          <div className="text-xs text-slate-500">{shortDocCode(proposal.code) || proposal.code} · {proposal.clientName || "-"}</div>
+          <div className="flex items-center gap-2">
+            <span className={"px-2.5 py-1 text-xs font-semibold rounded-full " + (PORTAL_STATE_STYLE[state.state] || "bg-slate-100 text-slate-600")}>{state.state}</span>
+          </div>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            {PORTAL_REASON_TEXT[state.reason] || "상태를 확인했습니다."}
+          </p>
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            공개는 발송완료 기록 · 발송 당시 고객사 일치 · PDF 원본 보관 · 파트너센터 업체 연결을
+            서버가 모두 확인한 경우에만 됩니다. 발송 기록과 PDF 원본은 이 창에서 바뀌지 않습니다.
+          </p>
+          <div className="flex gap-2 pt-1">
+            <button onClick={() => onChange(true)} disabled={busy || 공개중}
+              className="flex-1 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold disabled:opacity-40">
+              {공개중 ? "이미 공개 중" : "고객에게 공개"}
+            </button>
+            <button onClick={() => onChange(false)} disabled={busy}
+              className="flex-1 px-3 py-2 rounded-lg border border-slate-200 text-slate-600 text-xs font-bold disabled:opacity-40">
+              미공개로 두기
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -8502,6 +8819,8 @@ function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreat
           proposal={{ ...data, items, greeting, terms, supplier, validUntil, clientName, code }}
           versions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent}
           onSent={() => { if (onSendComplete && data.id) onSendComplete(data.id, "카카오톡"); }} // 발송완료 상태로 갱신
+          /* 공개 기록은 서버가 고친다 — 처리 뒤 목록을 다시 받아 화면을 맞춘다 */
+          onPortalDone={() => fsRefreshCollection(COLLECTIONS.portalPublishes)}
           onClose={() => setShowProposalSend(false)}
         />
       )}
@@ -17389,6 +17708,10 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
   const [proposalList, setProposalList] = useState([]);
   const [invoiceList, setInvoiceList] = useState([]); // INVOICE(인보이스) 발행 목록 — 제안서에서 파생, proposalId로 연결
   const [docVersions, setDocVersions] = useState([]); // 📌 고객 발송본(얼린 사본) 목록 — 원본과 별도로 보관
+  /* 📌 발송본별 파트너센터 공개 기록 — 화면은 읽기만 한다. 바꾸는 길은 서버 창구 하나뿐이다. */
+  const [portalPublishes, setPortalPublishes] = useState([]);
+  /* 공개 기록을 한 번도 받지 못했으면 "미공개"라고 단정하지 않는다 (지시서 §118) */
+  const [portalPublishLoaded, setPortalPublishLoaded] = useState(false);
   const [factoriesList, setFactoriesList] = useState([]);
   const [productsList, setProductsList] = useState([]);
   const [excelArchiveList, setExcelArchiveList] = useState([]);
@@ -17836,10 +18159,12 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     const unsub9 = fsSubscribe(COLLECTIONS.sourcing, markResponded(COLLECTIONS.sourcing, (list) => setSourcingItems(list)), handleFsError);
     const unsub10 = fsSubscribe(COLLECTIONS.products, markResponded(COLLECTIONS.products, (list) => setProductsList(list)), handleFsError);
     const unsub11 = fsSubscribe(COLLECTIONS.proposals, markResponded(COLLECTIONS.proposals, (list) => setProposalList(list)), handleFsError);
+    /* 공개 기록 — 목록 한 번에 통째로 받는다. 제안서마다 따로 묻지 않는다 (지시서 §124). */
+    const unsub12 = fsSubscribe(COLLECTIONS.portalPublishes, markResponded(COLLECTIONS.portalPublishes, (list) => { setPortalPublishes(list); setPortalPublishLoaded(true); }), handleFsError);
     // 8초가 지나도 9개 컬렉션 중 단 하나도 응답(성공/실패 무관)이 없으면 — 권한거부 에러조차 안 뜬 것이므로
     // 네트워크/방화벽이 Firestore 접속 자체를 막고 있을 가능성이 높다고 보고 별도로 경고한다.
     const slowTimer = setTimeout(() => { if (FIREBASE_ENABLED && !gotAnyResponse) setFsSlowWarning(true); }, 8000);
-    return () => { unsub1(); unsub2(); unsub3(); unsub4(); unsub5(); unsub6(); unsub7(); unsub8(); unsub9(); unsub10(); unsub11(); clearTimeout(slowTimer); };
+    return () => { unsub1(); unsub2(); unsub3(); unsub4(); unsub5(); unsub6(); unsub7(); unsub8(); unsub9(); unsub10(); unsub11(); unsub12(); clearTimeout(slowTimer); };
   }, []);
   const [clientModal, setClientModal] = useState({ open: false, mode: "save" });
 
@@ -17962,9 +18287,28 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     setPendingQueue(rest);
   };
 
+  /* ★ 업체 등록 — 저장이 끝나면 화면의 임시 번호를 **Firestore 가 정한 정식 번호**로 바꿔 끼운다.
+     (2026-12-21 지시서 §63)
+     ⚠️ 예전에는 임시 번호가 새로고침 전까지 화면에 남아, 그 사이에 만든 제안서가
+        없는 번호를 물고 가 파트너센터에 영영 연결되지 않았다.
+     ⚠️ 임시 번호를 Firestore 에 저장하지도 않는다 — 문서 안의 id 칸을 빼고 보낸다. */
   const addClientRecord = async (c) => {
+    const 임시번호 = c && c.id;
     setClientsList((prev) => [c, ...prev]);
-    try { await fsAdd(COLLECTIONS.clients, c); } catch (e) { console.error(e); }
+    try {
+      const payload = { ...c };
+      delete payload.id;
+      const saved = await fsAdd(COLLECTIONS.clients, payload);
+      const 정식번호 = saved && saved.id;
+      if (정식번호 && String(정식번호) !== String(임시번호)) {
+        setClientsList((prev) => prev.map((x) => (String(x.id) === String(임시번호) ? { ...x, id: 정식번호 } : x)));
+      }
+      return 정식번호 || 임시번호;
+    } catch (e) {
+      console.error(e);
+      setToast("⚠️ 업체를 저장하지 못했습니다. 이 업체로 제안서를 확정하기 전에 새로고침해 확인해 주세요.");
+      return null;
+    }
   };
   // 업체 수정은 원래부터 고유 id 기준으로 동작(이름 기준 매칭 아님) — 다만 상호(name)가 바뀌었을 때
   // 그 업체를 참조하던 제안서/샘플의 clientName은 그대로 옛 이름에 남아있어서, 업체 상세뷰의 견적이력이 끊겨 보이고
@@ -19507,6 +19851,13 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
      ⚠️ 원본 문서(proposals·invoices)는 여기서 건드리지 않는다. */
   const createSentVersion = async ({ doc, docKind, tier, tierLabel, message, reissueReason }) => {
     if (!doc || doc.id == null) { setToast("⚠️ 저장되지 않은 문서는 발송본을 만들 수 없습니다. 먼저 저장해주세요."); return null; }
+    /* ★ 제안서 발송본은 **고객사가 분명할 때만** 확정한다 (2026-12-21 지시서 §65·§67·§69).
+       ⚠️ 인보이스·샘플 확정에는 적용하지 않는다 — 그쪽 업무 흐름은 바뀌지 않는다.
+       ⚠️ 막기만 한다. 업체를 짐작해서 채워 넣지 않는다 (§79). */
+    if ((docKind || "invoice") === "proposal") {
+      const 확인 = checkClientBeforeConfirm(doc, clientsList);
+      if (!확인.ok) { window.alert("발송본을 확정하지 않았습니다.\n\n" + 확인.message); return null; }
+    }
     const snapshot = buildDocSnapshot(doc, {
       supplierLogo: supplierLogo,
       /* 제안서 확정본에만 인사말·거래조건·공급자 정보를 얼린다 (5차 지시서 §2).
@@ -20704,6 +21055,10 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
           products={productsList}
           docVersions={docVersions}
           proposals={proposalList}
+          portalPublishes={portalPublishes}
+          portalPublishLoaded={portalPublishLoaded}
+          /* 서버가 공개 기록을 고친 뒤 화면을 새로 맞춘다 — 브라우저가 직접 쓰지 않는다 */
+          onPortalPublish={() => fsRefreshCollection(COLLECTIONS.portalPublishes)}
           onBack={() => {
             // 목록으로 돌아갈 때 "어떤 제안서를 수정중이었는지" 연결정보만 안전하게 정리한다(작성중이던 품목/고객정보 자체는 그대로 유지 —
             // 다음에 다시 3단계로 들어가면 예전 제안서 id와 잘못 엮여 덮어써지는 사고를 막기 위함)
@@ -22352,7 +22707,7 @@ function SampleApprovalPage({ sampleId, kind }) {
 }
 
 /* 제안서 고객 열람링크 발송 모달 — 인보이스/계약서 발송 모달과 동일 형식 */
-function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersion, onMarkSent }) {
+function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersion, onMarkSent, onPortalDone }) {
   const link = `${window.location.origin}/agree?type=proposal&id=${proposal.id}`;
   /* 📌 발송본 — 확정 전에는 원본 링크, 확정하면 그 버전으로 고정된 링크를 쓴다(지시서 §3·§5) */
   const [sentVer, setSentVer] = useState(null);
@@ -22361,6 +22716,10 @@ function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersio
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState("");
   const [recorded, setRecorded] = useState(false);
+  /* ④ 파트너센터 공개 여부 — 직원이 **직접 고른다.** 아무 선택 없이 공개되지 않는다 (지시서 §29).
+     ⚠️ 고른 것만으로는 아무 일도 일어나지 않는다. 발송완료를 기록한 **뒤에** 서버가 처리한다 (§58). */
+  const [portalChoice, setPortalChoice] = useState("");       // "" = 아직 안 고름 · "공개" · "미공개"
+  const [portalResult, setPortalResult] = useState("");
   const myVersions = versionsOf(versions || [], proposal.id, "");
   const hasPrev = myVersions.length > 0;
   const activeLink = sentVer ? sentLinkFor(sentVer) : link;
@@ -22484,12 +22843,38 @@ function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersio
             {copied === "msg" ? "✅ 복사되었습니다" : "③ 💬 안내 문구 복사"}
           </button>
 
-          {/* ④ 실제 발송 기록 — 복사·확정과 분리된 별도 동작 */}
+          {/* ④ 파트너센터 공개 여부 — 직원이 고른다 (2026-12-21 공개 구조 개편 지시서 §47).
+              ⚠️ 여기서 고르는 것만으로는 아무 일도 없다. ⑤ 발송완료를 기록한 **뒤에** 서버가 처리한다.
+              ⚠️ 제작관리에 들어가 따로 허락할 일이 없어진다 (§27). */}
+          <div className={"rounded-lg border p-3 " + (portalChoice === "" ? "border-amber-300 bg-amber-50/60" : "border-slate-200 bg-slate-50")}>
+            <div className="text-[11px] font-bold text-slate-700 mb-1.5">④ 파트너센터 공개 여부</div>
+            <div className="flex gap-2">
+              {["공개", "미공개"].map((v) => (
+                <button key={v} type="button" onClick={() => setPortalChoice(v)}
+                  className={"flex-1 px-3 py-2 rounded-lg text-xs font-bold border " + (portalChoice === v
+                    ? (v === "공개" ? "bg-emerald-600 text-white border-emerald-600" : "bg-slate-700 text-white border-slate-700")
+                    : "bg-white text-slate-600 border-slate-200")}>
+                  {v === "공개" ? "🌐 공개" : "🚫 미공개"}
+                </button>
+              ))}
+            </div>
+            <p className="text-[10px] text-slate-500 mt-1.5 leading-relaxed">
+              {portalChoice === "공개"
+                ? "이 고객사의 파트너센터에 올립니다. 발송완료 기록 · 발송 당시 고객사 일치 · PDF 원본 · 업체 연결을 서버가 모두 확인한 경우에만 실제로 올라갑니다."
+                : portalChoice === "미공개"
+                  ? "고객 화면에 올리지 않습니다. 발송 기록만 남습니다. 나중에 목록에서 바꾸실 수 있습니다."
+                  : "고르지 않으면 발송완료를 기록할 수 없습니다. 아무 선택 없이 공개되는 일은 없습니다."}
+            </p>
+          </div>
+
+          {/* ⑤ 실제 발송 기록 — 복사·확정과 분리된 별도 동작 */}
           <button
             onClick={async () => {
               if (busy || recorded) return;                  // 연속 클릭으로 두 번 기록되지 않게 한다
               if (!sentVer) { setSendErr("먼저 ①에서 발송본을 확정해 주세요. 확정 전에는 발송완료로 기록하지 않습니다."); return; }
-              if (!window.confirm("카카오톡으로 실제 전달을 마치셨습니까?\n\n확인을 누르면 발송 이력에 기록되고 상태가 [발송완료]로 바뀝니다.")) return;
+              if (portalChoice === "") { setSendErr("④ 파트너센터 공개 여부를 먼저 골라 주세요."); return; }
+              if (!window.confirm("카카오톡으로 실제 전달을 마치셨습니까?\n\n확인을 누르면 발송 이력에 기록되고 상태가 [발송완료]로 바뀝니다."
+                + "\n파트너센터: " + portalChoice)) return;
               setBusy(true); setSendErr("");
               try {
                 /* ⚠️ 여기서 PDF 를 새로 만들지 않는다 — ①에서 보관한 그 파일을 묶는다 */
@@ -22497,12 +22882,28 @@ function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersio
                   setSendErr("발송 이력을 저장하지 못했습니다. 발송완료로 기록하지 않았습니다. 잠시 후 다시 시도해 주세요."); return; } }
                 setRecorded(true);
                 if (onSent) onSent();
+
+                /* 파트너센터 처리 — **발송 기록과 분리**되어 있다 (지시서 §60).
+                   여기서 실패해도 위의 발송 기록은 그대로다. 사라지지도, 두 번 남지도 않는다.
+                   브라우저는 발송본 번호와 공개 여부만 보낸다. 판정·기록은 서버가 한다 (§39·§51). */
+                const want = portalChoice === "공개";
+                const r = await callPortalPublish([String(sentVer.id)], want, false);
+                const one = (r.results || [])[0] || {};
+                if (!r.ok) {
+                  setPortalResult("발송은 기록했습니다. 파트너센터 처리는 하지 못했습니다 — " + (r.message || "") + " 제안서 목록에서 다시 하실 수 있습니다.");
+                } else if (one.allow) {
+                  setPortalResult(want ? "✓ 고객 파트너센터에 공개했습니다." : "✓ 미공개로 두었습니다. 고객 화면에 올라가지 않습니다.");
+                } else {
+                  setPortalResult("발송은 기록했습니다. 공개는 보류되었습니다 — " + (PORTAL_REASON_TEXT[one.reason] || one.reason || "사유 확인 불가"));
+                }
+                if (onPortalDone) { try { await onPortalDone(); } catch (e) { /* 목록 새로고침 실패는 발송과 무관하다 */ } }
               } finally { setBusy(false); }
             }}
             disabled={recorded || busy}
             className="w-full px-3 py-2.5 rounded-lg bg-amber-400 text-slate-900 text-sm font-bold disabled:opacity-60">
-            {recorded ? "✅ 발송완료로 기록되었습니다" : busy ? "기록 중…" : "④ 실제 발송했습니다 — 발송완료 기록"}
+            {recorded ? "✅ 발송완료로 기록되었습니다" : busy ? "기록 중…" : "⑤ 실제 발송했습니다 — 발송완료 기록"}
           </button>
+          {portalResult && <p className="text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 leading-relaxed">{portalResult}</p>}
           {sendErr && <p className="text-[11px] text-red-600 font-semibold">⚠️ {sendErr}</p>}
           {!sentVer && (
             <p className="text-[11px] text-amber-600">
