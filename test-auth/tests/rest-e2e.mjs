@@ -241,12 +241,21 @@ await ok("★★14 업체·공장·제품은 브라우저에서 지울 수 없�
 });
 
 await ok("★★15 업체·공장·제품의 등록과 수정은 그대로 된다 (직원 업무를 막지 않는다)", async () => {
-  for (const 모음 of ["clients", "factories", "products"]) {
+  /* 공장·제품은 이름까지 전과 같이 고친다 */
+  for (const 모음 of ["factories", "products"]) {
     const r = await 관리자.fsAdd(모음, { name: "새 자료" });
     await 관리자.fsRestSet(모음, r.id, { name: "고친 이름" }, { guard: false });
     const 읽음 = await 관리자.fsRestGet(모음, r.id);
     assert.equal(읽음 && 읽음.name, "고친 이름", 모음 + " 수정이 저장되지 않았다");
   }
+  /* 업체는 등록과 그 밖의 칸 수정이 그대로 된다.
+     ⚠️ 상호(name)만은 브라우저에서 못 바꾼다 — 연결된 자료가 줄줄이 따라 바뀌므로
+        관리자 전용 서버 창구에서만 한다 (2026-12-23 지시서 2항 ①). */
+  const c = await 관리자.fsAdd("clients", { name: "새 업체", memo: "처음" });
+  await 관리자.fsRestSet("clients", c.id, { memo: "고친 메모", contact: "010-1234-5678" }, { guard: false });
+  const 업체 = await 관리자.fsRestGet("clients", c.id);
+  assert.equal(업체 && 업체.memo, "고친 메모", "업체 수정이 저장되지 않았다");
+  assert.equal(업체 && 업체.name, "새 업체", "업체 상호가 바뀌었다");
 });
 
 /* ═══════════════════════════════════════════════════════════════════
