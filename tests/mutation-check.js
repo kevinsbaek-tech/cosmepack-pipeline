@@ -333,8 +333,8 @@ const MUTATIONS = [
       '      const r = { ok: true };') },
   { name: "I7 규칙이 업체 삭제를 다시 연다",
     apply: (d) => edit(d, "test-auth/rules/final.rules",
-      "    match /clients/{doc=**} {\n      allow read, create, update: if isStaff();\n      allow delete: if false;\n    }",
-      "    match /clients/{doc=**} {\n      allow read, write: if isStaff();\n    }") },
+      "      allow delete: if false;\n    }\n    match /factories/{doc=**} {",
+      "      allow delete: if isStaff();\n    }\n    match /factories/{doc=**} {") },
   { name: "H4 공장 삭제 보호를 지나친다",
     apply: (d) => edit(d, "src/app.jsx",
       "    const 걸림 = factoryDeleteBlockers(f);",
@@ -399,6 +399,74 @@ const MUTATIONS = [
     apply: (d) => edit(d, "api/client-merge.js",
       '      await fsdb.patch(CLIENTS, subId, { mergedInto: primaryId, mergedAt: atText, mergedBy: String(caller.username || "") });',
       "      await fsdb.remove(CLIENTS, subId);") },
+
+  /* ── 2026-12-22 「운영 데이터 저장 안정성 최종 개선」 ── */
+  { name: "J1 저장에 새 프로그램 표시를 찍지 않는다 (구버전 차단이 풀린다)",
+    apply: (d) => edit(d, "src/app.jsx", "  clean._wv = { __serverTime: true };", "") },
+  { name: "J2 규칙이 새 프로그램 표시를 확인하지 않는다",
+    apply: (d) => edit(d, "test-auth/rules/final.rules",
+      "      return request.resource.data._wv == request.time;",
+      "      return true;") },
+  { name: "J3 규칙이 업체 연결 변경을 그냥 통과시킨다",
+    apply: (d) => edit(d, "test-auth/rules/final.rules",
+      "      allow update: if isStaff() && linkSafe();\n      allow delete: if isStaff();\n    }\n    match /invoices/",
+      "      allow update: if isStaff();\n      allow delete: if isStaff();\n    }\n    match /invoices/") },
+  { name: "J4 포괄 규칙이 제안서를 다시 열어 준다",
+    apply: (d) => edit(d, "test-auth/rules/final.rules", "        && col != 'proposals'\n", "") },
+  { name: "J5 고객사명을 타이핑하면 연결을 지운다 (옛 잘못)",
+    apply: (d) => edit(d, "src/app.jsx",
+      "              onChange={(v) => setClientInfo({ ...clientInfo, clientName: v })}",
+      '              onChange={(v) => setClientInfo({ ...clientInfo, clientName: v, clientId: "" })}') },
+  { name: "J6 저장 전 고객사 연결 검사를 건너뛴다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "    const 판정 = guardClientLink(before, patch, clientsList, { unlink: !!(opts && opts.unlink), actor: actorName });",
+      "    const 판정 = { ok: true, patch: patch, unlinked: false };") },
+  { name: "J7 빈 고객사 ID 를 그대로 저장한다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "    delete next.clientId;                     // ★ 기존 연결을 그대로 둔다",
+      "    next.clientId = \"\";") },
+  { name: "J8 옛 임시 번호를 걸러내지 않는다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "  if (isTempClientId(새번호)) {",
+      "  if (false) {") },
+  { name: "J9 이름과 번호가 어긋나도 저장한다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "  if (새이름 !== \"\" && 업체이름 !== \"\" && 새이름 !== 업체이름) {",
+      "  if (false) {") },
+  { name: "J10 병합된 옛 업체도 다시 연결한다",
+    apply: (d) => edit(d, "src/app.jsx", "  if (업체.mergedInto) {", "  if (false) {") },
+  { name: "J11 상호 변경을 다시 브라우저에서 줄줄이 고친다",
+    apply: (d) => edit(d, "src/app.jsx",
+      '    const r = await callClientRename(문서번호, 새이름, "업체관리에서 상호 변경", false);',
+      "    const r = { ok: true, 바꿈: 0 };") },
+  { name: "J12 창구가 아무나 쓰게 열린다",
+    apply: (d) => edit(d, "api/client-rename.js", '  if (caller.role !== "admin") {', "  if (false) {") },
+  { name: "J13 창구가 지금 값을 다시 읽지 않고 덮어쓴다",
+    apply: (d) => edit(d, "api/client-rename.js",
+      "      if (지금이름 !== oldName) {",
+      "      if (false) {") },
+  { name: "J14 창구가 업체명 말고 다른 칸도 건드린다",
+    apply: (d) => edit(d, "api/client-rename.js",
+      "fsdb.patch(plan.collection, row.id, { clientName: newName })",
+      "fsdb.patch(plan.collection, row.id, { clientName: newName, updatedAt: atText })") },
+  { name: "J15 창구가 일부만 바꾸고도 완료라고 한다",
+    apply: (d) => edit(d, "api/client-rename.js", "      ok: false, 완료: false, clientId, oldName, newName, counts,", "      ok: true, 완료: true, clientId, oldName, newName, counts,") },
+  { name: "J16 품목 배열을 기준 시각 없이 덮어쓴다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "    if (!known) throw new Error(\"이 자료의 최신 상태를 확인하지 못해 저장하지 않았습니다. 새로고침한 뒤 다시 저장해 주세요.\");",
+      "    if (!known) { /* 그냥 저장한다 */ }") },
+  { name: "J17 위험한 저장 전에 버전을 확인하지 않는다 (발송본 확정)",
+    apply: (d) => edit(d, "src/app.jsx",
+      '    try { await ensureFreshBuild("발송본 확정"); }',
+      "    try { await Promise.resolve(); }") },
+  { name: "J18 새 버전이 뜨면 스스로 새로고침해 버린다 (작성 중인 내용이 날아간다)",
+    apply: (d) => edit(d, "src/app.jsx",
+      "  const 확인 = async () => { await fetchLatestBuild(); if (isStaleBuild()) showUpdateBanner(); };",
+      "  const 확인 = async () => { await fetchLatestBuild(); if (isStaleBuild()) { setTimeout(() => window.location.reload(), 1000); } };") },
+  { name: "J19 저장이 실패해도 화면은 저장된 것처럼 둔다",
+    apply: (d) => edit(d, "src/app.jsx",
+      "        setList((prev) => prev.map((x) => (x.id === id ? before : x)));",
+      "        void before;") },
 ];
 
 /** 폴더를 통째로 베낀다 (없으면 조용히 넘어간다) */
@@ -412,7 +480,7 @@ function copyDir(from, to) {
   }
 }
 
-const TESTS = ["tests/test-snapshot.js", "tests/test-sent-badge.js", "tests/test-portal-publish.js", "tests/test-sent-pdf-wiring.js", "tests/test-client-merge.js"];
+const TESTS = ["tests/test-snapshot.js", "tests/test-sent-badge.js", "tests/test-portal-publish.js", "tests/test-sent-pdf-wiring.js", "tests/test-client-merge.js", "tests/test-save-safety.js"];
 
 function runTests(dir) {
   for (const t of TESTS) {
@@ -446,6 +514,8 @@ for (const mu of MUTATIONS) {
        (2026-12-21 공개 구조 개편). node_modules 는 베끼지 않는다 — 시험이 쓰지 않는다. */
     copyDir(path.join(ROOT, "api"), path.join(dir, "api"));
     copyDir(path.join(ROOT, "test-auth", "rules"), path.join(dir, "test-auth", "rules"));
+    /* 빌드 스크립트도 베낀다 — 저장 안정성 시험이 버전 지문 처리를 읽는다 (2026-12-22) */
+    fs.copyFileSync(path.join(ROOT, "build.js"), path.join(dir, "build.js"));
     mu.apply(dir);
     const failed = runTests(dir);
     if (failed) { caught++; console.log(`  잡아냈다: ${mu.name}  (${path.basename(failed)})`); }

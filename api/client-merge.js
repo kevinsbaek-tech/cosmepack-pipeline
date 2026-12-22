@@ -33,7 +33,7 @@ const MOVE_PLAN = [
   /* 아래 셋은 업체명으로만 연결돼 있다. 이름을 맞추고 ID 칸도 채워 둔다. */
   { collection: "invoices", byId: false, label: "인보이스" },
   { collection: "samples", byId: false, label: "샘플인보이스" },
-  { collection: "tasks", byId: false, label: "업무지시" },
+  { collection: "task_assignments", byId: false, label: "업무지시" },
 ];
 
 function linksDb(getToken) {

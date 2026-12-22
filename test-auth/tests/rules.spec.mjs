@@ -23,7 +23,7 @@ import {
   assertFails,
   assertSucceeds,
 } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, deleteDoc, collection, getDocs } from "firebase/firestore";
+import { doc, getDoc, setDoc, deleteDoc, collection, getDocs, serverTimestamp } from "firebase/firestore";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const RULES = readFileSync(join(here, "..", "rules", "firestore.rules"), "utf8");
@@ -294,6 +294,41 @@ await check("★익명을 그냥 통과시키는 조건이 남아 있지 않다"
   const code = FINAL_RULES.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
   assert.equal(/if\s+request\.auth\s*!=\s*null\s*(&&\s*col|;|$)/m.test(code.replace(/function isStaff[\s\S]*?\}/, "")), false);
 });
+/* ═══════════ ⑪ 최종 규칙 — 업체 연결 보호 (2026-12-22 저장 안정성 지시서 1항·2항) ═══════════
+   구버전 화면은 _wv(서버 시각) 칸을 만들지 못한다. 그 상태로 업체 연결을 바꾸면 막혀야 한다.
+   ⚠️ 금액·상태 같은 일상 저장은 **그대로 되어야 한다** — 직원 업무를 일괄 차단하지 않는다. */
+await finEnv.withSecurityRulesDisabled(async (c) => {
+  const db = c.firestore();
+  await setDoc(doc(db, "proposals", "L1"), { clientName: "옛이름상사", clientId: "cA", totalAmount: 100 });
+  await setDoc(doc(db, "proposals", "L2"), { clientName: "옛이름상사", clientId: "cA" });
+  await setDoc(doc(db, "proposals", "L3"), { clientName: "옛이름상사", clientId: "cA" });
+  await setDoc(doc(db, "invoices", "L4"), { clientName: "옛이름상사" });
+  await setDoc(doc(db, "clients", "CX"), { name: "옛이름상사" });
+});
+console.log("\n⑪ 최종 규칙 — 업체 연결 보호");
+await check("★★구버전처럼 표시 없이 업체명을 바꾸면 막힌다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L1"), { clientName: "새이름상사" }, { merge: true })));
+await check("★★구버전처럼 표시 없이 인보이스 업체명도 바꾸지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "invoices", "L4"), { clientName: "새이름상사" }, { merge: true })));
+await check("★★구버전처럼 표시 없이 업체 상호도 바꾸지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "clients", "CX"), { name: "새이름상사" }, { merge: true })));
+await check("금액·상태 같은 일상 저장은 표시가 없어도 된다 (업무를 막지 않는다)",
+  () => assertSucceeds(setDoc(doc(fDb(finStaff), "proposals", "L1"), { totalAmount: 200, status: "견적제출" }, { merge: true })));
+await check("새 프로그램(서버 시각 표시)에서는 업체명을 바꿀 수 있다",
+  () => assertSucceeds(setDoc(doc(fDb(finStaff), "proposals", "L2"), { clientName: "새이름상사", _wv: serverTimestamp() }, { merge: true })));
+await check("★★고객사 ID 를 빈 값으로 덮어쓰지 못한다 (끊겠다는 표시가 없으면)",
+  () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L3"), { clientId: "", _wv: serverTimestamp() }, { merge: true })));
+await check("끊겠다고 적으면 연결을 끊을 수 있다",
+  () => assertSucceeds(setDoc(doc(fDb(finStaff), "proposals", "L3"),
+    { clientId: "", clientUnlinkedAt: "2026-12-22 19:00", _wv: serverTimestamp() }, { merge: true })));
+await check("★★옛 임시 번호(숫자)는 고객사 ID 로 저장되지 않는다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L2"),
+    { clientId: "1785754837963.8948", _wv: serverTimestamp() }, { merge: true })));
+await check("제안서를 새로 만드는 것은 그대로 된다",
+  () => assertSucceeds(setDoc(doc(fDb(finStaff), "proposals", "L9"), { clientName: "새 제안서", clientId: "" })));
+await check("★옛 임시 번호로는 새로 만들지도 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L8"), { clientName: "x", clientId: "1785754837963.8948" })));
+
 await finEnv.cleanup();
 
 await env.cleanup();

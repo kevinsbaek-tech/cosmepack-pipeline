@@ -475,6 +475,106 @@
     return "https://firestore.googleapis.com";
   };
   const FS_DOCS_BASE = () => FS_HOST() + "/v1/projects/" + firebaseConfig.projectId + "/databases/(default)/documents";
+  const APP_BUILD = "ebddd5ee79b1";
+  const APP_VERSION_URL = "/version.json";
+  const APP_VERSION_EVERY_MS = 5 * 6e4;
+  let APP_BUILD_LATEST = "";
+  let APP_BUILD_CHECKED_AT = 0;
+  async function fetchLatestBuild() {
+    try {
+      const res = await fetch(APP_VERSION_URL + "?t=" + Date.now(), { cache: "no-store" });
+      if (!res || !res.ok) return "";
+      const j = await res.json();
+      const b = j && j.build ? String(j.build) : "";
+      if (b) {
+        APP_BUILD_LATEST = b;
+        APP_BUILD_CHECKED_AT = Date.now();
+      }
+      return b;
+    } catch (e) {
+      return "";
+    }
+  }
+  function isStaleBuild() {
+    if (!APP_BUILD_LATEST) return false;
+    if (APP_BUILD === "ebddd5ee79b1") return false;
+    return APP_BUILD_LATEST !== APP_BUILD;
+  }
+  function showUpdateBanner() {
+    try {
+      if (typeof document === "undefined" || !document.body) return;
+      if (document.getElementById("cp-update-banner")) return;
+      const box = document.createElement("div");
+      box.id = "cp-update-banner";
+      box.setAttribute("style", [
+        "position:fixed",
+        "left:12px",
+        "right:12px",
+        "bottom:12px",
+        "z-index:2147483000",
+        "max-width:560px",
+        "margin:0 auto",
+        "padding:12px 14px",
+        "border-radius:12px",
+        "background:#1E3A8A",
+        "color:#fff",
+        "font-size:13px",
+        "line-height:1.5",
+        "box-shadow:0 8px 24px rgba(0,0,0,.25)",
+        "display:flex",
+        "gap:10px",
+        "align-items:center"
+      ].join(";"));
+      const msg = document.createElement("div");
+      msg.style.flex = "1";
+      msg.textContent = "새 버전이 배포되었습니다. 작성 중인 내용을 저장한 뒤 새로고침해 주세요.";
+      const btn = document.createElement("button");
+      btn.textContent = "새로고침";
+      btn.setAttribute("style", "padding:6px 12px;border-radius:8px;border:0;background:#fff;color:#1E3A8A;font-weight:700;cursor:pointer");
+      btn.onclick = () => {
+        try {
+          window.location.reload();
+        } catch (e) {
+        }
+      };
+      const later = document.createElement("button");
+      later.textContent = "나중에";
+      later.setAttribute("style", "padding:6px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.5);background:transparent;color:#fff;cursor:pointer");
+      later.onclick = () => {
+        try {
+          box.remove();
+        } catch (e) {
+        }
+      };
+      box.appendChild(msg);
+      box.appendChild(btn);
+      box.appendChild(later);
+      document.body.appendChild(box);
+    } catch (e) {
+    }
+  }
+  function startVersionWatch() {
+    const 확인 = async () => {
+      await fetchLatestBuild();
+      if (isStaleBuild()) showUpdateBanner();
+    };
+    확인();
+    try {
+      setInterval(확인, APP_VERSION_EVERY_MS);
+      if (typeof window !== "undefined" && window.addEventListener) {
+        window.addEventListener("focus", () => {
+          if (Date.now() - APP_BUILD_CHECKED_AT > 6e4) 확인();
+        });
+      }
+    } catch (e) {
+    }
+  }
+  async function ensureFreshBuild(what) {
+    await fetchLatestBuild();
+    if (!isStaleBuild()) return;
+    showUpdateBanner();
+    throw new Error((what ? what + "은(는) " : "") + "새 버전이 배포된 뒤라 이 화면에서는 저장하지 않습니다. 새로고침한 뒤 다시 해 주세요.");
+  }
   async function fsHeaders() {
     const u = typeof auth !== "undefined" && auth ? auth.currentUser : null;
     if (!u) return null;
@@ -771,6 +871,7 @@
     });
     return out;
   }
+  const FS_WHOLE_FIELDS = ["items", "draftItems", "rows", "shippingFees", "paymentSchedule"];
   async function fsRestSet(collectionName, id, data, opts) {
     const o = opts || {};
     const headers = await fsHeaders();
@@ -778,6 +879,7 @@
     const clean = pruneUndefined({ ...data });
     delete clean.id;
     if (o.sync !== false) clean._syncAt = { __serverTime: true };
+    clean._wv = { __serverTime: true };
     const serverTimeFields = [];
     Object.keys(clean).forEach((k) => {
       const v = clean[k];
@@ -798,7 +900,16 @@
     if (serverTimeFields.length) {
       write.updateTransforms = serverTimeFields.map((f) => ({ fieldPath: f, setToServerValue: "REQUEST_TIME" }));
     }
-    const known = FS_UPDATED_AT.get(fsStampKey(collectionName, id));
+    let known = FS_UPDATED_AT.get(fsStampKey(collectionName, id));
+    const 통째로덮는칸 = FS_WHOLE_FIELDS.some((f) => keys.indexOf(f) >= 0);
+    if (o.guard !== false && !o.create && !known && 통째로덮는칸) {
+      try {
+        await fsRestGet(collectionName, id);
+      } catch (e) {
+      }
+      known = FS_UPDATED_AT.get(fsStampKey(collectionName, id));
+      if (!known) throw new Error("이 자료의 최신 상태를 확인하지 못해 저장하지 않았습니다. 새로고침한 뒤 다시 저장해 주세요.");
+    }
     if (o.guard !== false && known && !o.create) write.currentDocument = { updateTime: known };
     const res = await fetch(FS_DOCS_BASE() + ":commit", {
       method: "POST",
@@ -833,6 +944,7 @@
     if (!db) return { id: "local-" + Date.now(), local: true };
     fsAssertLoaded(collectionName);
     const payload = pruneUndefined({ ...data });
+    if (payload.clientId !== void 0 && isTempClientId(payload.clientId)) payload.clientId = "";
     if (!payload.createdAt) payload.createdAt = (/* @__PURE__ */ new Date()).toISOString();
     payload._serverCreatedAt = { __serverTime: true };
     const id = fsNewId();
@@ -5594,6 +5706,22 @@
       return { ok: false, message: "서버에 연결하지 못했습니다." };
     }
   }
+  async function callClientRename(clientId, name, reason, preview) {
+    const u = auth && auth.currentUser;
+    if (!u) return { ok: false, message: "로그인이 필요합니다." };
+    try {
+      const res = await fetch("/api/client-rename", {
+        method: "POST",
+        headers: { authorization: "Bearer " + await u.getIdToken(), "content-type": "application/json" },
+        body: JSON.stringify({ clientId, name, reason: reason || "", preview: preview === true })
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) return Object.assign({ ok: false, message: j && j.message || "처리 실패 HTTP " + res.status }, j);
+      return j;
+    } catch (e) {
+      return { ok: false, message: "서버에 연결하지 못했습니다." };
+    }
+  }
   function ClientMergeModal({ items, onDone, onClose }) {
     const list = Array.isArray(items) ? items : [];
     const [primaryId, setPrimaryId] = useState(list[0] ? clientDocId(list[0]) : "");
@@ -5641,6 +5769,12 @@
       setBusy(true);
       set오류("");
       try {
+        try {
+          await ensureFreshBuild("업체 병합");
+        } catch (e) {
+          set오류(e && e.message || "새 버전이 배포되었습니다.");
+          return;
+        }
         const r = await callClientMerge(primaryId, 가능.map((c) => c.subId), reason, false);
         if (!r.ok) {
           set오류(r.message || "병합하지 못했습니다.");
@@ -5771,6 +5905,46 @@
 제안서 수정 화면에서 업체를 다시 골라 주세요. 이름과 번호가 어긋난 채로는 확정하지 않습니다.` };
     }
     return { ok: true };
+  }
+  function guardClientLink(before, patch, clients, opts) {
+    const o = opts || {};
+    const next = Object.assign({}, patch || {});
+    const 있는가 = (k) => Object.prototype.hasOwnProperty.call(next, k);
+    if (!있는가("clientId") && !있는가("clientName")) return { ok: true, patch: next, unlinked: false };
+    const list = Array.isArray(clients) ? clients : [];
+    const 옛번호 = String(before && before.clientId || "").trim();
+    const 새번호 = 있는가("clientId") ? String(next.clientId == null ? "" : next.clientId).trim() : 옛번호;
+    const 새이름 = 있는가("clientName") ? String(next.clientName == null ? "" : next.clientName).trim() : String(before && before.clientName || "").trim();
+    if (새번호 === "" && 옛번호 !== "") {
+      if (o.unlink === true) {
+        next.clientId = "";
+        next.clientUnlinkedAt = nowDateTimeStr();
+        if (o.actor) next.clientUnlinkedBy = String(o.actor);
+        return { ok: true, patch: next, unlinked: true };
+      }
+      delete next.clientId;
+      return { ok: true, patch: next, unlinked: false };
+    }
+    if (있는가("clientId") && 새번호 === 옛번호) delete next.clientId;
+    if (새번호 === "") return { ok: true, patch: next, unlinked: false };
+    if (isTempClientId(새번호)) {
+      return { ok: false, message: "고객사 번호가 옛 임시 번호(숫자)입니다. 화면을 새로고침한 뒤 업체를 다시 골라 주세요.\n(이대로 저장하면 파트너센터에 연결되지 않습니다)" };
+    }
+    if (list.length === 0) return { ok: true, patch: next, unlinked: false };
+    const 업체 = list.find((c) => clientDocId(c) === 새번호);
+    if (!업체) {
+      return { ok: false, message: "그 고객사 번호에 해당하는 업체를 찾지 못했습니다. 고객사명 칸에서 **목록에 있는 업체를 골라** 주세요.\n(이름만 입력한 상태로는 연결되지 않습니다)" };
+    }
+    if (업체.mergedInto) {
+      return { ok: false, message: "병합되어 더 이상 쓰지 않는 옛 업체입니다. 대표 업체를 다시 골라 주세요." };
+    }
+    const 업체이름 = String(업체.name || "").trim();
+    if (새이름 !== "" && 업체이름 !== "" && 새이름 !== 업체이름) {
+      return { ok: false, message: `입력한 고객사명("${새이름}")과 연결된 업체("${업체이름}")가 다릅니다.
+
+업체를 다시 고르거나, 연결을 끊고 저장할지 확인해 주세요.` };
+    }
+    return { ok: true, patch: next, unlinked: false };
   }
   async function callPortalPublish(versionIds, publish, preview) {
     const u = auth && auth.currentUser;
@@ -7719,7 +7893,7 @@ ${body}
         value: clientInfo.clientName,
         disabled: readOnly,
         className: inputCls,
-        onChange: (v) => setClientInfo({ ...clientInfo, clientName: v, clientId: "" }),
+        onChange: (v) => setClientInfo({ ...clientInfo, clientName: v }),
         onPick: (c) => setClientInfo({
           ...clientInfo,
           clientName: c.name || "",
@@ -7731,7 +7905,14 @@ ${body}
           // 고객 관리 이력 연동
         })
       }
-    )), /* @__PURE__ */ React.createElement(Field, { label: "담당자명" }, /* @__PURE__ */ React.createElement("input", { disabled: readOnly, className: inputCls + (readOnly ? " bg-slate-50 text-slate-500" : ""), value: clientInfo.contact, onChange: (e) => setClientInfo({ ...clientInfo, contact: e.target.value }), placeholder: "예: 홍길동" })), /* @__PURE__ */ React.createElement(Field, { label: "문의 채널" }, /* @__PURE__ */ React.createElement("select", { disabled: readOnly, className: inputCls + (readOnly ? " bg-slate-50 text-slate-500" : ""), value: clientInfo.channel, onChange: (e) => setClientInfo({ ...clientInfo, channel: e.target.value }) }, /* @__PURE__ */ React.createElement("option", null, "카카오채널"), /* @__PURE__ */ React.createElement("option", null, "이메일"), /* @__PURE__ */ React.createElement("option", null, "전화"))), /* @__PURE__ */ React.createElement(Field, { label: "담당 직원명", hint: "로그인 계정으로 자동 지정됩니다" }, /* @__PURE__ */ React.createElement("input", { disabled: true, className: "w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed text-sm", value: clientInfo.employee, placeholder: "예: 김직원" })))), /* @__PURE__ */ React.createElement("div", { className: "h-6" }), /* @__PURE__ */ React.createElement(Card, { title: `품목 상세 (${draftItems.length}건)`, right: /* @__PURE__ */ React.createElement("span", { className: "text-xs text-slate-400" }, readOnly ? "조회 전용 — 수정하려면 목록에서 '불러오기/수정'을 이용해주세요" : "오탈자나 세부 내용을 셀에서 바로 수정할 수 있습니다") }, draftItems.length === 0 ? /* @__PURE__ */ React.createElement("p", { className: "text-xs text-slate-400 py-6 text-center" }, "담긴 품목이 없습니다. 이전 단계에서 품목을 추가해주세요.") : /* @__PURE__ */ React.createElement("div", { className: "space-y-4" }, draftItems.map((it) => /* @__PURE__ */ React.createElement("div", { key: it.id, className: "border border-slate-200 rounded-xl p-4 flex gap-4" }, /* @__PURE__ */ React.createElement("div", { className: "w-16 h-16 rounded-lg bg-slate-50 border border-slate-100 overflow-hidden shrink-0 flex items-center justify-center" }, it.image ? /* @__PURE__ */ React.createElement(ZoomableImage, { src: it.image, alt: it.productName || "", downloadName: it.productName || "제품사진", className: "w-full h-full object-cover" }) : /* @__PURE__ */ React.createElement("span", { className: "text-slate-300 text-[10px]" }, "사진")), /* @__PURE__ */ React.createElement("div", { className: "flex-1 grid grid-cols-2 md:grid-cols-4 gap-3" }, it.altGroupId && altGroupMembers(draftItems, it.altGroupId).length > 1 && /* @__PURE__ */ React.createElement("div", { className: "col-span-2 md:col-span-4 -mb-1" }, /* @__PURE__ */ React.createElement("span", { className: "px-1.5 py-0.5 rounded text-[10px] font-bold " + (it.altSelected ? "bg-emerald-100 text-emerald-800" : "bg-violet-100 text-violet-800") }, it.altSelected ? "✓ 선택 견적(대표 — 합계·인보이스 기준)" : "선택 견적 — 합계에 더하지 않음"), /* @__PURE__ */ React.createElement("span", { className: "ml-1.5 text-[10px] text-slate-400" }, (Number(it.quantity) || 0).toLocaleString("ko-KR"), "개 안 · 같은 제품의 수량별 대안 ", altGroupMembers(draftItems, it.altGroupId).length, "건 중 하나")), /* @__PURE__ */ React.createElement(Field, { label: "제품명", span: 2 }, /* @__PURE__ */ React.createElement(AutoResizeTextarea, { value: it.productName, onChange: (v) => updateItem(it.id, "productName", v), minRows: 1, readOnly })), /* @__PURE__ */ React.createElement(Field, { label: "수량" }, /* @__PURE__ */ React.createElement(EditNumberField, { value: it.quantity, onChange: (v) => updateItem(it.id, "quantity", v), className: inputCls, readOnly })), /* @__PURE__ */ React.createElement(Field, { label: "단가(ea)" }, /* @__PURE__ */ React.createElement(EditNumberField, { value: it.unitPrice, onChange: (v) => updateItem(it.id, "unitPrice", v), className: inputCls, readOnly })), /* @__PURE__ */ React.createElement(Field, { label: "사이즈" }, /* @__PURE__ */ React.createElement(AutoResizeTextarea, { value: it.specSize, onChange: (v) => updateItem(it.id, "specSize", v), minRows: 1, readOnly })), /* @__PURE__ */ React.createElement(Field, { label: "재질" }, /* @__PURE__ */ React.createElement(AutoResizeTextarea, { value: it.material, onChange: (v) => updateItem(it.id, "material", v), minRows: 1, readOnly })), /* @__PURE__ */ React.createElement(Field, { label: "금액", span: 2 }, /* @__PURE__ */ React.createElement("div", { className: "px-3 py-2 rounded-lg bg-slate-50 text-sm font-semibold text-[#1E3A8A]" }, won(it.totalPrice))), /* @__PURE__ */ React.createElement(Field, { label: "비고", span: 4 }, /* @__PURE__ */ React.createElement(AutoResizeTextarea, { value: it.notes, onChange: (v) => updateItem(it.id, "notes", v), minRows: 3, readOnly }))), !readOnly && /* @__PURE__ */ React.createElement("button", { onClick: () => removeDraftItem(it.id), className: "shrink-0 text-slate-300 hover:text-red-500 h-fit" }, "✕"))), /* @__PURE__ */ React.createElement("div", { className: "flex justify-end gap-6 pt-3 border-t border-slate-100 text-xs" }, /* @__PURE__ */ React.createElement("span", { className: "text-slate-500" }, "총 CBM ", /* @__PURE__ */ React.createElement("b", { className: "text-slate-700" }, totalCbm)), /* @__PURE__ */ React.createElement("span", { className: "text-slate-500" }, "총 제안금액 ", /* @__PURE__ */ React.createElement("b", { className: "text-[#1E3A8A] text-sm" }, won(totalAmount)), hasAltQuote && (altQuoteDecided(draftItems) ? /* @__PURE__ */ React.createElement("span", { className: "ml-1 text-[10px] text-emerald-600" }, "(고객이 선택한 수량 기준)") : /* @__PURE__ */ React.createElement("span", { className: "ml-1 text-[10px] text-violet-600" }, "(대표안 기준 · 수량 미확정 — 최종 계약금액 아님)")))))), /* @__PURE__ */ React.createElement("div", { className: "fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 shadow-[0_-2px_8px_rgba(0,0,0,0.04)] no-print" }, /* @__PURE__ */ React.createElement("div", { className: "max-w-5xl mx-auto px-6 py-4 flex justify-end gap-3" }, !readOnly && !isEditingExisting && /* @__PURE__ */ React.createElement("button", { onClick: () => onSave(), className: "px-5 py-2.5 rounded-lg border border-slate-200 text-slate-600 text-sm font-medium hover:bg-slate-50 transition-colors" }, isAdmin ? "✅ 최종 승인 및 저장" : "📤 대표님 검토 요청 (저장)"), !readOnly && isEditingExisting && /* @__PURE__ */ React.createElement("button", { onClick: () => onSave({ returnToList: true }), className: "px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg shadow-sm flex items-center gap-1.5 text-sm transition-all" }, "💾 수정 후 저장"), /* @__PURE__ */ React.createElement("button", { onClick: onPrint, className: "px-5 py-2.5 rounded-lg bg-[#1E3A8A] text-white text-sm font-medium hover:opacity-90 transition-opacity" }, isEditingExisting ? "📄 PDF 미리보기" : "🖨 PDF 미리보기 / 인쇄"))));
+    ), (() => {
+      const 번호 = String(clientInfo.clientId || "").trim();
+      if (!번호) return null;
+      const 연결 = (clientsList || []).find((c) => clientDocId(c) === 번호);
+      if (!연결) return /* @__PURE__ */ React.createElement("div", { className: "mt-1 text-[11px] text-amber-600" }, "⚠️ 연결된 업체를 목록에서 찾지 못했습니다. 업체를 다시 골라 주세요.");
+      const 다름 = String(연결.name || "").trim() !== String(clientInfo.clientName || "").trim();
+      return /* @__PURE__ */ React.createElement("div", { className: "mt-1 text-[11px] " + (다름 ? "text-amber-600" : "text-slate-400") }, 다름 ? `⚠️ 지금 연결된 업체는 "${연결.name}" 입니다. 저장할 때 연결을 끊을지 확인합니다.` : `🔗 연결된 업체: ${연결.name}`);
+    })()), /* @__PURE__ */ React.createElement(Field, { label: "담당자명" }, /* @__PURE__ */ React.createElement("input", { disabled: readOnly, className: inputCls + (readOnly ? " bg-slate-50 text-slate-500" : ""), value: clientInfo.contact, onChange: (e) => setClientInfo({ ...clientInfo, contact: e.target.value }), placeholder: "예: 홍길동" })), /* @__PURE__ */ React.createElement(Field, { label: "문의 채널" }, /* @__PURE__ */ React.createElement("select", { disabled: readOnly, className: inputCls + (readOnly ? " bg-slate-50 text-slate-500" : ""), value: clientInfo.channel, onChange: (e) => setClientInfo({ ...clientInfo, channel: e.target.value }) }, /* @__PURE__ */ React.createElement("option", null, "카카오채널"), /* @__PURE__ */ React.createElement("option", null, "이메일"), /* @__PURE__ */ React.createElement("option", null, "전화"))), /* @__PURE__ */ React.createElement(Field, { label: "담당 직원명", hint: "로그인 계정으로 자동 지정됩니다" }, /* @__PURE__ */ React.createElement("input", { disabled: true, className: "w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed text-sm", value: clientInfo.employee, placeholder: "예: 김직원" })))), /* @__PURE__ */ React.createElement("div", { className: "h-6" }), /* @__PURE__ */ React.createElement(Card, { title: `품목 상세 (${draftItems.length}건)`, right: /* @__PURE__ */ React.createElement("span", { className: "text-xs text-slate-400" }, readOnly ? "조회 전용 — 수정하려면 목록에서 '불러오기/수정'을 이용해주세요" : "오탈자나 세부 내용을 셀에서 바로 수정할 수 있습니다") }, draftItems.length === 0 ? /* @__PURE__ */ React.createElement("p", { className: "text-xs text-slate-400 py-6 text-center" }, "담긴 품목이 없습니다. 이전 단계에서 품목을 추가해주세요.") : /* @__PURE__ */ React.createElement("div", { className: "space-y-4" }, draftItems.map((it) => /* @__PURE__ */ React.createElement("div", { key: it.id, className: "border border-slate-200 rounded-xl p-4 flex gap-4" }, /* @__PURE__ */ React.createElement("div", { className: "w-16 h-16 rounded-lg bg-slate-50 border border-slate-100 overflow-hidden shrink-0 flex items-center justify-center" }, it.image ? /* @__PURE__ */ React.createElement(ZoomableImage, { src: it.image, alt: it.productName || "", downloadName: it.productName || "제품사진", className: "w-full h-full object-cover" }) : /* @__PURE__ */ React.createElement("span", { className: "text-slate-300 text-[10px]" }, "사진")), /* @__PURE__ */ React.createElement("div", { className: "flex-1 grid grid-cols-2 md:grid-cols-4 gap-3" }, it.altGroupId && altGroupMembers(draftItems, it.altGroupId).length > 1 && /* @__PURE__ */ React.createElement("div", { className: "col-span-2 md:col-span-4 -mb-1" }, /* @__PURE__ */ React.createElement("span", { className: "px-1.5 py-0.5 rounded text-[10px] font-bold " + (it.altSelected ? "bg-emerald-100 text-emerald-800" : "bg-violet-100 text-violet-800") }, it.altSelected ? "✓ 선택 견적(대표 — 합계·인보이스 기준)" : "선택 견적 — 합계에 더하지 않음"), /* @__PURE__ */ React.createElement("span", { className: "ml-1.5 text-[10px] text-slate-400" }, (Number(it.quantity) || 0).toLocaleString("ko-KR"), "개 안 · 같은 제품의 수량별 대안 ", altGroupMembers(draftItems, it.altGroupId).length, "건 중 하나")), /* @__PURE__ */ React.createElement(Field, { label: "제품명", span: 2 }, /* @__PURE__ */ React.createElement(AutoResizeTextarea, { value: it.productName, onChange: (v) => updateItem(it.id, "productName", v), minRows: 1, readOnly })), /* @__PURE__ */ React.createElement(Field, { label: "수량" }, /* @__PURE__ */ React.createElement(EditNumberField, { value: it.quantity, onChange: (v) => updateItem(it.id, "quantity", v), className: inputCls, readOnly })), /* @__PURE__ */ React.createElement(Field, { label: "단가(ea)" }, /* @__PURE__ */ React.createElement(EditNumberField, { value: it.unitPrice, onChange: (v) => updateItem(it.id, "unitPrice", v), className: inputCls, readOnly })), /* @__PURE__ */ React.createElement(Field, { label: "사이즈" }, /* @__PURE__ */ React.createElement(AutoResizeTextarea, { value: it.specSize, onChange: (v) => updateItem(it.id, "specSize", v), minRows: 1, readOnly })), /* @__PURE__ */ React.createElement(Field, { label: "재질" }, /* @__PURE__ */ React.createElement(AutoResizeTextarea, { value: it.material, onChange: (v) => updateItem(it.id, "material", v), minRows: 1, readOnly })), /* @__PURE__ */ React.createElement(Field, { label: "금액", span: 2 }, /* @__PURE__ */ React.createElement("div", { className: "px-3 py-2 rounded-lg bg-slate-50 text-sm font-semibold text-[#1E3A8A]" }, won(it.totalPrice))), /* @__PURE__ */ React.createElement(Field, { label: "비고", span: 4 }, /* @__PURE__ */ React.createElement(AutoResizeTextarea, { value: it.notes, onChange: (v) => updateItem(it.id, "notes", v), minRows: 3, readOnly }))), !readOnly && /* @__PURE__ */ React.createElement("button", { onClick: () => removeDraftItem(it.id), className: "shrink-0 text-slate-300 hover:text-red-500 h-fit" }, "✕"))), /* @__PURE__ */ React.createElement("div", { className: "flex justify-end gap-6 pt-3 border-t border-slate-100 text-xs" }, /* @__PURE__ */ React.createElement("span", { className: "text-slate-500" }, "총 CBM ", /* @__PURE__ */ React.createElement("b", { className: "text-slate-700" }, totalCbm)), /* @__PURE__ */ React.createElement("span", { className: "text-slate-500" }, "총 제안금액 ", /* @__PURE__ */ React.createElement("b", { className: "text-[#1E3A8A] text-sm" }, won(totalAmount)), hasAltQuote && (altQuoteDecided(draftItems) ? /* @__PURE__ */ React.createElement("span", { className: "ml-1 text-[10px] text-emerald-600" }, "(고객이 선택한 수량 기준)") : /* @__PURE__ */ React.createElement("span", { className: "ml-1 text-[10px] text-violet-600" }, "(대표안 기준 · 수량 미확정 — 최종 계약금액 아님)")))))), /* @__PURE__ */ React.createElement("div", { className: "fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 shadow-[0_-2px_8px_rgba(0,0,0,0.04)] no-print" }, /* @__PURE__ */ React.createElement("div", { className: "max-w-5xl mx-auto px-6 py-4 flex justify-end gap-3" }, !readOnly && !isEditingExisting && /* @__PURE__ */ React.createElement("button", { onClick: () => onSave(), className: "px-5 py-2.5 rounded-lg border border-slate-200 text-slate-600 text-sm font-medium hover:bg-slate-50 transition-colors" }, isAdmin ? "✅ 최종 승인 및 저장" : "📤 대표님 검토 요청 (저장)"), !readOnly && isEditingExisting && /* @__PURE__ */ React.createElement("button", { onClick: () => onSave({ returnToList: true }), className: "px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg shadow-sm flex items-center gap-1.5 text-sm transition-all" }, "💾 수정 후 저장"), /* @__PURE__ */ React.createElement("button", { onClick: onPrint, className: "px-5 py-2.5 rounded-lg bg-[#1E3A8A] text-white text-sm font-medium hover:opacity-90 transition-opacity" }, isEditingExisting ? "📄 PDF 미리보기" : "🖨 PDF 미리보기 / 인쇄"))));
   }
   function ExcelArchiveView({ archive, onBack, onUpload, onUploadZip, onApplyAll, onDelete, onApply, onResetExcelData, onDeleteAllUploaded, onDedupe, onBulkDelete }) {
     const [busy, setBusy] = useState(false);
@@ -12582,10 +12763,18 @@ SKU: ${p.sku || "-"}
     };
     const savePreviewEdits = async (id, patch, previewMode, opts) => {
       const actorName = roleUser && roleUser.displayName || "알 수 없음";
-      const fullPatch = { ...patch, updatedAt: nowDateTimeStr(), updatedBy: actorName };
       const collectionName = previewMode === "invoice" ? COLLECTIONS.invoices : COLLECTIONS.proposals;
       const setList = previewMode === "invoice" ? setInvoiceList : setProposalList;
       const setPreviewState = previewMode === "invoice" ? setInvoiceData : setPdfData;
+      const 목록 = previewMode === "invoice" ? invoiceList : proposalList;
+      const before = 목록.find((x) => x.id === id) || null;
+      const 판정 = guardClientLink(before, patch, clientsList, { unlink: !!(opts && opts.unlink), actor: actorName });
+      if (!판정.ok) {
+        window.alert(판정.message);
+        setToast("고객사 연결을 확인해 주세요 — 저장하지 않았습니다.");
+        return null;
+      }
+      const fullPatch = { ...판정.patch, updatedAt: nowDateTimeStr(), updatedBy: actorName };
       setList((prev) => prev.map((x) => x.id === id ? { ...x, ...fullPatch } : x));
       setPreviewState((prev) => prev && prev.id === id ? { ...prev, ...fullPatch } : prev);
       try {
@@ -12593,9 +12782,33 @@ SKU: ${p.sku || "-"}
         setToast(opts && opts.toast || (previewMode === "invoice" ? "✅ 성공적으로 저장되었습니다." : "✅ 해당 제안서가 제안서 관리목록에 추가되었습니다."));
       } catch (e) {
         console.error(e);
-        setToast("저장 중 오류가 발생했습니다. (화면에는 반영됨)");
+        if (before) {
+          setList((prev) => prev.map((x) => x.id === id ? before : x));
+          setPreviewState((prev) => prev && prev.id === id ? { ...prev, ...before } : prev);
+        }
+        setToast("⚠️ 저장하지 못했습니다: " + (e && e.message || "알 수 없는 오류"));
+        return null;
       }
       return fullPatch;
+    };
+    const 연결해제확인 = (id, info) => {
+      const 원본 = proposalList.find((x) => x.id === id) || null;
+      const 옛번호 = String(원본 && 원본.clientId || "").trim();
+      if (!옛번호) return false;
+      const 지금번호 = String(info && info.clientId || "").trim();
+      if (지금번호 !== 옛번호) return false;
+      const 업체 = clientsList.find((c) => clientDocId(c) === 옛번호);
+      if (!업체) return false;
+      const 업체이름 = String(업체.name || "").trim();
+      const 입력이름 = String(info && info.clientName || "").trim();
+      if (!업체이름 || !입력이름 || 업체이름 === 입력이름) return false;
+      const 답 = window.confirm(
+        `고객사명을 "${입력이름}" 으로 고치셨습니다. 지금 연결된 업체는 "${업체이름}" 입니다.
+
+[확인] 업체 연결을 끊고 입력하신 이름으로 저장합니다. (파트너센터 연결이 해제됩니다)
+[취소] 저장하지 않습니다. 고객사명 칸에서 등록된 업체를 다시 골라 주세요.`
+      );
+      return 답 ? true : "중단";
     };
     const [invoiceEditProposal, setInvoiceEditProposal] = useState(null);
     const [showNewInvoice, setShowNewInvoice] = useState(false);
@@ -13182,41 +13395,72 @@ SKU: ${p.sku || "-"}
     };
     const updateClientRecord = async (id, patch) => {
       const oldClient = clientsList.find((c) => c.id === id);
-      if (FIREBASE_ENABLED) {
+      const 문서번호 = clientDocId(oldClient) || (typeof id === "string" ? id.trim() : "");
+      const 새이름 = patch && patch.name ? String(patch.name).trim() : "";
+      const 이름바뀜 = !!(새이름 && oldClient && 새이름 !== String(oldClient.name || "").trim());
+      const 나머지 = {};
+      Object.keys(patch || {}).forEach((k) => {
+        if (k !== "name") 나머지[k] = patch[k];
+      });
+      if (FIREBASE_ENABLED && Object.keys(나머지).length > 0) {
         try {
-          await fsUpdate(COLLECTIONS.clients, id, patch);
+          await fsUpdate(COLLECTIONS.clients, id, 나머지);
         } catch (e) {
           console.error(e);
           setToast("⚠️ 저장하지 못했습니다: " + (e && e.message || "알 수 없는 오류") + " 다시 시도해 주세요.");
           return;
         }
       }
-      setClientsList((prev) => prev.map((c) => c.id === id ? { ...c, ...patch } : c));
-      if (patch.name && oldClient && patch.name.trim() && patch.name !== oldClient.name) {
-        const oldName = oldClient.name;
-        const newName = patch.name;
-        const affectedProposals = proposalList.filter((p) => p.clientName === oldName);
-        const affectedSamples = sampleList.filter((s) => s.clientName === oldName);
-        setProposalList((prev) => prev.map((p) => p.clientName === oldName ? { ...p, clientName: newName } : p));
-        setSampleList((prev) => prev.map((s) => s.clientName === oldName ? { ...s, clientName: newName } : s));
-        for (const p of affectedProposals) {
-          try {
-            if (FIREBASE_ENABLED && typeof p.id === "string") await fsUpdate(COLLECTIONS.proposals, p.id, { clientName: newName });
-          } catch (e) {
-            console.error(e);
-          }
+      if (!이름바뀜) {
+        if (FIREBASE_ENABLED && !Object.keys(나머지).length && 새이름) {
+          setToast("✅ 바뀐 내용이 없습니다.");
+          return;
         }
-        for (const s of affectedSamples) {
-          try {
-            if (FIREBASE_ENABLED && typeof s.id === "string") await fsUpdate(COLLECTIONS.samples, s.id, { clientName: newName });
-          } catch (e) {
-            console.error(e);
-          }
-        }
-        setToast("✅ 업체 상호 및 연관 제안서 데이터가 정상적으로 동기화 수정되었습니다.");
-      } else {
+        setClientsList((prev) => prev.map((c) => c.id === id ? { ...c, ...나머지 } : c));
         setToast("✅ 성공적으로 수정되었습니다.");
+        return;
       }
+      if (!문서번호 || isTempClientId(문서번호)) {
+        setToast("⚠️ 이 업체의 문서 번호를 확인하지 못했습니다. 새로고침한 뒤 다시 해 주세요.");
+        return;
+      }
+      try {
+        await ensureFreshBuild("업체 상호 변경");
+      } catch (e) {
+        setToast("⚠️ " + (e && e.message || "새 버전이 배포되었습니다."));
+        return;
+      }
+      const 미리 = await callClientRename(문서번호, 새이름, "", true);
+      if (!미리.ok) {
+        setToast("⚠️ " + (미리.message || "상호를 바꿀 수 없습니다."));
+        return;
+      }
+      const 건수 = Object.keys(미리.counts || {}).map((k) => `${k} ${미리.counts[k]}건`).join(" · ");
+      const 답 = window.confirm(
+        `업체 상호를 "${미리.oldName}" → "${새이름}" 으로 바꿉니다.
+
+함께 바뀌는 자료: ${건수 || "없음"}
+` + (미리.note ? `
+⚠️ ${미리.note}
+` : "") + `
+금액·수량·품목·진행 상태는 바뀌지 않습니다. 진행할까요?`
+      );
+      if (!답) return;
+      const r = await callClientRename(문서번호, 새이름, "업체관리에서 상호 변경", false);
+      [COLLECTIONS.clients, COLLECTIONS.proposals, COLLECTIONS.invoices, COLLECTIONS.samples, COLLECTIONS.tasks].forEach((c) => {
+        try {
+          fsRefreshCollection(c);
+        } catch (e) {
+        }
+      });
+      if (!r.ok) {
+        window.alert((r.message || "상호 변경을 끝내지 못했습니다.") + (r.바꿈 !== void 0 ? `
+
+바꾼 자료 ${r.바꿈}건 · 건너뛴 자료 ${r.건너뜀 || 0}건 · 읽지 못한 자료 ${r.못읽음 || 0}건` : ""));
+        setToast("⚠️ 상호 변경이 완료되지 않았습니다.");
+        return;
+      }
+      setToast(`✅ 업체 상호를 바꾸고 연관 자료 ${r.바꿈}건을 함께 수정했습니다.`);
     };
     const clientDeleteBlockers = (c) => {
       const 이름 = String(c && c.name || "").trim();
@@ -14811,6 +15055,12 @@ ${sample}${plans.length > 5 ? `
           window.alert("발송본을 확정하지 않았습니다.\n\n" + 확인.message);
           return null;
         }
+      }
+      try {
+        await ensureFreshBuild("발송본 확정");
+      } catch (e) {
+        window.alert(e && e.message || "새 버전이 배포되었습니다.");
+        return null;
       }
       const snapshot = buildDocSnapshot(doc, {
         supplierLogo,
@@ -16510,9 +16760,13 @@ ${sample}${plans.length > 5 ? `
               items: draftItems,
               reviewStatus: nextReviewStatus
             };
+            const unlink = 연결해제확인(editingProposalId, clientInfo);
+            if (unlink === "중단") return;
             const saved = await savePreviewEdits(editingProposalId, patch, "proposal", {
+              unlink: unlink === true,
               toast: returnToList ? "제안서가 성공적으로 수정되었습니다." : isAdmin ? "최종 승인되어 저장되었습니다. (같은 제안번호로 갱신됨)" : "수정사항이 저장되어 대표님 검토 요청되었습니다."
             });
+            if (!saved) return;
             setEditingProposalHistory((prev) => ({ ...prev || {}, updatedAt: saved.updatedAt, updatedBy: saved.updatedBy }));
             if (returnToList) {
               setEditingProposalId(null);
@@ -16541,6 +16795,12 @@ ${sample}${plans.length > 5 ? `
             items: draftItems,
             validUntil: addDays(30)
           };
+          const 새판정 = guardClientLink(null, record, clientsList, {});
+          if (!새판정.ok) {
+            window.alert(새판정.message);
+            setToast("고객사 연결을 확인해 주세요 — 저장하지 않았습니다.");
+            return;
+          }
           setProposalList((prev) => [{ id: Date.now(), ...record }, ...prev]);
           upsertClientRecord(clientInfo);
           try {
@@ -17805,5 +18065,6 @@ ${text}` : text;
     }
     return /* @__PURE__ */ React.createElement(App, { currentUser: user, onLogout: handleFullLogout, roleUser, accounts, onSaveAccount: saveAccount, onDeleteAccount: deleteAccount });
   }
+  startVersionWatch();
   ReactDOM.createRoot(document.getElementById("root")).render(/* @__PURE__ */ React.createElement(Root, null));
 })();

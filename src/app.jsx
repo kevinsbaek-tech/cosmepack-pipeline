@@ -631,6 +631,102 @@ const FS_HOST = () => {
 const FS_DOCS_BASE = () =>
   FS_HOST() + "/v1/projects/" + firebaseConfig.projectId + "/databases/(default)/documents";
 
+/* ═══════════ 프로그램 버전 확인 (2026-12-22 저장 안정성 지시서 1항) ═══════════
+ *
+ *  왜 필요한가
+ *    이 화면은 한 번 열면 계속 떠 있는 단일 페이지다. 새 버전을 배포해도 **이미 열려 있는
+ *    탭은 옛 코드를 그대로 돌린다.** 12월 22일 12:50 에 이미 없앤 옛 병합 기능이 실행된
+ *    자리가 바로 여기다(유력한 추정).
+ *
+ *  무엇을 하는가
+ *    ① 몇 분마다 /version.json 을 확인해, 배포된 지문이 지금 돌고 있는 코드와 다르면
+ *       화면 아래에 안내를 띄운다. **스스로 새로고침하지 않는다** — 작성 중인 제안서가
+ *       사라지면 안 된다(지시서 1항). 직원이 누를 때만 새로고침한다.
+ *    ② 위험한 저장(업체 연결 변경·업체명 연쇄 수정·병합·발송 확정) 전에는 한 번 더 확인해
+ *       옛 화면이면 **저장을 멈춘다**.
+ *
+ *  ⚠️ 화면 안내만으로는 구버전을 막지 못한다 — 옛 탭에는 이 코드 자체가 없다.
+ *     그래서 **보안 규칙**에서 한 번 더 막는다: 업체 연결(업체명·고객사 ID)을 바꾸는 저장은
+ *     새 프로그램이 찍는 _wv(서버 시각) 가 있어야만 받아 준다. 옛 탭은 그 칸을 보내지 못한다.
+ *     (문서에 남아 있던 옛 _wv 값은 저장 시각과 달라 통과하지 못한다)
+ *  ⚠️ 로그인 세션은 건드리지 않는다. 확인에 실패해도 업무를 막지 않는다.
+ * ══════════════════════════════════════════════════════════════════════════ */
+const APP_BUILD = "__BUILD_STAMP__";          // build.js 가 배포할 때 실제 지문으로 바꾼다
+const APP_VERSION_URL = "/version.json";
+const APP_VERSION_EVERY_MS = 5 * 60000;       // 5분마다 확인 (조회량은 수백 바이트)
+let APP_BUILD_LATEST = "";                    // 서버에 올라와 있는 지문 (모르면 빈 값)
+let APP_BUILD_CHECKED_AT = 0;
+
+/** 서버에 올라와 있는 지문을 읽어 온다. 못 읽으면 빈 값 — **모르면 막지 않는다.** */
+async function fetchLatestBuild() {
+  try {
+    const res = await fetch(APP_VERSION_URL + "?t=" + Date.now(), { cache: "no-store" });
+    if (!res || !res.ok) return "";
+    const j = await res.json();
+    const b = j && j.build ? String(j.build) : "";
+    if (b) { APP_BUILD_LATEST = b; APP_BUILD_CHECKED_AT = Date.now(); }
+    return b;
+  } catch (e) { return ""; }
+}
+
+/** 지금 이 화면이 옛 버전인가 — 확인된 지문이 다를 때만 true */
+function isStaleBuild() {
+  if (!APP_BUILD_LATEST) return false;                 // 모르면 옛 버전이라고 하지 않는다
+  if (APP_BUILD === "__BUILD_STAMP__") return false;   // 빌드 전(개발·시험)에는 따지지 않는다
+  return APP_BUILD_LATEST !== APP_BUILD;
+}
+
+/** 새 버전 안내 — 한 번만 띄운다. 자동 새로고침은 하지 않는다. */
+function showUpdateBanner() {
+  try {
+    if (typeof document === "undefined" || !document.body) return;
+    if (document.getElementById("cp-update-banner")) return;
+    const box = document.createElement("div");
+    box.id = "cp-update-banner";
+    box.setAttribute("style", [
+      "position:fixed", "left:12px", "right:12px", "bottom:12px", "z-index:2147483000",
+      "max-width:560px", "margin:0 auto", "padding:12px 14px", "border-radius:12px",
+      "background:#1E3A8A", "color:#fff", "font-size:13px", "line-height:1.5",
+      "box-shadow:0 8px 24px rgba(0,0,0,.25)", "display:flex", "gap:10px", "align-items:center",
+    ].join(";"));
+    const msg = document.createElement("div");
+    msg.style.flex = "1";
+    msg.textContent = "새 버전이 배포되었습니다. 작성 중인 내용을 저장한 뒤 새로고침해 주세요.";
+    const btn = document.createElement("button");
+    btn.textContent = "새로고침";
+    btn.setAttribute("style", "padding:6px 12px;border-radius:8px;border:0;background:#fff;color:#1E3A8A;font-weight:700;cursor:pointer");
+    btn.onclick = () => { try { window.location.reload(); } catch (e) {} };
+    const later = document.createElement("button");
+    later.textContent = "나중에";
+    later.setAttribute("style", "padding:6px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.5);background:transparent;color:#fff;cursor:pointer");
+    later.onclick = () => { try { box.remove(); } catch (e) {} };
+    box.appendChild(msg); box.appendChild(btn); box.appendChild(later);
+    document.body.appendChild(box);
+  } catch (e) {}
+}
+
+/** 주기 확인 시작 — 화면으로 돌아올 때도 한 번 본다 */
+function startVersionWatch() {
+  const 확인 = async () => { await fetchLatestBuild(); if (isStaleBuild()) showUpdateBanner(); };
+  확인();
+  try {
+    setInterval(확인, APP_VERSION_EVERY_MS);
+    if (typeof window !== "undefined" && window.addEventListener) {
+      window.addEventListener("focus", () => { if (Date.now() - APP_BUILD_CHECKED_AT > 60000) 확인(); });
+    }
+  } catch (e) {}
+}
+
+/** 위험한 저장 전에 부른다 — 옛 화면이면 **저장을 멈춘다**.
+ *  ⚠️ 확인을 못 하면(연결 불량 등) 막지 않는다 — 업무가 멈추면 안 된다. */
+async function ensureFreshBuild(what) {
+  await fetchLatestBuild();
+  if (!isStaleBuild()) return;
+  showUpdateBanner();
+  throw new Error((what ? what + "은(는) " : "") +
+    "새 버전이 배포된 뒤라 이 화면에서는 저장하지 않습니다. 새로고침한 뒤 다시 해 주세요.");
+}
+
 /* 로그인한 직원의 토큰을 붙인다. 로그인 전이면 아무 요청도 보내지 않는다. */
 async function fsHeaders() {
   const u = (typeof auth !== "undefined" && auth) ? auth.currentUser : null;
@@ -980,6 +1076,10 @@ async function fsRestFindBy(collectionName, field, value) {
    · serverTimestamp 가 필요한 칸은 서버 시각으로 채운다.
    · 그 문서를 우리가 불러온 적이 있으면 **그 뒤로 바뀌지 않았을 때만** 저장한다.
      다른 직원이 먼저 고쳤으면 저장하지 않고 알려 준다. */
+/* 보낸 값으로 **통째로 바뀌는** 칸들 — 한 줄만 고쳐도 배열 전체가 교체된다.
+   이런 칸을 저장할 때는 기준 시각(다른 직원이 먼저 고쳤는지) 확인을 건너뛰지 않는다. */
+const FS_WHOLE_FIELDS = ["items", "draftItems", "rows", "shippingFees", "paymentSchedule"];
+
 async function fsRestSet(collectionName, id, data, opts) {
   const o = opts || {};
   const headers = await fsHeaders();
@@ -993,6 +1093,12 @@ async function fsRestSet(collectionName, id, data, opts) {
         예전 문서에는 이 칸이 없지만, 그 문서들은 이미 처음 전체 조회로 받아 둔 것이라
         변경분에 나타날 필요가 없다. */
   if (o.sync !== false) clean._syncAt = { __serverTime: true };   // 서버 시각으로 채운다
+
+  /* ★ 이 저장이 **지금 배포된 프로그램**에서 나왔다는 표시 (2026-12-22 지시서 1항).
+     서버 시각으로 채우므로 옛 문서에 남아 있던 값을 그대로 들고 와도 통과하지 못한다.
+     보안 규칙은 업체 연결(업체명·고객사 ID)을 바꾸는 저장에서만 이 칸을 요구한다 —
+     금액·품목·상태 같은 일상 저장은 전과 똑같이 된다. */
+  clean._wv = { __serverTime: true };
 
   /* 서버 시각으로 채울 칸을 가려낸다 */
   const serverTimeFields = [];
@@ -1013,7 +1119,19 @@ async function fsRestSet(collectionName, id, data, opts) {
     write.updateTransforms = serverTimeFields.map((f) => ({ fieldPath: f, setToServerValue: "REQUEST_TIME" }));
   }
   /* 불러온 뒤로 바뀌지 않았을 때만 저장한다 — 다른 직원이 먼저 고쳤으면 멈춘다 */
-  const known = FS_UPDATED_AT.get(fsStampKey(collectionName, id));
+  let known = FS_UPDATED_AT.get(fsStampKey(collectionName, id));
+
+  /* ★ 통째로 덮어쓰는 칸(품목 배열 등)은 **기준 시각을 모르면 저장하지 않는다**
+     (2026-12-22 지시서 3항 — 품목 배열 전체 저장에 따른 변경 손실 방지).
+     한 칸만 고치는 저장과 달리, 배열은 화면이 들고 있던 값으로 통째로 바뀌므로
+     그 사이 다른 직원이 고친 줄이 조용히 사라질 수 있다. 기준 시각이 없으면
+     그 문서를 한 번 읽어 기준을 세우고, 그래도 모르면 멈춘다. */
+  const 통째로덮는칸 = FS_WHOLE_FIELDS.some((f) => keys.indexOf(f) >= 0);
+  if (o.guard !== false && !o.create && !known && 통째로덮는칸) {
+    try { await fsRestGet(collectionName, id); } catch (e) {}
+    known = FS_UPDATED_AT.get(fsStampKey(collectionName, id));
+    if (!known) throw new Error("이 자료의 최신 상태를 확인하지 못해 저장하지 않았습니다. 새로고침한 뒤 다시 저장해 주세요.");
+  }
   if (o.guard !== false && known && !o.create) write.currentDocument = { updateTime: known };
 
   const res = await fetch(FS_DOCS_BASE() + ":commit", {
@@ -1049,6 +1167,10 @@ async function fsAdd(collectionName, data) {
   if (!db) return { id: "local-" + Date.now(), local: true };
   fsAssertLoaded(collectionName);
   const payload = pruneUndefined({ ...data });
+  /* ★ 옛 임시 번호(숫자)는 **새 자료에 옮겨 심지 않는다** (2026-12-22 저장 안정성 지시서 2항).
+     이미 잘못된 번호가 든 제안서에서 인보이스를 만들어도 그 번호가 따라붙지 않는다.
+     (저장 단계의 보안 규칙도 같은 값을 거부한다 — 여기서 미리 비워 업무가 막히지 않게 한다) */
+  if (payload.clientId !== undefined && isTempClientId(payload.clientId)) payload.clientId = "";
   if (!payload.createdAt) payload.createdAt = new Date().toISOString(); // 정렬 기준 칸은 항상 보장
   payload._serverCreatedAt = { __serverTime: true };                    // 서버 시각으로 채운다
   const id = fsNewId();
@@ -6673,6 +6795,24 @@ async function callClientMerge(primaryId, subIds, reason, preview) {
   } catch (e) { return { ok: false, message: "서버에 연결하지 못했습니다." }; }
 }
 
+/** 업체 상호 변경 + 연쇄 수정 — **서버 창구**로만 한다 (2026-12-22 저장 안정성 지시서 3항).
+ *  ⚠️ 브라우저가 제안서·인보이스·샘플·업무지시를 하나씩 고치던 길을 대신한다.
+ *  ⚠️ 실패해도 예외를 던지지 않는다 — 부른 쪽이 결과를 보고 알린다. */
+async function callClientRename(clientId, name, reason, preview) {
+  const u = auth && auth.currentUser;
+  if (!u) return { ok: false, message: "로그인이 필요합니다." };
+  try {
+    const res = await fetch("/api/client-rename", {
+      method: "POST",
+      headers: { authorization: "Bearer " + (await u.getIdToken()), "content-type": "application/json" },
+      body: JSON.stringify({ clientId: clientId, name: name, reason: reason || "", preview: preview === true }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) return Object.assign({ ok: false, message: (j && j.message) || ("처리 실패 HTTP " + res.status) }, j);
+    return j;
+  } catch (e) { return { ok: false, message: "서버에 연결하지 못했습니다." }; }
+}
+
 function ClientMergeModal({ items, onDone, onClose }) {
   const list = Array.isArray(items) ? items : [];
   /* 서버에는 언제나 **문서 번호**를 보낸다 (문서 안의 옛 숫자 id 로는 업체를 찾지 못한다) */
@@ -6710,6 +6850,9 @@ function ClientMergeModal({ items, onDone, onClose }) {
       "· 제안서 공개 여부는 이 작업으로 달라지지 않습니다")) return;
     setBusy(true); set오류("");
     try {
+      /* ★ 옛 화면에서는 실행하지 않는다 (2026-12-22 저장 안정성 지시서 1항) */
+      try { await ensureFreshBuild("업체 병합"); }
+      catch (e) { set오류((e && e.message) || "새 버전이 배포되었습니다."); return; }
       const r = await callClientMerge(primaryId, 가능.map((c) => c.subId), reason, false);
       if (!r.ok) { set오류(r.message || "병합하지 못했습니다."); return; }
       set결과(r.results || []);
@@ -6955,6 +7098,79 @@ function checkClientBeforeConfirm(doc, clients) {
       `제안서에 적힌 고객사명("${name}")과 업체 목록의 이름("${현재이름}")이 다릅니다.\n\n제안서 수정 화면에서 업체를 다시 골라 주세요. 이름과 번호가 어긋난 채로는 확정하지 않습니다.` };
   }
   return { ok: true };
+}
+
+/* ═══════════ 고객사 연결 보호 (2026-12-22 저장 안정성 지시서 2항) ═══════════
+ *
+ *  무엇을 막는가 — 운영에서 실제로 일어난 일들이다.
+ *    · 고객사명을 직접 타이핑하면 기존 고객사 ID 가 함께 지워지던 것 (오타 한 글자에도)
+ *    · 금액·품목만 고쳐 저장했는데 빈 고객사 ID 가 같이 저장되던 것
+ *    · 업체 문서 안의 **옛 숫자 번호**가 고객사 ID 로 저장되던 것 (339번이 이렇게 끊겼다)
+ *    · 이름과 번호가 서로 다른 업체를 가리킨 채 저장되던 것
+ *    · 병합되어 목록에서 감춘 옛 업체 번호가 다시 들어가는 것
+ *
+ *  어떻게 하는가
+ *    저장 직전에 **한 곳에서** 거른다. 지우는 쪽으로는 기본이 "그대로 두기" 다 —
+ *    연결을 끊는 것은 직원이 분명히 "끊겠다" 고 답했을 때(opts.unlink)만 한다.
+ *
+ *  ⚠️ 신규 제안서의 임시저장은 그대로 자유롭다 — 번호가 없으면 아무것도 따지지 않는다 (§40).
+ *  ⚠️ 업체 목록을 아직 못 받았으면 "없는 업체" 라고 단정하지 않는다 (조회 실패 ≠ 0건).
+ *  @returns {{ok:true, patch:object, unlinked:boolean}|{ok:false, message:string}}
+ */
+function guardClientLink(before, patch, clients, opts) {
+  const o = opts || {};
+  const next = Object.assign({}, patch || {});
+  const 있는가 = (k) => Object.prototype.hasOwnProperty.call(next, k);
+  if (!있는가("clientId") && !있는가("clientName")) return { ok: true, patch: next, unlinked: false };
+
+  const list = Array.isArray(clients) ? clients : [];
+  const 옛번호 = String((before && before.clientId) || "").trim();
+  const 새번호 = 있는가("clientId") ? String(next.clientId == null ? "" : next.clientId).trim() : 옛번호;
+  const 새이름 = 있는가("clientName")
+    ? String(next.clientName == null ? "" : next.clientName).trim()
+    : String((before && before.clientName) || "").trim();
+
+  /* ① 연결을 지우려는 저장 — 분명히 "끊겠다" 고 답했을 때만 끊는다 */
+  if (새번호 === "" && 옛번호 !== "") {
+    if (o.unlink === true) {
+      next.clientId = "";
+      next.clientUnlinkedAt = nowDateTimeStr();
+      if (o.actor) next.clientUnlinkedBy = String(o.actor);
+      return { ok: true, patch: next, unlinked: true };
+    }
+    delete next.clientId;                     // ★ 기존 연결을 그대로 둔다
+    return { ok: true, patch: next, unlinked: false };
+  }
+
+  /* ② 바뀌지 않은 번호는 아예 보내지 않는다 (쓸데없이 덮어쓰지 않는다) */
+  if (있는가("clientId") && 새번호 === 옛번호) delete next.clientId;
+
+  if (새번호 === "") return { ok: true, patch: next, unlinked: false };
+
+  /* ③ 옛 임시 번호(숫자)는 저장하지 않는다 */
+  if (isTempClientId(새번호)) {
+    return { ok: false, message:
+      "고객사 번호가 옛 임시 번호(숫자)입니다. 화면을 새로고침한 뒤 업체를 다시 골라 주세요.\n(이대로 저장하면 파트너센터에 연결되지 않습니다)" };
+  }
+
+  /* ④ 등록된 업체인가 — 목록을 받지 못했으면 따지지 않는다 */
+  if (list.length === 0) return { ok: true, patch: next, unlinked: false };
+  const 업체 = list.find((c) => clientDocId(c) === 새번호);
+  if (!업체) {
+    return { ok: false, message:
+      "그 고객사 번호에 해당하는 업체를 찾지 못했습니다. 고객사명 칸에서 **목록에 있는 업체를 골라** 주세요.\n(이름만 입력한 상태로는 연결되지 않습니다)" };
+  }
+  if (업체.mergedInto) {
+    return { ok: false, message:
+      "병합되어 더 이상 쓰지 않는 옛 업체입니다. 대표 업체를 다시 골라 주세요." };
+  }
+  /* ⑤ 이름과 번호가 어긋난 채로 저장하지 않는다 */
+  const 업체이름 = String(업체.name || "").trim();
+  if (새이름 !== "" && 업체이름 !== "" && 새이름 !== 업체이름) {
+    return { ok: false, message:
+      `입력한 고객사명("${새이름}")과 연결된 업체("${업체이름}")가 다릅니다.\n\n업체를 다시 고르거나, 연결을 끊고 저장할지 확인해 주세요.` };
+  }
+  return { ok: true, patch: next, unlinked: false };
 }
 
 /** 공개·미공개를 서버에 맡긴다 — 브라우저는 발송본 번호와 공개 여부만 보낸다 (지시서 §39) */
@@ -10148,7 +10364,10 @@ function ProposalEditStage({ draftItems, setDraftItems, removeDraftItem, clientI
               value={clientInfo.clientName}
               disabled={readOnly}
               className={inputCls}
-              onChange={(v) => setClientInfo({ ...clientInfo, clientName: v, clientId: "" })} // 직접 타이핑하면 기존 연결 해제
+              /* ★ 직접 타이핑해도 기존 연결(고객사 ID)을 **지우지 않는다** — 오타 한 글자에
+                 연결이 끊기던 자리다 (2026-12-22 저장 안정성 지시서 2항 §38).
+                 이름이 연결된 업체와 달라지면 저장할 때 한 번 묻고, 그때만 끊는다. */
+              onChange={(v) => setClientInfo({ ...clientInfo, clientName: v })}
               onPick={(c) => setClientInfo({
                 ...clientInfo,
                 clientName: c.name || "",
@@ -10158,6 +10377,21 @@ function ProposalEditStage({ draftItems, setDraftItems, removeDraftItem, clientI
                 clientId: clientDocId(c), // 고객 관리 이력 연동
               })}
             />
+            {/* 지금 어느 업체에 연결돼 있는지 보여 준다 — 이름만 고쳐 어긋난 상태를 눈으로 알 수 있게 */}
+            {(() => {
+              const 번호 = String(clientInfo.clientId || "").trim();
+              if (!번호) return null;
+              const 연결 = (clientsList || []).find((c) => clientDocId(c) === 번호);
+              if (!연결) return <div className="mt-1 text-[11px] text-amber-600">⚠️ 연결된 업체를 목록에서 찾지 못했습니다. 업체를 다시 골라 주세요.</div>;
+              const 다름 = String(연결.name || "").trim() !== String(clientInfo.clientName || "").trim();
+              return (
+                <div className={"mt-1 text-[11px] " + (다름 ? "text-amber-600" : "text-slate-400")}>
+                  {다름
+                    ? `⚠️ 지금 연결된 업체는 "${연결.name}" 입니다. 저장할 때 연결을 끊을지 확인합니다.`
+                    : `🔗 연결된 업체: ${연결.name}`}
+                </div>
+              );
+            })()}
           </Field>
           <Field label="담당자명"><input disabled={readOnly} className={inputCls + (readOnly ? " bg-slate-50 text-slate-500" : "")} value={clientInfo.contact} onChange={(e) => setClientInfo({ ...clientInfo, contact: e.target.value })} placeholder="예: 홍길동" /></Field>
           <Field label="문의 채널">
@@ -17993,10 +18227,23 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
      opts.toast를 주면 기본 문구 대신 그 문구를 띄운다. 반환값은 실제 저장된 fullPatch. */
   const savePreviewEdits = async (id, patch, previewMode, opts) => {
     const actorName = (roleUser && roleUser.displayName) || "알 수 없음";
-    const fullPatch = { ...patch, updatedAt: nowDateTimeStr(), updatedBy: actorName };
     const collectionName = previewMode === "invoice" ? COLLECTIONS.invoices : COLLECTIONS.proposals;
     const setList = previewMode === "invoice" ? setInvoiceList : setProposalList;
     const setPreviewState = previewMode === "invoice" ? setInvoiceData : setPdfData;
+    const 목록 = previewMode === "invoice" ? invoiceList : proposalList;
+    const before = 목록.find((x) => x.id === id) || null;
+
+    /* ★ 고객사 연결 보호 — 저장 **직전에 한 곳에서** 거른다 (2026-12-22 지시서 2항).
+       · 빈 고객사 ID 가 함께 저장되어 연결이 끊기는 일을 막는다 (기본은 "그대로 두기")
+       · 옛 임시 번호·없는 업체·병합된 옛 업체·이름 불일치는 저장하지 않는다 */
+    const 판정 = guardClientLink(before, patch, clientsList, { unlink: !!(opts && opts.unlink), actor: actorName });
+    if (!판정.ok) {
+      window.alert(판정.message);
+      setToast("고객사 연결을 확인해 주세요 — 저장하지 않았습니다.");
+      return null;
+    }
+
+    const fullPatch = { ...판정.patch, updatedAt: nowDateTimeStr(), updatedBy: actorName };
     setList((prev) => prev.map((x) => (x.id === id ? { ...x, ...fullPatch } : x)));
     setPreviewState((prev) => (prev && prev.id === id ? { ...prev, ...fullPatch } : prev));
     try {
@@ -18004,9 +18251,35 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       setToast((opts && opts.toast) || (previewMode === "invoice" ? "✅ 성공적으로 저장되었습니다." : "✅ 해당 제안서가 제안서 관리목록에 추가되었습니다."));
     } catch (e) {
       console.error(e);
-      setToast("저장 중 오류가 발생했습니다. (화면에는 반영됨)");
+      /* ★ 저장이 실패했으면 화면도 되돌린다 — 저장되지 않은 값을 저장된 것처럼 보이면 안 된다 */
+      if (before) {
+        setList((prev) => prev.map((x) => (x.id === id ? before : x)));
+        setPreviewState((prev) => (prev && prev.id === id ? { ...prev, ...before } : prev));
+      }
+      setToast("⚠️ 저장하지 못했습니다: " + ((e && e.message) || "알 수 없는 오류"));
+      return null;
     }
     return fullPatch;
+  };
+
+  /** 고객사명을 직접 고쳐 **연결된 업체와 이름이 달라졌을 때만** 한 번 묻는다 (지시서 2항 §39).
+   *  @returns true = 연결을 끊고 저장 · false = 물을 일이 없음(연결 유지) · "중단" = 저장하지 않음 */
+  const 연결해제확인 = (id, info) => {
+    const 원본 = proposalList.find((x) => x.id === id) || null;
+    const 옛번호 = String((원본 && 원본.clientId) || "").trim();
+    if (!옛번호) return false;                                   // 연결이 없으면 끊을 것도 없다
+    const 지금번호 = String((info && info.clientId) || "").trim();
+    if (지금번호 !== 옛번호) return false;                        // 업체를 다시 골랐다 — 그 판정은 저장 창구가 한다
+    const 업체 = clientsList.find((c) => clientDocId(c) === 옛번호);
+    if (!업체) return false;                                     // 목록을 못 받았거나 찾지 못함 — 저장 창구에서 다시 본다
+    const 업체이름 = String(업체.name || "").trim();
+    const 입력이름 = String((info && info.clientName) || "").trim();
+    if (!업체이름 || !입력이름 || 업체이름 === 입력이름) return false;
+    const 답 = window.confirm(
+      `고객사명을 "${입력이름}" 으로 고치셨습니다. 지금 연결된 업체는 "${업체이름}" 입니다.\n\n` +
+      `[확인] 업체 연결을 끊고 입력하신 이름으로 저장합니다. (파트너센터 연결이 해제됩니다)\n` +
+      `[취소] 저장하지 않습니다. 고객사명 칸에서 등록된 업체를 다시 골라 주세요.`);
+    return 답 ? true : "중단";
   };
   // 제안서를 기반으로 인보이스를 발행 — 품목/수량/단가/고객사 정보를 100% 그대로 가져오고, 미리보기를 바로 띄운다(버튼 한 번으로 자동입력)
   const [invoiceEditProposal, setInvoiceEditProposal] = useState(null);
@@ -18566,36 +18839,69 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
   // 나중에 옛 이름으로 제안서가 또 저장되면 업체가 중복 생성되는 문제가 있었음 — 그래서 상호변경시 연관 데이터를 함께 동기화(Cascade Update)한다.
   const updateClientRecord = async (id, patch) => {
     const oldClient = clientsList.find((c) => c.id === id);
+    const 문서번호 = clientDocId(oldClient) || (typeof id === "string" ? id.trim() : "");
+    const 새이름 = patch && patch.name ? String(patch.name).trim() : "";
+    const 이름바뀜 = !!(새이름 && oldClient && 새이름 !== String(oldClient.name || "").trim());
+
+    /* 상호 말고 다른 칸(연락처·메모·태그 등)은 전과 같이 바로 저장한다 */
+    const 나머지 = {};
+    Object.keys(patch || {}).forEach((k) => { if (k !== "name") 나머지[k] = patch[k]; });
+
     /* ★ 저장이 **끝난 뒤에** 화면을 바꾼다 — 저장되지 않은 값을 저장된 것처럼 보이면 안 된다
        (2026-12-22 지시서 4항). 실패하면 화면은 그대로 두고 이유를 알린다. */
-    if (FIREBASE_ENABLED) {
+    if (FIREBASE_ENABLED && Object.keys(나머지).length > 0) {
       try {
-        await fsUpdate(COLLECTIONS.clients, id, patch);
+        await fsUpdate(COLLECTIONS.clients, id, 나머지);
       } catch (e) {
         console.error(e);
         setToast("⚠️ 저장하지 못했습니다: " + ((e && e.message) || "알 수 없는 오류") + " 다시 시도해 주세요.");
         return;
       }
     }
-    setClientsList((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
 
-    if (patch.name && oldClient && patch.name.trim() && patch.name !== oldClient.name) {
-      const oldName = oldClient.name;
-      const newName = patch.name;
-      const affectedProposals = proposalList.filter((p) => p.clientName === oldName);
-      const affectedSamples = sampleList.filter((s) => s.clientName === oldName);
-      setProposalList((prev) => prev.map((p) => (p.clientName === oldName ? { ...p, clientName: newName } : p)));
-      setSampleList((prev) => prev.map((s) => (s.clientName === oldName ? { ...s, clientName: newName } : s)));
-      for (const p of affectedProposals) {
-        try { if (FIREBASE_ENABLED && typeof p.id === "string") await fsUpdate(COLLECTIONS.proposals, p.id, { clientName: newName }); } catch (e) { console.error(e); }
+    if (!이름바뀜) {
+      if (FIREBASE_ENABLED && !Object.keys(나머지).length && 새이름) {
+        /* 이름을 보냈지만 실제로 같은 값이면 아무것도 쓰지 않는다 */
+        setToast("✅ 바뀐 내용이 없습니다.");
+        return;
       }
-      for (const s of affectedSamples) {
-        try { if (FIREBASE_ENABLED && typeof s.id === "string") await fsUpdate(COLLECTIONS.samples, s.id, { clientName: newName }); } catch (e) { console.error(e); }
-      }
-      setToast("✅ 업체 상호 및 연관 제안서 데이터가 정상적으로 동기화 수정되었습니다.");
-    } else {
+      setClientsList((prev) => prev.map((c) => (c.id === id ? { ...c, ...나머지 } : c)));
       setToast("✅ 성공적으로 수정되었습니다.");
+      return;
     }
+
+    /* ═══ 상호 변경 — 연쇄 수정이 따라오므로 **서버 창구**에서 한다 (2026-12-22 지시서 3항 §63) ═══
+       · 브라우저가 제안서·인보이스·샘플·업무지시를 하나씩 바꾸던 길을 닫는다.
+       · 서버가 한 건씩 **지금 값을 다시 읽어** 옛 이름일 때만 바꾸므로, 그 사이 다른 직원이
+         고친 내용을 덮어쓰지 않는다. 하나라도 남으면 완료로 처리하지 않는다. */
+    if (!문서번호 || isTempClientId(문서번호)) {
+      setToast("⚠️ 이 업체의 문서 번호를 확인하지 못했습니다. 새로고침한 뒤 다시 해 주세요.");
+      return;
+    }
+    try { await ensureFreshBuild("업체 상호 변경"); }
+    catch (e) { setToast("⚠️ " + ((e && e.message) || "새 버전이 배포되었습니다.")); return; }
+
+    const 미리 = await callClientRename(문서번호, 새이름, "", true);
+    if (!미리.ok) { setToast("⚠️ " + (미리.message || "상호를 바꿀 수 없습니다.")); return; }
+    const 건수 = Object.keys(미리.counts || {}).map((k) => `${k} ${미리.counts[k]}건`).join(" · ");
+    const 답 = window.confirm(
+      `업체 상호를 "${미리.oldName}" → "${새이름}" 으로 바꿉니다.\n\n` +
+      `함께 바뀌는 자료: ${건수 || "없음"}\n` +
+      (미리.note ? `\n⚠️ ${미리.note}\n` : "") +
+      `\n금액·수량·품목·진행 상태는 바뀌지 않습니다. 진행할까요?`);
+    if (!답) return;
+
+    const r = await callClientRename(문서번호, 새이름, "업체관리에서 상호 변경", false);
+    /* 서버가 바꿨으므로 화면은 **다시 불러와서** 맞춘다 (화면에서 지어내지 않는다) */
+    [COLLECTIONS.clients, COLLECTIONS.proposals, COLLECTIONS.invoices, COLLECTIONS.samples, COLLECTIONS.tasks]
+      .forEach((c) => { try { fsRefreshCollection(c); } catch (e) {} });
+    if (!r.ok) {
+      window.alert((r.message || "상호 변경을 끝내지 못했습니다.") +
+        (r.바꿈 !== undefined ? `\n\n바꾼 자료 ${r.바꿈}건 · 건너뛴 자료 ${r.건너뜀 || 0}건 · 읽지 못한 자료 ${r.못읽음 || 0}건` : ""));
+      setToast("⚠️ 상호 변경이 완료되지 않았습니다.");
+      return;
+    }
+    setToast(`✅ 업체 상호를 바꾸고 연관 자료 ${r.바꿈}건을 함께 수정했습니다.`);
   };
   /* ★ 업체 삭제 안전장치 (2026-12-22 지시서 5항)
        지금까지는 번호가 어긋나 삭제가 **실제로는 실행되지 않았다.** 번호를 바로잡는 순간
@@ -20115,6 +20421,9 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       const 확인 = checkClientBeforeConfirm(doc, clientsList);
       if (!확인.ok) { window.alert("발송본을 확정하지 않았습니다.\n\n" + 확인.message); return null; }
     }
+    /* ★ 옛 화면에서는 확정하지 않는다 — 발송본은 되돌릴 수 없다 (2026-12-22 지시서 1항) */
+    try { await ensureFreshBuild("발송본 확정"); }
+    catch (e) { window.alert((e && e.message) || "새 버전이 배포되었습니다."); return null; }
     const snapshot = buildDocSnapshot(doc, {
       supplierLogo: supplierLogo,
       /* 제안서 확정본에만 인사말·거래조건·공급자 정보를 얼린다 (5차 지시서 §2).
@@ -22153,9 +22462,15 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
                 proposalTitle, itemSummary, totalAmount, totalCbm, items: draftItems,
                 reviewStatus: nextReviewStatus,
               };
+              /* ★ 고객사명을 직접 고쳐 **등록된 업체와 달라진** 경우에만 한 번 묻는다.
+                 묻지 않으면 기존 연결은 그대로 유지된다 (오타로 연결이 끊기지 않는다). */
+              const unlink = 연결해제확인(editingProposalId, clientInfo);
+              if (unlink === "중단") return;
               const saved = await savePreviewEdits(editingProposalId, patch, "proposal", {
+                unlink: unlink === true,
                 toast: returnToList ? "제안서가 성공적으로 수정되었습니다." : (isAdmin ? "최종 승인되어 저장되었습니다. (같은 제안번호로 갱신됨)" : "수정사항이 저장되어 대표님 검토 요청되었습니다."),
               });
+              if (!saved) return;     // 저장되지 않았으면 화면·목록을 건드리지 않는다
               setEditingProposalHistory((prev) => ({ ...(prev || {}), updatedAt: saved.updatedAt, updatedBy: saved.updatedBy }));
               // 하단 [💾 수정 후 저장]으로 저장한 경우에만 편집 상태를 정리하고 제안서 관리 목록으로 복귀한다.
               // (미리보기 모달의 저장 버튼은 그 자리에 머무르는 기존 동작을 유지)
@@ -22175,6 +22490,10 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
               proposalTitle, itemSummary, totalAmount, totalCbm,
               items: draftItems, validUntil: addDays(30),
             };
+            /* ★ 새 제안서도 **잘못된 고객사 번호로는** 만들지 않는다 (옛 임시 번호·병합된 옛 업체·이름 불일치).
+               번호가 비어 있으면 아무것도 따지지 않는다 — 임시저장은 전처럼 자유롭다 (지시서 2항 §40). */
+            const 새판정 = guardClientLink(null, record, clientsList, {});
+            if (!새판정.ok) { window.alert(새판정.message); setToast("고객사 연결을 확인해 주세요 — 저장하지 않았습니다."); return; }
             setProposalList((prev) => [{ id: Date.now(), ...record }, ...prev]); // 즉시 화면 반영 (로컬 캐시)
             upsertClientRecord(clientInfo);
             try {
@@ -23860,5 +24179,8 @@ function Root() {
   }
   return <App currentUser={user} onLogout={handleFullLogout} roleUser={roleUser} accounts={accounts} onSaveAccount={saveAccount} onDeleteAccount={deleteAccount} />;
 }
+
+/* 새 버전이 배포되면 알려 준다 — 스스로 새로고침하지 않는다 (작성 중인 내용 보호) */
+startVersionWatch();
 
 ReactDOM.createRoot(document.getElementById("root")).render(<Root />);

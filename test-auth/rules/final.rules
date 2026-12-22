@@ -27,6 +27,90 @@ service cloud.firestore {
         && request.auth.token.provider == 'cosmepack-staff';
     }
 
+    /* ═══ 업체 연결 보호 (2026-12-22 저장 안정성 지시서 1항·2항) ═══
+     *
+     *  왜 필요한가
+     *    이 화면은 한 번 열면 계속 떠 있다. 새 버전을 배포해도 **이미 열려 있는 탭은
+     *    옛 코드를 그대로 돌린다.** 그래서 화면 안내만으로는 구버전을 막지 못한다.
+     *    실제로 12월 22일, 이미 없앤 옛 병합 기능이 자료 14건의 업체명을 바꿨다.
+     *
+     *  어떻게 막는가
+     *    새 프로그램은 저장할 때마다 _wv 칸을 **서버 시각**으로 찍는다.
+     *    옛 탭에는 그 코드가 없어 칸을 만들지 못하고, 문서에 남아 있던 옛 값은
+     *    저장 시각과 다르다. 그래서 아래 조건을 통과하지 못한다.
+     *
+     *  ⚠️ 모든 저장에 요구하지 않는다. **업체 연결(업체명·고객사 ID)을 바꾸는 저장**에만
+     *     요구한다 — 금액·수량·품목·진행 상태 같은 일상 업무는 전과 똑같이 저장된다.
+     *  ⚠️ 서버 창구(/api/…)는 서버 자격증명으로 쓰므로 이 규칙을 거치지 않는다.
+     */
+    function freshApp() {
+      return request.resource.data._wv == request.time;
+    }
+    function fieldOf(data, key) {
+      return key in data ? data[key] : '';
+    }
+    /* 업체 연결을 건드리는 저장인가 */
+    function linkChanged() {
+      return fieldOf(request.resource.data, 'clientName') != fieldOf(resource.data, 'clientName')
+          || fieldOf(request.resource.data, 'clientId')   != fieldOf(resource.data, 'clientId');
+    }
+    /* 있던 고객사 ID 를 **지우는** 저장인가 */
+    function linkCleared() {
+      return fieldOf(resource.data, 'clientId') != ''
+          && fieldOf(request.resource.data, 'clientId') == '';
+    }
+    /* 끊겠다고 분명히 적었는가 (직원이 확인 창에서 "끊는다" 를 고른 경우에만 적힌다) */
+    function unlinkMarked() {
+      return fieldOf(request.resource.data, 'clientUnlinkedAt')
+          != fieldOf(resource.data, 'clientUnlinkedAt');
+    }
+    /* 새로 넣는 고객사 ID 가 옛 임시 번호(숫자)는 아닌가 — 기존 값은 그대로 둔다 */
+    function idLooksRight() {
+      return fieldOf(request.resource.data, 'clientId') == fieldOf(resource.data, 'clientId')
+          || fieldOf(request.resource.data, 'clientId') == ''
+          || (request.resource.data.clientId is string
+              && !request.resource.data.clientId.matches('^[0-9]+([.][0-9]+)?$'));
+    }
+    function newIdLooksRight() {
+      return !('clientId' in request.resource.data)
+          || request.resource.data.clientId == ''
+          || (request.resource.data.clientId is string
+              && !request.resource.data.clientId.matches('^[0-9]+([.][0-9]+)?$'));
+    }
+    function linkSafe() {
+      return (!linkChanged() || freshApp())
+          && (!linkCleared() || unlinkMarked())
+          && idLooksRight();
+    }
+
+    /* 업체를 가리키는 업무 자료 — 읽기·만들기·지우기는 전과 같고,
+       **업체 연결을 바꾸는 수정**만 위 조건을 통과해야 한다.
+       ⚠️ 발송본(doc_versions)·PDF·공개 기록은 여기 없다 — 건드리지 않는다. */
+    match /proposals/{doc=**} {
+      allow read: if isStaff();
+      allow create: if isStaff() && newIdLooksRight();
+      allow update: if isStaff() && linkSafe();
+      allow delete: if isStaff();
+    }
+    match /invoices/{doc=**} {
+      allow read: if isStaff();
+      allow create: if isStaff() && newIdLooksRight();
+      allow update: if isStaff() && linkSafe();
+      allow delete: if isStaff();
+    }
+    match /samples/{doc=**} {
+      allow read: if isStaff();
+      allow create: if isStaff() && newIdLooksRight();
+      allow update: if isStaff() && linkSafe();
+      allow delete: if isStaff();
+    }
+    match /task_assignments/{doc=**} {
+      allow read: if isStaff();
+      allow create: if isStaff() && newIdLooksRight();
+      allow update: if isStaff() && linkSafe();
+      allow delete: if isStaff();
+    }
+
     /* 직원 명단 — 직원은 읽기만. 등록·수정·사용중지는 모두 서버를 거친다.
        (예전에는 누구나 여기 role 을 admin 으로 고칠 수 있었다) */
     match /accounts/{doc=**} {
@@ -67,7 +151,11 @@ service cloud.firestore {
           거기서 제안서·인보이스·샘플·병합 이력·파트너센터 연결을 확인한다.
        ⚠️ 등록·수정을 막으면 직원 업무가 멈춘다 — 막는 것은 삭제뿐이다. */
     match /clients/{doc=**} {
-      allow read, create, update: if isStaff();
+      allow read, create: if isStaff();
+      /* 상호(name)를 바꾸는 저장은 **새 프로그램에서만** — 옛 탭의 일괄 변경을 막는다.
+         그 밖의 칸(연락처·메모·태그 등)은 전과 같이 자유롭게 고친다. */
+      allow update: if isStaff()
+        && (fieldOf(request.resource.data, 'name') == fieldOf(resource.data, 'name') || freshApp());
       allow delete: if false;
     }
     match /factories/{doc=**} {
@@ -91,7 +179,11 @@ service cloud.firestore {
         && col != 'client_merges'
         && col != 'clients'
         && col != 'factories'
-        && col != 'products';
+        && col != 'products'
+        && col != 'proposals'
+        && col != 'invoices'
+        && col != 'samples'
+        && col != 'task_assignments';
     }
   }
 }

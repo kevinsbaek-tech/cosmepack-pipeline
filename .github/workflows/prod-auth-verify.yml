@@ -139,6 +139,9 @@ jobs:
       - name: 발송 확정본 구조 시험 (기존)
         run: node tests/test-snapshot.js
 
+      - name: 저장 안정성 시험 (구버전 차단·고객사 연결 보호·연쇄 수정 창구)
+        run: node tests/test-save-safety.js
+
       - name: 되돌림 감지 시험 (기존)
         run: node tests/mutation-check.js
 
