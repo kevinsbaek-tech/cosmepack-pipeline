@@ -64,23 +64,67 @@ service cloud.firestore {
       return fieldOf(request.resource.data, 'clientUnlinkedAt')
           != fieldOf(resource.data, 'clientUnlinkedAt');
     }
-    /* 새로 넣는 고객사 ID 가 옛 임시 번호(숫자)는 아닌가 — 기존 값은 그대로 둔다 */
-    function idLooksRight() {
-      return fieldOf(request.resource.data, 'clientId') == fieldOf(resource.data, 'clientId')
-          || fieldOf(request.resource.data, 'clientId') == ''
-          || (request.resource.data.clientId is string
-              && !request.resource.data.clientId.matches('^[0-9]+([.][0-9]+)?$'));
+    /* ★ _wv 표시가 있다는 **이유만으로 받아 주지 않는다.**
+       브라우저에서 그 칸을 흉내 내더라도 아래 네 가지는 여기서 막힌다 (지시서 2항):
+         · 옛 임시 번호(숫자)나 문서 번호가 아닌 값
+         · 실제로 없는 업체
+         · 병합되어 감춘 옛 업체
+         · 함께 저장되는 업체명이 그 업체의 이름과 다른 경우
+       ⚠️ 업체 문서를 한 번 읽어 확인한다. 고객사 연결을 **바꿀 때만** 읽으므로
+          평소 저장에는 읽기가 늘지 않는다. */
+    function idText() { return fieldOf(request.resource.data, 'clientId'); }
+    function idWas() { return fieldOf(resource.data, 'clientId'); }
+    function nameText() { return fieldOf(request.resource.data, 'clientName'); }
+
+    /* Firestore 문서 번호 모양인가 (옛 임시 번호 1785754837963.8948 은 아니다) */
+    function idIsDocId() {
+      return request.resource.data.clientId is string
+          && request.resource.data.clientId.size() > 0
+          && request.resource.data.clientId.size() < 200
+          && request.resource.data.clientId.matches('^[A-Za-z0-9_-]+$')
+          && !request.resource.data.clientId.matches('^[0-9]+$');
     }
-    function newIdLooksRight() {
+    function linkedClient() {
+      return get(/databases/$(database)/documents/clients/$(request.resource.data.clientId)).data;
+    }
+    /* 실제로 있고, 병합되어 감춘 업체가 아닌가 */
+    function clientUsable() {
+      return exists(/databases/$(database)/documents/clients/$(request.resource.data.clientId))
+          && fieldOf(linkedClient(), 'mergedInto') == '';
+    }
+    /* 함께 저장되는 업체명이 그 업체의 이름과 같은가 */
+    function nameMatches() {
+      return nameText() == ''
+          || fieldOf(linkedClient(), 'name') == ''
+          || fieldOf(linkedClient(), 'name') == nameText();
+    }
+    function linkedClientOk() {
+      return clientUsable() && nameMatches();
+    }
+    /* 고객사 ID 를 **바꾸는** 저장이면 그 업체가 쓸 수 있는 업체인지 본다 */
+    function newLinkOk() {
+      return idText() == idWas() || idText() == '' || (idIsDocId() && linkedClientOk());
+    }
+    /* 업체명을 **바꾸는** 저장이면 연결된 업체의 이름과 어긋나지 않는지 본다 */
+    function nameOk() {
+      return nameText() == fieldOf(resource.data, 'clientName')
+          || idText() == ''
+          || (idIsDocId() && linkedClientOk());
+    }
+    /* 새로 만들 때 — 번호를 넣었다면 **실제로 쓸 수 있는 업체**여야 한다.
+       ⚠️ 여기서는 이름 일치까지 따지지 않는다. 제안서에서 인보이스를 만들 때처럼
+          그때의 업체명을 그대로 들고 오는 정상 업무가 막히면 안 되기 때문이다.
+          (이름이 어긋나는 연결은 화면의 저장 창구가 막고, **고치는 저장**에서는 nameOk 가 막는다) */
+    function createLinkOk() {
       return !('clientId' in request.resource.data)
           || request.resource.data.clientId == ''
-          || (request.resource.data.clientId is string
-              && !request.resource.data.clientId.matches('^[0-9]+([.][0-9]+)?$'));
+          || (idIsDocId() && clientUsable());
     }
     function linkSafe() {
       return (!linkChanged() || freshApp())
           && (!linkCleared() || unlinkMarked())
-          && idLooksRight();
+          && newLinkOk()
+          && nameOk();
     }
 
     /* 업체를 가리키는 업무 자료 — 읽기·만들기·지우기는 전과 같고,
@@ -88,25 +132,25 @@ service cloud.firestore {
        ⚠️ 발송본(doc_versions)·PDF·공개 기록은 여기 없다 — 건드리지 않는다. */
     match /proposals/{doc=**} {
       allow read: if isStaff();
-      allow create: if isStaff() && newIdLooksRight();
+      allow create: if isStaff() && createLinkOk();
       allow update: if isStaff() && linkSafe();
       allow delete: if isStaff();
     }
     match /invoices/{doc=**} {
       allow read: if isStaff();
-      allow create: if isStaff() && newIdLooksRight();
+      allow create: if isStaff() && createLinkOk();
       allow update: if isStaff() && linkSafe();
       allow delete: if isStaff();
     }
     match /samples/{doc=**} {
       allow read: if isStaff();
-      allow create: if isStaff() && newIdLooksRight();
+      allow create: if isStaff() && createLinkOk();
       allow update: if isStaff() && linkSafe();
       allow delete: if isStaff();
     }
     match /task_assignments/{doc=**} {
       allow read: if isStaff();
-      allow create: if isStaff() && newIdLooksRight();
+      allow create: if isStaff() && createLinkOk();
       allow update: if isStaff() && linkSafe();
       allow delete: if isStaff();
     }

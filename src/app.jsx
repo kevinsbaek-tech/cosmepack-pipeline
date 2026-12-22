@@ -651,6 +651,8 @@ const FS_DOCS_BASE = () =>
  *     (문서에 남아 있던 옛 _wv 값은 저장 시각과 달라 통과하지 못한다)
  *  ⚠️ 로그인 세션은 건드리지 않는다. 확인에 실패해도 업무를 막지 않는다.
  * ══════════════════════════════════════════════════════════════════════════ */
+/* 보안 규칙 보강(2026-12-22): _wv 표시가 있다는 이유만으로 받아 주지 않는다 —
+   없는 업체·병합된 옛 업체·이름 불일치는 저장 단계에서도 막는다. (규칙 파일 참고) */
 const APP_BUILD = "__BUILD_STAMP__";          // build.js 가 배포할 때 실제 지문으로 바꾼다
 const APP_VERSION_URL = "/version.json";
 const APP_VERSION_EVERY_MS = 5 * 60000;       // 5분마다 확인 (조회량은 수백 바이트)
@@ -1170,7 +1172,7 @@ async function fsAdd(collectionName, data) {
   /* ★ 옛 임시 번호(숫자)는 **새 자료에 옮겨 심지 않는다** (2026-12-22 저장 안정성 지시서 2항).
      이미 잘못된 번호가 든 제안서에서 인보이스를 만들어도 그 번호가 따라붙지 않는다.
      (저장 단계의 보안 규칙도 같은 값을 거부한다 — 여기서 미리 비워 업무가 막히지 않게 한다) */
-  if (payload.clientId !== undefined && isTempClientId(payload.clientId)) payload.clientId = "";
+  if (payload.clientId !== undefined && /^[0-9]+(\.[0-9]+)?$/.test(String(payload.clientId).trim())) payload.clientId = "";
   if (!payload.createdAt) payload.createdAt = new Date().toISOString(); // 정렬 기준 칸은 항상 보장
   payload._serverCreatedAt = { __serverTime: true };                    // 서버 시각으로 채운다
   const id = fsNewId();

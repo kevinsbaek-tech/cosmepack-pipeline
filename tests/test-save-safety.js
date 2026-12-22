@@ -97,6 +97,19 @@ function cutNamed(src, name) {
   ok("★★업체 상호 변경도 새 프로그램에서만 된다",
     /'name'\) == fieldOf\(resource\.data, 'name'\) \|\| freshApp\(\)/.test(블록("clients")));
   ok("★업체 삭제 금지는 그대로다", /allow delete: if false;/.test(블록("clients")));
+
+  /* ★★ _wv 표시가 있다는 **이유만으로** 받아 주지 않는다 (게시 전 보강) */
+  ok("★★표시가 있어도 업체 문서를 직접 확인한다",
+    /function clientUsable\(\)[\s\S]{0,400}exists\(\/databases\/\$\(database\)\/documents\/clients\/\$\(request\.resource\.data\.clientId\)\)/.test(규칙코드));
+  ok("★★병합된 옛 업체로는 연결하지 못한다", /fieldOf\(linkedClient\(\), 'mergedInto'\) == ''/.test(규칙코드));
+  ok("★★이름과 번호가 어긋나면 막는다", /fieldOf\(linkedClient\(\), 'name'\) == nameText\(\)/.test(규칙코드));
+  ok("★★문서 번호 모양이 아닌 값은 막는다",
+    /function idIsDocId\(\)[\s\S]{0,400}matches\('\^\[A-Za-z0-9_-\]\+\$'\)/.test(규칙코드));
+  ok("★★번호를 바꿀 때와 이름을 바꿀 때 모두 확인한다",
+    /function linkSafe\(\)[\s\S]{0,300}newLinkOk\(\)[\s\S]{0,60}nameOk\(\)/.test(규칙코드));
+  ok("★★새로 만들 때도 확인한다", /allow create: if isStaff\(\) && createLinkOk\(\);/.test(규칙코드));
+  ok("★번호를 바꾸지 않는 저장은 업체 문서를 읽지 않는다 (평소 조회량 그대로)",
+    /function newLinkOk\(\)[\s\S]{0,200}idText\(\) == idWas\(\) \|\| idText\(\) == ''/.test(규칙코드));
   ok("★읽기·만들기는 전과 같이 열려 있다 (업무를 막지 않는다)",
     /allow read: if isStaff\(\);/.test(블록("proposals")) && /allow create: if isStaff\(\)/.test(블록("proposals")));
 }

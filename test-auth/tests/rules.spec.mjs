@@ -299,9 +299,12 @@ await check("★익명을 그냥 통과시키는 조건이 남아 있지 않다"
    ⚠️ 금액·상태 같은 일상 저장은 **그대로 되어야 한다** — 직원 업무를 일괄 차단하지 않는다. */
 await finEnv.withSecurityRulesDisabled(async (c) => {
   const db = c.firestore();
-  await setDoc(doc(db, "proposals", "L1"), { clientName: "옛이름상사", clientId: "cA", totalAmount: 100 });
-  await setDoc(doc(db, "proposals", "L2"), { clientName: "옛이름상사", clientId: "cA" });
-  await setDoc(doc(db, "proposals", "L3"), { clientName: "옛이름상사", clientId: "cA" });
+  await setDoc(doc(db, "clients", "CA"), { name: "옛이름상사" });
+  await setDoc(doc(db, "clients", "CB"), { name: "새이름상사" });
+  await setDoc(doc(db, "clients", "CM"), { name: "병합된업체", mergedInto: "CA" });
+  await setDoc(doc(db, "proposals", "L1"), { clientName: "옛이름상사", clientId: "CA", totalAmount: 100 });
+  await setDoc(doc(db, "proposals", "L2"), { clientName: "옛이름상사", clientId: "CA" });
+  await setDoc(doc(db, "proposals", "L3"), { clientName: "옛이름상사", clientId: "CA" });
   await setDoc(doc(db, "invoices", "L4"), { clientName: "옛이름상사" });
   await setDoc(doc(db, "clients", "CX"), { name: "옛이름상사" });
 });
@@ -314,8 +317,26 @@ await check("★★구버전처럼 표시 없이 업체 상호도 바꾸지 못�
   () => assertFails(setDoc(doc(fDb(finStaff), "clients", "CX"), { name: "새이름상사" }, { merge: true })));
 await check("금액·상태 같은 일상 저장은 표시가 없어도 된다 (업무를 막지 않는다)",
   () => assertSucceeds(setDoc(doc(fDb(finStaff), "proposals", "L1"), { totalAmount: 200, status: "견적제출" }, { merge: true })));
-await check("새 프로그램(서버 시각 표시)에서는 업체명을 바꿀 수 있다",
-  () => assertSucceeds(setDoc(doc(fDb(finStaff), "proposals", "L2"), { clientName: "새이름상사", _wv: serverTimestamp() }, { merge: true })));
+await check("새 프로그램에서 **등록된 업체를 골라** 바꾸는 것은 된다",
+  () => assertSucceeds(setDoc(doc(fDb(finStaff), "proposals", "L2"),
+    { clientName: "새이름상사", clientId: "CB", _wv: serverTimestamp() }, { merge: true })));
+
+/* ★★ _wv 표시가 있다는 이유만으로 받아 주지 않는다 (지시서 2항) */
+await check("★★표시가 있어도 업체명만 바꿔 어긋나게 하지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L1"),
+    { clientName: "엉뚱한이름", _wv: serverTimestamp() }, { merge: true })));
+await check("★★표시가 있어도 없는 업체 번호로는 연결하지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L1"),
+    { clientId: "NOPE", clientName: "아무개", _wv: serverTimestamp() }, { merge: true })));
+await check("★★표시가 있어도 병합된 옛 업체로는 연결하지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L1"),
+    { clientId: "CM", clientName: "병합된업체", _wv: serverTimestamp() }, { merge: true })));
+await check("★★표시가 있어도 이름과 번호가 어긋나면 막힌다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L1"),
+    { clientId: "CB", clientName: "엉뚱한이름", _wv: serverTimestamp() }, { merge: true })));
+await check("고객사 ID 가 없는 제안서의 금액·상태 수정은 그대로 된다",
+  () => assertSucceeds(setDoc(doc(fDb(finStaff), "proposals", "P1"),
+    { totalAmount: 5000, status: "견적제출" }, { merge: true })));
 await check("★★고객사 ID 를 빈 값으로 덮어쓰지 못한다 (끊겠다는 표시가 없으면)",
   () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L3"), { clientId: "", _wv: serverTimestamp() }, { merge: true })));
 await check("끊겠다고 적으면 연결을 끊을 수 있다",
@@ -328,6 +349,10 @@ await check("제안서를 새로 만드는 것은 그대로 된다",
   () => assertSucceeds(setDoc(doc(fDb(finStaff), "proposals", "L9"), { clientName: "새 제안서", clientId: "" })));
 await check("★옛 임시 번호로는 새로 만들지도 못한다",
   () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L8"), { clientName: "x", clientId: "1785754837963.8948" })));
+await check("★병합된 옛 업체로는 새로 만들지도 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L7"), { clientName: "병합된업체", clientId: "CM" })));
+await check("등록된 업체를 골라 새로 만드는 것은 된다",
+  () => assertSucceeds(setDoc(doc(fDb(finStaff), "proposals", "L6"), { clientName: "새이름상사", clientId: "CB" })));
 
 await finEnv.cleanup();
 
