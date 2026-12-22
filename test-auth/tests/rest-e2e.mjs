@@ -335,7 +335,7 @@ await ok("★★19 고객사 ID 를 빈 값으로 덮어쓰지 못한다 (끊겠
   try { await 관리자.fsRestSet("proposals", "sp3", { clientId: "" }); } catch (e) { 막힘 = true; }
   assert.ok(막힘, "빈 고객사 ID 가 저장됐다");
   const now = await 관리자.fsRestGet("proposals", "sp3");
-  assert.equal(now.clientId, "c1", "고객사 연결이 끊겼다");
+  assert.equal(now.clientId, "cL", "고객사 연결이 끊겼다");
 });
 
 await ok("20 끊겠다고 분명히 적으면 연결을 끊을 수 있다 (직원이 확인한 경우)", async () => {

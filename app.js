@@ -475,7 +475,7 @@
     return "https://firestore.googleapis.com";
   };
   const FS_DOCS_BASE = () => FS_HOST() + "/v1/projects/" + firebaseConfig.projectId + "/databases/(default)/documents";
-  const APP_BUILD = "6cf84a7eaeb4";
+  const APP_BUILD = "d81c32259ba3";
   const APP_VERSION_URL = "/version.json";
   const APP_VERSION_EVERY_MS = 5 * 6e4;
   let APP_BUILD_LATEST = "";
@@ -497,7 +497,7 @@
   }
   function isStaleBuild() {
     if (!APP_BUILD_LATEST) return false;
-    if (APP_BUILD === "6cf84a7eaeb4") return false;
+    if (APP_BUILD === "d81c32259ba3") return false;
     return APP_BUILD_LATEST !== APP_BUILD;
   }
   function showUpdateBanner() {
@@ -944,7 +944,7 @@
     if (!db) return { id: "local-" + Date.now(), local: true };
     fsAssertLoaded(collectionName);
     const payload = pruneUndefined({ ...data });
-    if (payload.clientId !== void 0 && isTempClientId(payload.clientId)) payload.clientId = "";
+    if (payload.clientId !== void 0 && /^[0-9]+(\.[0-9]+)?$/.test(String(payload.clientId).trim())) payload.clientId = "";
     if (!payload.createdAt) payload.createdAt = (/* @__PURE__ */ new Date()).toISOString();
     payload._serverCreatedAt = { __serverTime: true };
     const id = fsNewId();

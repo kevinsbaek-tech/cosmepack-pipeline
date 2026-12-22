@@ -1172,7 +1172,7 @@ async function fsAdd(collectionName, data) {
   /* ★ 옛 임시 번호(숫자)는 **새 자료에 옮겨 심지 않는다** (2026-12-22 저장 안정성 지시서 2항).
      이미 잘못된 번호가 든 제안서에서 인보이스를 만들어도 그 번호가 따라붙지 않는다.
      (저장 단계의 보안 규칙도 같은 값을 거부한다 — 여기서 미리 비워 업무가 막히지 않게 한다) */
-  if (payload.clientId !== undefined && isTempClientId(payload.clientId)) payload.clientId = "";
+  if (payload.clientId !== undefined && /^[0-9]+(\.[0-9]+)?$/.test(String(payload.clientId).trim())) payload.clientId = "";
   if (!payload.createdAt) payload.createdAt = new Date().toISOString(); // 정렬 기준 칸은 항상 보장
   payload._serverCreatedAt = { __serverTime: true };                    // 서버 시각으로 채운다
   const id = fsNewId();
