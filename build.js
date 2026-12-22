@@ -107,6 +107,12 @@ if (process.argv.indexOf("--check") >= 0) {
     console.error("app.js 안에 프로그램 지문이 들어가지 않았습니다.");
     process.exit(1);
   }
+  /* ⚠️ 지문 글자는 코드에 **딱 한 번**만 있어야 한다. 두 번 있으면 "지문 === 지문" 같은
+     비교가 생겨 새 버전 판단이 늘 거짓이 된다 (2026-12-23 운영에서 실제로 그랬다). */
+  if (code.split('"' + srcStamp + '"').length - 1 !== 1) {
+    console.error("app.js 안에 프로그램 지문이 두 번 이상 들어갔습니다 — 새 버전 판단이 깨집니다.");
+    process.exit(1);
+  }
   console.log("app.js · index.html · version.json 이 src/app.jsx 와 일치합니다 (" +
     Math.round(code.length / 1024) + "KB, 파일 지문 " + stamp + ", 프로그램 지문 " + srcStamp + ")");
   process.exit(0);

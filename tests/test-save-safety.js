@@ -76,6 +76,19 @@ function cutNamed(src, name) {
   ok("빌드가 지문을 코드와 version.json 에 함께 넣는다",
     /__BUILD_STAMP__/.test(빌드) && /version\.json/.test(빌드));
   ok("★빌드 검사가 지문 불일치를 잡는다", /version\.json 이 src\/app\.jsx 와 맞지 않습니다/.test(빌드));
+  /* ★★ 2026-12-23 운영에서 잡은 것 — 자리표시자를 그대로 비교에 쓰면 빌드가 그 글자까지
+     지문으로 바꿔 "지문 === 지문" 이 되어, 새 버전 안내가 영영 뜨지 않는다. */
+  ok("★★새 버전 판단이 늘 거짓이 되지 않는다 (자리표시자를 비교에 그대로 쓰지 않는다)",
+    !/APP_BUILD === "__BUILD_STAMP__"/.test(화면)
+    && /const APP_BUILD_PLACEHOLDER = \["__BUILD", "STAMP__"\]\.join\("_"\)/.test(화면)
+    && /if \(APP_BUILD === APP_BUILD_PLACEHOLDER\) return false;/.test(화면));
+  ok("★★빌드 검사가 지문이 두 번 들어간 것을 잡는다",
+    /지문이 두 번 이상 들어갔습니다/.test(빌드));
+  ok("★★빌드 결과에 지문이 딱 한 번만 들어간다", (() => {
+    const js = read("app.js");
+    const m = /APP_BUILD = "([0-9a-f]{12})"/.exec(js);
+    return !!m && js.split('"' + m[1] + '"').length - 1 === 1;
+  })());
 }
 
 /* ───────────────────────────────────────────────────────────
