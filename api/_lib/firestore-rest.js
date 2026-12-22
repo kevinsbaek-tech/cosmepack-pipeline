@@ -112,6 +112,13 @@ function makeFirestoreRest(projectId, getToken, fetchImpl, databaseId) {
       return Object.assign({ id }, decodeFields(doc.fields || {}));
     },
 
+    /** 문서 하나를 지운다. **삭제 창구에서만** 쓴다 (2026-12-22 삭제 보안 강화).
+     *  ⚠️ 없는 문서를 지우라고 해도 Firestore 는 성공으로 답한다 — 부르는 쪽에서 먼저 확인한다. */
+    async remove(collection, id) {
+      const res = await doFetch(docUrl(collection, id), { method: "DELETE", headers: await headers() });
+      if (!res.ok && res.status !== 404) throw new FirestoreRestError(res.status, await res.text(), "삭제");
+    },
+
     /** 보낸 칸만 덮어쓴다(merge). 나머지 칸은 그대로 둔다. */
     async patch(collection, id, patch) {
       const keys = Object.keys(patch || {});

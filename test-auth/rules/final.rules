@@ -62,8 +62,25 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    /* 업체·공장·제품 — 직원이 읽고 등록·수정하는 것은 그대로.
+       ⚠️ **삭제만** 막는다. 지우려면 관리자 창구(/api/record-delete)를 거쳐야 하고,
+          거기서 제안서·인보이스·샘플·병합 이력·파트너센터 연결을 확인한다.
+       ⚠️ 등록·수정을 막으면 직원 업무가 멈춘다 — 막는 것은 삭제뿐이다. */
+    match /clients/{doc=**} {
+      allow read, create, update: if isStaff();
+      allow delete: if false;
+    }
+    match /factories/{doc=**} {
+      allow read, create, update: if isStaff();
+      allow delete: if false;
+    }
+    match /products/{doc=**} {
+      allow read, create, update: if isStaff();
+      allow delete: if false;
+    }
+
     /* 그 밖의 업무 자료 — 로그인한 직원만.
-       ⚠️ 규칙은 하나라도 허용하면 허용된다. 그래서 위에서 막은 넷을
+       ⚠️ 규칙은 하나라도 허용하면 허용된다. 그래서 위에서 막은 것들을
           **이 조건 안에서** 다시 빼야 한다. 아래 예외를 지우면 안 된다. */
     match /{col}/{doc=**} {
       allow read, write: if isStaff()
@@ -71,7 +88,10 @@ service cloud.firestore {
         && col != 'staff_secrets'
         && col != 'audit_log'
         && col != 'portal_publishes'
-        && col != 'client_merges';
+        && col != 'client_merges'
+        && col != 'clients'
+        && col != 'factories'
+        && col != 'products';
     }
   }
 }

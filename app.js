@@ -5553,6 +5553,31 @@
     ));
   }
   const PDF_보관_시작일 = "2026-12-19";
+  async function deleteViaServer(kind, id) {
+    const r = await callRecordDelete(kind, id, "화면에서 삭제");
+    if (!r || r.ok !== true) {
+      const 사유 = r && r.check && Array.isArray(r.check.reasons) && r.check.reasons.length ? " (" + r.check.reasons.join(", ") + ")" : "";
+      throw new Error((r && r.message || "지우지 못했습니다") + 사유);
+    }
+    return r;
+  }
+  async function callRecordDelete(kind, id, reason, preview) {
+    const u = auth && auth.currentUser;
+    if (!u) return { ok: false, message: "로그인이 필요합니다." };
+    try {
+      const token = await u.getIdToken();
+      const res = await fetch("/api/record-delete", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + token },
+        body: JSON.stringify({ kind, id, reason: reason || "", preview: preview === true })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { ok: false, message: data.message || "삭제 창구 오류 " + res.status, check: data.check };
+      return data;
+    } catch (e) {
+      return { ok: false, message: "삭제 창구에 연결하지 못했습니다." };
+    }
+  }
   async function callClientMerge(primaryId, subIds, reason, preview) {
     const u = auth && auth.currentUser;
     if (!u) return { ok: false, message: "로그인이 필요합니다." };
@@ -13228,14 +13253,13 @@ SKU: ${p.sku || "-"}
       const idsToDelete = c._mergedIds && c._mergedIds.length > 0 ? c._mergedIds : [clientDocId(c)];
       const 지움 = [];
       for (const id of idsToDelete) {
-        try {
-          if (FIREBASE_ENABLED) await fsDelete(COLLECTIONS.clients, id);
-          지움.push(id);
-        } catch (e) {
-          console.error(e);
-          setToast("⚠️ 지우지 못했습니다: " + (e && e.message || "알 수 없는 오류"));
+        const r = await callRecordDelete("client", id, "업체관리에서 삭제");
+        if (!r || r.ok !== true) {
+          const 사유 = r && r.check && Array.isArray(r.check.reasons) && r.check.reasons.length ? "\n\n" + r.check.reasons.map((x) => "· " + x).join("\n") : "";
+          window.alert("지우지 못했습니다: " + (r && r.message || "알 수 없는 오류") + 사유);
           break;
         }
+        지움.push(id);
       }
       if (지움.length) setClientsList((prev) => prev.filter((x) => !지움.includes(clientDocId(x))));
     };
@@ -13306,7 +13330,7 @@ SKU: ${p.sku || "-"}
       setFactoriesList((prev) => prev.filter((f) => !subs.some((s) => s.id === f.id)));
       for (const f of subs) {
         try {
-          if (FIREBASE_ENABLED && typeof f.id === "string") await fsDelete(COLLECTIONS.factories, f.id);
+          if (FIREBASE_ENABLED) await deleteViaServer("factory", f.id);
         } catch (e) {
           console.error(e);
         }
@@ -13415,7 +13439,7 @@ SKU: ${p.sku || "-"}
       }
       for (const p of subs) {
         try {
-          if (FIREBASE_ENABLED && typeof p.id === "string") await fsDelete(COLLECTIONS.products, p.id);
+          if (FIREBASE_ENABLED) await deleteViaServer("product", p.id);
         } catch (e) {
           console.error(e);
         }
@@ -13469,11 +13493,10 @@ SKU: ${p.sku || "-"}
         return;
       }
       if (!window.confirm(`"${f.name}" 공장을 삭제할까요?`)) return;
-      try {
-        if (FIREBASE_ENABLED) await fsDelete(COLLECTIONS.factories, f.id);
-      } catch (e) {
-        console.error(e);
-        setToast("⚠️ 지우지 못했습니다: " + (e && e.message || "알 수 없는 오류"));
+      const r = await callRecordDelete("factory", f.id, "공장관리에서 삭제");
+      if (!r || r.ok !== true) {
+        const 사유 = r && r.check && Array.isArray(r.check.reasons) && r.check.reasons.length ? "\n\n" + r.check.reasons.map((x) => "· " + x).join("\n") : "";
+        window.alert("지우지 못했습니다: " + (r && r.message || "알 수 없는 오류") + 사유);
         return;
       }
       setFactoriesList((prev) => prev.filter((x) => x.id !== f.id));
@@ -13722,7 +13745,7 @@ SKU: ${p.sku || "-"}
       setProductsList([]);
       for (const p of snapshot) {
         try {
-          if (FIREBASE_ENABLED && typeof p.id === "string") await fsDelete(COLLECTIONS.products, p.id);
+          if (FIREBASE_ENABLED) await deleteViaServer("product", p.id);
         } catch (e) {
           console.error(e);
         }
@@ -13749,7 +13772,7 @@ SKU: ${p.sku || "-"}
       setProductsList((prev) => prev.filter((p) => p.id !== boxHeroProductId).map((p) => p.id === excelProductId ? merged : p));
       try {
         if (FIREBASE_ENABLED && typeof excelProductId === "string") await fsUpdate(COLLECTIONS.products, excelProductId, merged);
-        if (FIREBASE_ENABLED && typeof boxHeroProductId === "string") await fsDelete(COLLECTIONS.products, boxHeroProductId);
+        if (FIREBASE_ENABLED) await deleteViaServer("product", boxHeroProductId);
       } catch (e) {
         console.error(e);
       }
@@ -13784,7 +13807,7 @@ SKU: ${p.sku || "-"}
       setExcelArchiveList([]);
       for (const p of productSnapshot) {
         try {
-          if (FIREBASE_ENABLED && typeof p.id === "string") await fsDelete(COLLECTIONS.products, p.id);
+          if (FIREBASE_ENABLED) await deleteViaServer("product", p.id);
         } catch (e) {
           console.error(e);
         }
@@ -14063,21 +14086,21 @@ SKU: ${p.sku || "-"}
       }
       for (const p of excelProducts) {
         try {
-          if (FIREBASE_ENABLED && typeof p.id === "string") await fsDelete(COLLECTIONS.products, p.id);
+          if (FIREBASE_ENABLED) await deleteViaServer("product", p.id);
         } catch (e) {
           console.error(e);
         }
       }
       for (const f of excelFactories) {
         try {
-          if (FIREBASE_ENABLED && typeof f.id === "string") await fsDelete(COLLECTIONS.factories, f.id);
+          if (FIREBASE_ENABLED) await deleteViaServer("factory", f.id);
         } catch (e) {
           console.error(e);
         }
       }
       for (const c of excelClients) {
         try {
-          if (FIREBASE_ENABLED && typeof c.id === "string") await fsDelete(COLLECTIONS.clients, c.id);
+          if (FIREBASE_ENABLED) await deleteViaServer("client", c.id);
         } catch (e) {
           console.error(e);
         }
@@ -14405,11 +14428,10 @@ SKU: ${p.sku || "-"}
         return;
       }
       if (!window.confirm(`"${p.name}" 제품을 삭제할까요?`)) return;
-      try {
-        if (FIREBASE_ENABLED) await fsDelete(COLLECTIONS.products, p.id);
-      } catch (e) {
-        console.error(e);
-        setToast("⚠️ 지우지 못했습니다: " + (e && e.message || "알 수 없는 오류"));
+      const r = await callRecordDelete("product", p.id, "제품관리에서 삭제");
+      if (!r || r.ok !== true) {
+        const 사유 = r && r.check && Array.isArray(r.check.reasons) && r.check.reasons.length ? "\n\n" + r.check.reasons.map((x) => "· " + x).join("\n") : "";
+        window.alert("지우지 못했습니다: " + (r && r.message || "알 수 없는 오류") + 사유);
         return;
       }
       setProductsList((prev) => prev.filter((x) => x.id !== p.id));
@@ -15002,7 +15024,7 @@ ${sample}${plans.length > 5 ? `
       setProductsList((prev) => prev.filter((p) => !toDelete.some((d) => d.id === p.id)));
       for (const p of toDelete) {
         try {
-          if (FIREBASE_ENABLED && typeof p.id === "string") await fsDelete(COLLECTIONS.products, p.id);
+          if (FIREBASE_ENABLED) await deleteViaServer("product", p.id);
         } catch (e) {
           console.error(e);
         }

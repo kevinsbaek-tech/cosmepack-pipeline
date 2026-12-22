@@ -395,8 +395,53 @@ const 주석뺀 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$
   ok("★★공장·제품도 목록을 확인하지 못하면 지우지 않는다",
     /제품 목록을 확인하지 못했습니다/.test(화면) && /제안서 목록을 확인하지 못했습니다/.test(화면));
   ok("★★공장·제품도 지워진 뒤에 화면에서 뺀다",
-    /await fsDelete\(COLLECTIONS\.factories, f\.id\);[\s\S]{0,260}setFactoriesList\(\(prev\) => prev\.filter/.test(화면)
-    && /await fsDelete\(COLLECTIONS\.products, p\.id\);[\s\S]{0,260}setProductsList\(\(prev\) => prev\.filter/.test(화면));
+    /callRecordDelete\("factory", f\.id[\s\S]{0,400}setFactoriesList\(\(prev\) => prev\.filter/.test(화면)
+    && /callRecordDelete\("product", p\.id[\s\S]{0,400}setProductsList\(\(prev\) => prev\.filter/.test(화면));
+
+  /* 삭제 보안 강화 — 2026-12-22 지시서 6항 */
+  ok("★★★브라우저가 업체·공장·제품을 직접 지우지 않는다 (서버 창구로만)",
+    !/fsDelete\(COLLECTIONS\.clients/.test(화면)
+    && !/fsDelete\(COLLECTIONS\.factories, f\.id\)/.test(화면)
+    && !/fsDelete\(COLLECTIONS\.products, p\.id\)/.test(화면)
+    && /async function callRecordDelete\(/.test(화면));
+  ok("★서버가 막으면 그 사유를 그대로 보여 준다", /r\.check\.reasons/.test(화면));
+  ok("★서버가 막으면 화면에서 빼지 않는다", /if \(!r \|\| r\.ok !== true\)/.test(화면));
+  ok("★★업체 삭제도 서버 창구를 부른다",
+    /const r = await callRecordDelete\("client", id, "업체관리에서 삭제"\);/.test(화면));
+
+  const 삭제창구 = 주석뺀(read("api/record-delete.js"));
+  ok("★★삭제 창구는 관리자만", /caller\.role !== "admin"/.test(삭제창구) && /403/.test(삭제창구));
+  ok("★★참조를 확인하지 못하면 지우지 않는다",
+    /확인하지 못했습니다\. 확인 전에는 지우지 않습니다/.test(삭제창구)
+    && /if \(rows === undefined\) return undefined;/.test(삭제창구));
+  ok("★★업체는 이름과 번호 둘 다로 참조를 본다",
+    /PROPOSALS, "clientName", 이름/.test(삭제창구) && /PROPOSALS, "clientId", id/.test(삭제창구));
+  ok("★★숫자로 저장된 번호도 본다", /countBoth/.test(삭제창구) && /Number\(값\)/.test(삭제창구));
+  ok("★★인보이스·샘플도 본다",
+    /INVOICES, "clientName"/.test(삭제창구) && /SAMPLES, "clientName"/.test(삭제창구));
+  ok("★★병합 이력·과거 번호 근거가 있으면 지우지 않는다",
+    /더하기\("이 업체로 병합된 이력", 병합된것/.test(삭제창구)
+    && /이 업체의 병합·과거 번호 기록이 있습니다/.test(삭제창구)
+    && /legacyId/.test(삭제창구) && /mergedInto/.test(삭제창구));
+  ok("★★파트너센터에 연결된 업체는 지우지 않는다",
+    /LINKS_COLLECTION/.test(삭제창구) && /파트너센터에 연결된 업체입니다/.test(삭제창구));
+  ok("★★공장은 쓰는 제품, 제품은 연결된 제안서를 본다",
+    /PRODUCTS, "factory", 이름/.test(삭제창구) && /proposalIds/.test(삭제창구));
+  ok("★★하나라도 걸리면 지우지 않는다", /if \(!check\.ok\) return send\(res, 409/.test(삭제창구));
+  ok("★확인하기(preview)는 지우지 않는다", /if \(preview\) return send\(res, 200/.test(삭제창구));
+  ok("★옛 임시 번호로는 지우지 않는다", /옛 임시 번호로는 지우지 않습니다/.test(삭제창구));
+  ok("★없는 문서를 지웠다고 하지 않는다", /이미 지워졌거나 찾을 수 없는 자료입니다/.test(삭제창구));
+  ok("★★발송본·PDF·공개 기록은 건드리지 않는다",
+    !/doc_versions|portal_publishes|sha256|sentPdf/i.test(삭제창구));
+  ok("★감사 기록을 남긴다", /kind: "record-delete"/.test(삭제창구));
+
+  const 규칙 = read("test-auth/rules/final.rules");
+  ok("★★규칙에서 업체·공장·제품 삭제를 막는다",
+    (규칙.match(/allow delete: if false;/g) || []).length >= 3);
+  ok("★★등록·수정은 직원이 그대로 할 수 있다",
+    (규칙.match(/allow read, create, update: if isStaff\(\);/g) || []).length >= 3);
+  ok("★★포괄 규칙이 그 셋을 다시 열지 않는다",
+    /col != 'clients'/.test(규칙) && /col != 'factories'/.test(규칙) && /col != 'products'/.test(규칙));
 }
 
 /* ───────────────────────────────────────────────────────────
