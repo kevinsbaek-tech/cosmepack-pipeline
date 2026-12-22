@@ -164,6 +164,36 @@ function makeFirestoreRest(projectId, getToken, fetchImpl, databaseId) {
       return null;
     },
 
+    /**
+     * 한 칸의 값이 같은 문서를 **모두** 찾는다 (업체 병합에서 옮길 자료를 모을 때 쓴다).
+     * ⚠️ limit 로 한 번에 가져올 양을 제한한다. 남은 것은 부른 쪽이 다시 부른다.
+     */
+    async findAllBy(collection, field, value, limit) {
+      const res = await doFetch(root + ":runQuery", {
+        method: "POST",
+        headers: await headers(),
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: collection }],
+            where: { fieldFilter: { field: { fieldPath: field }, op: "EQUAL", value: encode(value) } },
+            limit: Math.max(1, Math.min(500, Number(limit) || 200)),
+          },
+        }),
+      });
+      const text = await res.text();
+      if (!res.ok) throw new FirestoreRestError(res.status, text, "검색");
+      let rows = [];
+      try { rows = JSON.parse(text); } catch (e) { rows = []; }
+      const out = [];
+      for (const r of rows || []) {
+        if (r && r.document && r.document.name) {
+          const id = String(r.document.name).split("/").pop();
+          out.push(Object.assign({ id }, decodeFields(r.document.fields || {})));
+        }
+      }
+      return out;
+    },
+
     /** 새 문서를 만든다(ID 는 Firestore 가 정한다). */
     async create(collection, data) {
       const res = await doFetch(root + "/" + encodeURIComponent(collection), {

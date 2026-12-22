@@ -5526,6 +5526,107 @@
     ));
   }
   const PDF_보관_시작일 = "2026-12-19";
+  async function callClientMerge(primaryId, subIds, reason, preview) {
+    const u = auth && auth.currentUser;
+    if (!u) return { ok: false, message: "로그인이 필요합니다." };
+    try {
+      const res = await fetch("/api/client-merge", {
+        method: "POST",
+        headers: { authorization: "Bearer " + await u.getIdToken(), "content-type": "application/json" },
+        body: JSON.stringify({ primaryId, subIds, reason, preview: preview === true })
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || !j.ok) return { ok: false, message: j && j.message || "처리 실패 HTTP " + res.status, checks: j && j.checks };
+      return j;
+    } catch (e) {
+      return { ok: false, message: "서버에 연결하지 못했습니다." };
+    }
+  }
+  function ClientMergeModal({ items, onDone, onClose }) {
+    const list = Array.isArray(items) ? items : [];
+    const [primaryId, setPrimaryId] = useState(list[0] ? list[0].id : "");
+    const [reason, setReason] = useState("");
+    const [검사, set검사] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [결과, set결과] = useState(null);
+    const [오류, set오류] = useState("");
+    const subIds = list.filter((c) => c.id !== primaryId).map((c) => c.id);
+    const 대표 = list.find((c) => c.id === primaryId) || null;
+    useEffect(() => {
+      set검사(null);
+      set결과(null);
+      set오류("");
+    }, [primaryId]);
+    const 확인하기 = async () => {
+      setBusy(true);
+      set오류("");
+      try {
+        const r = await callClientMerge(primaryId, subIds, reason, true);
+        if (!r.ok) {
+          set오류(r.message || "확인하지 못했습니다.");
+          return;
+        }
+        set검사(r.checks || []);
+      } finally {
+        setBusy(false);
+      }
+    };
+    const 실행하기 = async () => {
+      if (busy) return;
+      const 가능 = (검사 || []).filter((c) => c.ok);
+      if (가능.length === 0) {
+        set오류("병합할 수 있는 업체가 없습니다.");
+        return;
+      }
+      if (!window.confirm(
+        `"${대표 && 대표.name || ""}" 로 ${가능.length}개 업체를 병합합니다.
+
+· 업체명과 고객사 번호가 대표 업체 기준으로 바뀝니다
+· 보조 업체는 지우지 않고 목록에서만 감춥니다
+· 이미 발송한 확정본과 PDF 원본은 바뀌지 않습니다
+· 제안서 공개 여부는 이 작업으로 달라지지 않습니다`
+      )) return;
+      setBusy(true);
+      set오류("");
+      try {
+        const r = await callClientMerge(primaryId, 가능.map((c) => c.subId), reason, false);
+        if (!r.ok) {
+          set오류(r.message || "병합하지 못했습니다.");
+          return;
+        }
+        set결과(r.results || []);
+      } finally {
+        setBusy(false);
+      }
+    };
+    return /* @__PURE__ */ React.createElement("div", { className: "fixed inset-0 bg-black/50 z-[70] flex items-center justify-center p-4", onClick: onClose }, /* @__PURE__ */ React.createElement("div", { className: "bg-white rounded-xl w-full max-w-2xl max-h-[88vh] overflow-hidden flex flex-col", onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { className: "px-5 py-4 border-b border-slate-200 flex items-center justify-between" }, /* @__PURE__ */ React.createElement("h3", { className: "text-sm font-bold text-slate-800" }, "🔗 선택 업체 병합 (", list.length, "개)"), /* @__PURE__ */ React.createElement("button", { onClick: onClose, className: "text-slate-400 hover:text-slate-600 text-xl leading-none" }, "✕")), /* @__PURE__ */ React.createElement("div", { className: "p-5 space-y-4 overflow-y-auto" }, 결과 ? /* @__PURE__ */ React.createElement("div", { className: "space-y-2" }, 결과.map((r) => /* @__PURE__ */ React.createElement("div", { key: r.subId, className: "rounded-lg border p-3 text-xs " + (r.ok ? "border-emerald-200 bg-emerald-50" : "border-rose-200 bg-rose-50") }, /* @__PURE__ */ React.createElement("b", null, r.subName || r.subId), " — ", r.ok ? "병합 완료" : r.message || "실패", r.moved && /* @__PURE__ */ React.createElement("div", { className: "mt-1 text-slate-600" }, Object.entries(r.moved).map(([k, v]) => `${k} ${v}건`).join(" · ")))), /* @__PURE__ */ React.createElement("button", { onClick: onDone, className: "w-full px-3 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-bold" }, "닫기")) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { className: "text-xs font-bold text-slate-700 mb-1.5" }, "② 대표 업체 — 이 업체로 모읍니다"), /* @__PURE__ */ React.createElement("div", { className: "space-y-1.5" }, list.map((c) => /* @__PURE__ */ React.createElement("label", { key: c.id, className: "flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer " + (c.id === primaryId ? "border-[#1E3A8A] bg-[#1E3A8A]/5" : "border-slate-200") }, /* @__PURE__ */ React.createElement("input", { type: "radio", checked: c.id === primaryId, onChange: () => setPrimaryId(c.id) }), /* @__PURE__ */ React.createElement("span", { className: "text-sm font-medium text-slate-800" }, c.name), /* @__PURE__ */ React.createElement("span", { className: "text-[11px] text-slate-500" }, c.channel || ""))))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { className: "text-xs font-bold text-slate-700 mb-1.5" }, "같은 업체라고 보는 근거"), /* @__PURE__ */ React.createElement(
+      "input",
+      {
+        value: reason,
+        onChange: (e) => setReason(e.target.value),
+        placeholder: "예: 사업자등록번호 동일 · 담당자 확인",
+        className: "w-full px-3 py-2 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#1E3A8A]"
+      }
+    ), /* @__PURE__ */ React.createElement("p", { className: "text-[10px] text-slate-400 mt-1" }, "업체명이 같다는 것만으로는 병합하지 않습니다. 적어 두신 근거는 병합 이력에 남습니다.")), /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        onClick: 확인하기,
+        disabled: busy || !primaryId || subIds.length === 0,
+        className: "w-full px-3 py-2 rounded-lg border border-[#1E3A8A]/30 text-[#1E3A8A] text-xs font-bold disabled:opacity-40"
+      },
+      busy ? "확인 중…" : "③ 옮길 자료와 충돌 확인하기"
+    ), Array.isArray(검사) && 검사.map((c) => /* @__PURE__ */ React.createElement("div", { key: c.subId, className: "rounded-lg border p-3 " + (c.ok ? "border-slate-200 bg-slate-50" : "border-amber-300 bg-amber-50") }, /* @__PURE__ */ React.createElement("div", { className: "text-xs font-bold text-slate-800 mb-1.5" }, c.subName, " → ", 대표 && 대표.name), c.compare && /* @__PURE__ */ React.createElement("table", { className: "w-full text-[11px] mb-2" }, /* @__PURE__ */ React.createElement("tbody", null, Object.entries(c.compare).map(([k, v]) => /* @__PURE__ */ React.createElement("tr", { key: k, className: v.같음 ? "text-emerald-700" : "text-slate-600" }, /* @__PURE__ */ React.createElement("td", { className: "py-0.5 pr-2 whitespace-nowrap text-slate-400" }, k), /* @__PURE__ */ React.createElement("td", { className: "py-0.5 pr-2" }, v.대표), /* @__PURE__ */ React.createElement("td", { className: "py-0.5" }, v.보조, v.같음 ? " ✓ 같음" : ""))))), c.counts && /* @__PURE__ */ React.createElement("div", { className: "text-[11px] text-slate-600" }, "옮길 자료 — ", Object.entries(c.counts).map(([k, v]) => `${k} ${v === null ? "확인 못 함" : v + "건"}`).join(" · ")), !c.ok && /* @__PURE__ */ React.createElement("ul", { className: "mt-1.5 space-y-0.5" }, (c.reasons || []).map((r, i) => /* @__PURE__ */ React.createElement("li", { key: i, className: "text-[11px] font-semibold text-amber-900" }, "· ", r))))), 오류 && /* @__PURE__ */ React.createElement("p", { className: "text-[11px] font-semibold text-rose-600" }, 오류), Array.isArray(검사) && /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        onClick: 실행하기,
+        disabled: busy || 검사.filter((c) => c.ok).length === 0,
+        className: "w-full px-3 py-2.5 rounded-lg bg-[#1E3A8A] text-white text-xs font-bold disabled:opacity-40"
+      },
+      "④ 병합 실행 (",
+      검사.filter((c) => c.ok).length,
+      "개)"
+    ), /* @__PURE__ */ React.createElement("p", { className: "text-[10px] text-slate-400 leading-relaxed" }, "보조 업체는 지우지 않고 목록에서만 감춥니다. 이미 발송한 확정본·PDF 원본·SHA-256·발송일은 바뀌지 않으며, 제안서의 공개 여부도 이 작업으로 달라지지 않습니다.")))));
+  }
   const PORTAL_STATE = { 공개: "공개", 미공개: "미공개", 연결확인필요: "연결 확인 필요", 확인불가: "확인 불가" };
   const PORTAL_STATE_STYLE = {
     "공개": "bg-emerald-100 text-emerald-800",
@@ -7556,7 +7657,7 @@ ${body}
     return /* @__PURE__ */ React.createElement("main", { className: "max-w-5xl mx-auto px-6 py-8 pb-28" }, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between mb-4" }, /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-2" }, /* @__PURE__ */ React.createElement("div", { className: "text-xs font-semibold text-slate-400 tracking-wide" }, "3단계 · 제안서 작성 (최종 확인 · 편집)"), readOnly && /* @__PURE__ */ React.createElement("span", { className: "text-[10px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 font-medium" }, "🔒 조회 전용"), !readOnly && isEditingExisting && /* @__PURE__ */ React.createElement("span", { className: "text-[10px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 font-medium" }, "✏️ 수정 중"), historyRecord && /* @__PURE__ */ React.createElement(HistoryBadge, { record: historyRecord })), /* @__PURE__ */ React.createElement("button", { onClick: onBack, className: "text-xs text-slate-500 hover:underline" }, "← 이전 단계(제안가 계산)로")), /* @__PURE__ */ React.createElement(Card, { title: "고객 정보" }, /* @__PURE__ */ React.createElement(Field, { label: "제안서 제목", hint: "예: 300ml/500ml PE 샴푸 용기 공급제안" }, /* @__PURE__ */ React.createElement("input", { disabled: readOnly, className: inputCls + (readOnly ? " bg-slate-50 text-slate-500" : ""), value: clientInfo.proposalTitle, onChange: (e) => setClientInfo({ ...clientInfo, proposalTitle: e.target.value }), placeholder: "제안서 제목을 입력해주세요" })), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-4" }, /* @__PURE__ */ React.createElement(Field, { label: "고객사명", hint: "필수" }, /* @__PURE__ */ React.createElement(
       ClientNameInput,
       {
-        clients: clientsList,
+        clients: clientsList.filter((c) => !(c && c.mergedInto)),
         value: clientInfo.clientName,
         disabled: readOnly,
         className: inputCls,
@@ -8095,7 +8196,7 @@ ${link}
     const phone = (client.managerPhone || client.phone || client.tel || client.contactPhone || "").replace(/[^0-9]/g, "");
     return /* @__PURE__ */ React.createElement("div", { className: "fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4", onClick: onClose }, /* @__PURE__ */ React.createElement("div", { className: "bg-white rounded-xl w-full max-w-lg overflow-hidden flex flex-col", style: { maxHeight: "88vh" }, onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { className: "px-6 py-4 border-b border-slate-200 flex items-center justify-between" }, /* @__PURE__ */ React.createElement("h2", { className: "text-base font-bold text-slate-800" }, "📲 공급계약서 전자서명 발송"), /* @__PURE__ */ React.createElement("button", { onClick: onClose, className: "text-slate-400 hover:text-slate-600 text-xl leading-none" }, "✕")), /* @__PURE__ */ React.createElement("div", { className: "p-6 space-y-3 overflow-y-auto flex-1" }, /* @__PURE__ */ React.createElement("div", { className: "rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs space-y-1" }, /* @__PURE__ */ React.createElement("div", { className: "flex justify-between" }, /* @__PURE__ */ React.createElement("span", { className: "text-slate-500" }, "수신 업체"), /* @__PURE__ */ React.createElement("span", { className: "font-semibold text-slate-800" }, client.name)), /* @__PURE__ */ React.createElement("div", { className: "flex justify-between" }, /* @__PURE__ */ React.createElement("span", { className: "text-slate-500" }, "담당자"), /* @__PURE__ */ React.createElement("span", null, client.contact || "-")), /* @__PURE__ */ React.createElement("div", { className: "flex justify-between" }, /* @__PURE__ */ React.createElement("span", { className: "text-slate-500" }, "연락처"), /* @__PURE__ */ React.createElement("span", null, client.phone || client.tel || client.contactPhone || "미등록"))), /* @__PURE__ */ React.createElement(Field, { label: "서명 링크" }, /* @__PURE__ */ React.createElement("div", { className: "flex gap-2" }, /* @__PURE__ */ React.createElement("input", { readOnly: true, value: link, className: inputCls + " flex-1", onFocus: (e) => e.target.select() }), /* @__PURE__ */ React.createElement("button", { onClick: () => copy(link, "link"), className: "px-3 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-semibold whitespace-nowrap" }, copied === "link" ? "✅ 복사됨" : "링크 복사"))), /* @__PURE__ */ React.createElement(Field, { label: "안내 문구 (카톡·문자 붙여넣기용)" }, /* @__PURE__ */ React.createElement("textarea", { readOnly: true, rows: 16, value: message, className: "w-full text-xs p-2.5 border border-slate-200 rounded-lg resize-y bg-slate-50", onFocus: (e) => e.target.select() })), /* @__PURE__ */ React.createElement("div", { className: "flex gap-2" }, /* @__PURE__ */ React.createElement("button", { onClick: () => copy(message, "msg"), className: "flex-1 px-3 py-2.5 rounded-lg bg-amber-400 text-slate-900 text-sm font-bold" }, copied === "msg" ? "✅ 복사되었습니다" : "💬 안내 문구 전체 복사"), phone && /* @__PURE__ */ React.createElement("a", { href: `sms:${phone}?body=${encodeURIComponent(message)}`, className: "px-3 py-2.5 rounded-lg bg-emerald-600 text-white text-sm font-bold whitespace-nowrap" }, "📩 문자 앱으로")), /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-slate-400" }, "복사한 문구를 카카오톡·문자에 붙여넣어 보내주세요. 고객이 서명을 마치면 이 업체 카드가 자동으로 ", /* @__PURE__ */ React.createElement("b", null, "📜 표준계약서 서명완료"), "로 바뀝니다."))));
   }
-  function ClientsView({ clients, proposals, onBack, onAdd, onUpdate, onDelete, onOpenProposal, onBulkDelete, onMergeClients, isAdmin }) {
+  function ClientsView({ clients, proposals, onBack, onAdd, onUpdate, onDelete, onOpenProposal, onBulkDelete, isAdmin }) {
     const [openClient, setOpenClient] = useState(null);
     const [search, setSearch] = useState("");
     const [showForm, setShowForm] = useState(false);
@@ -8111,7 +8212,7 @@ ${link}
     const PAGE_SIZE = 20;
     const mergedClients = useMemo(() => {
       const map = /* @__PURE__ */ new Map();
-      (Array.isArray(clients) ? clients : []).filter(Boolean).forEach((c) => {
+      (Array.isArray(clients) ? clients : []).filter(Boolean).filter((c) => !c.mergedInto).forEach((c) => {
         const key = (c && c.name || "").trim();
         if (!key) {
           map.set("__unnamed_" + c.id, { ...c, _mergedIds: [c.id] });
@@ -8167,20 +8268,12 @@ ${link}
     } }), editingClient && /* @__PURE__ */ React.createElement(ClientFormModal, { client: editingClient, onClose: () => setEditingClient(null), onSave: (id, patch) => {
       onUpdate(id, patch);
       setEditingClient(null);
-    } }), contractViewClient && /* @__PURE__ */ React.createElement(ClientContractViewModal, { client: contractViewClient, onClose: () => setContractViewClient(null) }), contractSendClient && /* @__PURE__ */ React.createElement(ContractSendModal, { client: contractSendClient, onClose: () => setContractSendClient(null) }), showClientMergeModal && onMergeClients && /* @__PURE__ */ React.createElement(
-      GenericMergeModal,
+    } }), contractViewClient && /* @__PURE__ */ React.createElement(ClientContractViewModal, { client: contractViewClient, onClose: () => setContractViewClient(null) }), contractSendClient && /* @__PURE__ */ React.createElement(ContractSendModal, { client: contractSendClient, onClose: () => setContractSendClient(null) }), showClientMergeModal && isAdmin && /* @__PURE__ */ React.createElement(
+      ClientMergeModal,
       {
-        title: "🔗 선택 업체 병합",
         items: mergedClients.filter((c) => selectedIds.includes(c.id)),
-        getLabel: (c) => c.name,
-        getSubLabel: (c) => `${c.channel || ""} · 견적이력 ${proposals.filter((p) => p.clientName === c.name).length}건`,
-        confirmText: `선택한 ${selectedIds.length}개 업체를 대표 고객사 1개로 병합할까요?
-
-· 대표 업체에 보조 업체의 태그·메모·연락처 정보가 통합됩니다
-· 관련 제안서 / 인보이스 / 샘플의 업체명이 대표 업체명으로 일괄 변경됩니다
-· 보조 업체 데이터는 삭제됩니다 (복구 불가)`,
-        onRun: async (items, primaryId) => {
-          await onMergeClients(items, primaryId);
+        onDone: () => {
+          setShowClientMergeModal(false);
           setSelectedIds([]);
         },
         onClose: () => setShowClientMergeModal(false)
@@ -8198,7 +8291,7 @@ ${link}
       "🗑️ 선택 삭제 (",
       selectedIds.length,
       "개)"
-    ), onMergeClients && /* @__PURE__ */ React.createElement(
+    ), isAdmin && /* @__PURE__ */ React.createElement(
       "button",
       {
         onClick: () => setShowClientMergeModal(true),
@@ -13259,100 +13352,6 @@ SKU: ${p.sku || "-"}
       }
       setToast(`✅ 병합 완료 — 연결 제안서 ${mergedProposalIds.length}건 통합, 참조 이력 ${movedDocs}건을 대표 제품으로 이전했습니다.`);
     };
-    const mergeClients = async (selectedClients, primaryId) => {
-      const primary = selectedClients.find((c) => c.id === primaryId);
-      const subs = selectedClients.filter((c) => c.id !== primaryId);
-      if (!primary || subs.length === 0) return;
-      const subNames = subs.map((c) => c.name);
-      const mergedTags = [.../* @__PURE__ */ new Set([...getClientTags(primary), ...subs.flatMap((c) => getClientTags(c))])];
-      const noteParts = [String(primary.note || "").trim(), ...subs.map((c) => {
-        const t = String(c.note || "").trim();
-        return t ? `[병합: ${c.name}] ${t}` : "";
-      })].filter(Boolean);
-      const mergedNote = [...new Set(noteParts)].join("\n");
-      const seenAtt = /* @__PURE__ */ new Set();
-      const mergedAttachments = [primary, ...subs].flatMap((c) => Array.isArray(c.attachments) ? c.attachments : []).filter((a) => a && !seenAtt.has(a.id || a.name) && seenAtt.add(a.id || a.name));
-      const isEmptyVal = (v) => v === void 0 || v === null || v === "" || Array.isArray(v) && v.length === 0;
-      const FILL_KEYS = ["ceoName", "address", "contact", "managerPhone", "channel", "difficulty"];
-      const filled = {};
-      subs.forEach((c) => {
-        FILL_KEYS.forEach((k) => {
-          if (isEmptyVal(primary[k]) && isEmptyVal(filled[k]) && !isEmptyVal(c[k])) filled[k] = c[k];
-        });
-      });
-      let contractPatch = {};
-      if (!getClientContractState(primary).valid) {
-        const donor = subs.find((c) => getClientContractState(c).valid);
-        if (donor) {
-          contractPatch = {
-            hasValidContract: true,
-            contractSignedAt: donor.contractSignedAt || donor.contractSignedDate || "",
-            contractSignerName: donor.contractSignerName || "",
-            contractSignImage: donor.contractSignImage || donor.contractSignData || "",
-            contractSignData: donor.contractSignData || donor.contractSignImage || "",
-            contractExpireAt: donor.contractExpireAt || ""
-          };
-        }
-      }
-      const patch = { ...filled, ...contractPatch, note: mergedNote, attachments: mergedAttachments, ...buildClientTagPatch(mergedTags) };
-      if (FIREBASE_ENABLED && typeof primaryId === "string") {
-        try {
-          await fsUpdate(COLLECTIONS.clients, primaryId, patch);
-        } catch (e) {
-          console.error(e);
-          setToast("⚠️ 병합에 실패했습니다. 선택한 업체는 그대로 유지됩니다.");
-          return;
-        }
-      }
-      setClientsList((prev) => prev.map((c) => c.id === primaryId ? { ...c, ...patch } : c));
-      const affectedProposals = proposalList.filter((p) => subNames.includes(p.clientName));
-      const affectedInvoices = invoiceList.filter((iv) => subNames.includes(iv.clientName));
-      const affectedSamples = sampleList.filter((s) => subNames.includes(s.clientName));
-      const affectedTasks = (taskList || []).filter((t) => t && subNames.includes(t.clientName));
-      setProposalList((prev) => prev.map((p) => subNames.includes(p.clientName) ? { ...p, clientName: primary.name } : p));
-      setInvoiceList((prev) => prev.map((iv) => subNames.includes(iv.clientName) ? { ...iv, clientName: primary.name } : iv));
-      setSampleList((prev) => prev.map((s) => subNames.includes(s.clientName) ? { ...s, clientName: primary.name } : s));
-      setTaskList((prev) => prev.map((t) => t && subNames.includes(t.clientName) ? { ...t, clientName: primary.name } : t));
-      for (const p of affectedProposals) {
-        try {
-          if (FIREBASE_ENABLED && typeof p.id === "string") await fsUpdate(COLLECTIONS.proposals, p.id, { clientName: primary.name });
-        } catch (e) {
-          console.error(e);
-        }
-      }
-      for (const iv of affectedInvoices) {
-        try {
-          if (FIREBASE_ENABLED && typeof iv.id === "string") await fsUpdate(COLLECTIONS.invoices, iv.id, { clientName: primary.name });
-        } catch (e) {
-          console.error(e);
-        }
-      }
-      for (const s of affectedSamples) {
-        try {
-          if (FIREBASE_ENABLED && typeof s.id === "string") await fsUpdate(COLLECTIONS.samples, s.id, { clientName: primary.name });
-        } catch (e) {
-          console.error(e);
-        }
-      }
-      for (const t of affectedTasks) {
-        try {
-          if (FIREBASE_ENABLED && typeof t.id === "string") await fsUpdate(COLLECTIONS.tasks, t.id, { clientName: primary.name });
-        } catch (e) {
-          console.error(e);
-        }
-      }
-      const allSubIds = subs.flatMap((c) => c._mergedIds && c._mergedIds.length > 0 ? c._mergedIds : [c.id]);
-      setClientsList((prev) => prev.filter((c) => !allSubIds.includes(c.id)));
-      for (const id of allSubIds) {
-        try {
-          if (FIREBASE_ENABLED && typeof id === "string") await fsDelete(COLLECTIONS.clients, id);
-        } catch (e) {
-          console.error(e);
-        }
-      }
-      const moved = affectedProposals.length + affectedInvoices.length + affectedSamples.length + affectedTasks.length;
-      setToast(`✅ "${primary.name}"(으)로 병합 완료 — 업체 ${subs.length}건 통합, 연결 데이터 ${moved}건 이전 (제안서 ${affectedProposals.length} · 인보이스 ${affectedInvoices.length} · 샘플 ${affectedSamples.length} · 업무지시 ${affectedTasks.length})`);
-    };
     const updateFactoryRecord = async (id, patch) => {
       const oldFactory = factoriesList.find((f) => f.id === id);
       setFactoriesList((prev) => prev.map((f) => f.id === id ? { ...f, ...patch } : f));
@@ -15917,7 +15916,7 @@ ${sample}${plans.length > 5 ? `
         onNewInvoice: () => setShowNewInvoice(true),
         onBack: () => goBackTo("pipeline")
       }
-    ), view === "clients" && /* @__PURE__ */ React.createElement(ClientsView, { clients: clientsList, proposals: proposalList, onBack: () => goBackTo("pipeline"), onAdd: addClientRecord, onUpdate: updateClientRecord, onDelete: deleteClientRecord, onOpenProposal: (p) => setPdfData({ ...p, readOnly: true }), onBulkDelete: bulkDeleteClients, onMergeClients: mergeClients, isAdmin }), view === "tasks" && /* @__PURE__ */ React.createElement(
+    ), view === "clients" && /* @__PURE__ */ React.createElement(ClientsView, { clients: clientsList, proposals: proposalList, onBack: () => goBackTo("pipeline"), onAdd: addClientRecord, onUpdate: updateClientRecord, onDelete: deleteClientRecord, onOpenProposal: (p) => setPdfData({ ...p, readOnly: true }), onBulkDelete: bulkDeleteClients, isAdmin }), view === "tasks" && /* @__PURE__ */ React.createElement(
       TaskAssignmentView,
       {
         clients: clientsList,
