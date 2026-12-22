@@ -38,7 +38,21 @@ try {
   }
 }
 
-const source = fs.readFileSync(SRC, "utf8");
+const rawSource = fs.readFileSync(SRC, "utf8");
+
+/* ── 프로그램 지문 (2026-12-22 저장 안정성 지시서 1항) ───────────────────────
+   화면이 **자기가 몇 번째 버전인지** 알아야 "새 버전이 나왔다" 를 판단할 수 있다.
+   지문은 원본(src/app.jsx)에서 뽑는다 — 변환된 코드에서 뽑으면 그 값을 코드 안에
+   넣는 순간 다시 달라져 끝나지 않는다.
+   ⚠️ 이 값은 version.json 에도 똑같이 적는다. 둘이 어긋나면 모든 화면이
+      "옛 버전" 으로 보이므로, --check 에서 함께 확인한다. */
+const BUILD_MARK = "__BUILD_STAMP__";
+const srcStamp = crypto.createHash("sha256").update(rawSource).digest("hex").slice(0, 12);
+if (rawSource.indexOf(BUILD_MARK) < 0 && !/const APP_BUILD = "[0-9a-f]{12}"/.test(rawSource)) {
+  console.error("src/app.jsx 에서 APP_BUILD 자리를 찾지 못했습니다.");
+  process.exit(1);
+}
+const source = rawSource.split(BUILD_MARK).join(srcStamp);
 
 const result = esbuild.transformSync(source, {
   loader: "jsx",
@@ -69,6 +83,12 @@ if (shellNext.indexOf("app.js?v=" + stamp) < 0) {
   process.exit(1);
 }
 
+/* 지금 배포된 지문을 알리는 작은 파일 — 열려 있는 화면이 몇 분마다 이것만 읽는다.
+   (수백 바이트다. 자료 조회량에 영향을 주지 않는다) */
+const VERSION_FILE = path.join(ROOT, "version.json");
+const versionText = JSON.stringify({ build: srcStamp, builtAt: "" }, null, 2) + "\n";
+const versionNow = fs.existsSync(VERSION_FILE) ? fs.readFileSync(VERSION_FILE, "utf8") : "";
+
 if (process.argv.indexOf("--check") >= 0) {
   const now = fs.existsSync(OUT) ? fs.readFileSync(OUT, "utf8") : "";
   if (now !== code) {
@@ -79,10 +99,20 @@ if (process.argv.indexOf("--check") >= 0) {
     console.error("index.html 의 app.js 지문이 맞지 않습니다. `node build.js` 를 돌리고 함께 올려 주세요.");
     process.exit(1);
   }
-  console.log("app.js · index.html 이 src/app.jsx 와 일치합니다 (" + Math.round(code.length / 1024) + "KB, 지문 " + stamp + ")");
+  if (versionNow !== versionText) {
+    console.error("version.json 이 src/app.jsx 와 맞지 않습니다. `node build.js` 를 돌리고 함께 올려 주세요.");
+    process.exit(1);
+  }
+  if (code.indexOf('APP_BUILD = "' + srcStamp + '"') < 0) {
+    console.error("app.js 안에 프로그램 지문이 들어가지 않았습니다.");
+    process.exit(1);
+  }
+  console.log("app.js · index.html · version.json 이 src/app.jsx 와 일치합니다 (" +
+    Math.round(code.length / 1024) + "KB, 파일 지문 " + stamp + ", 프로그램 지문 " + srcStamp + ")");
   process.exit(0);
 }
 
 fs.writeFileSync(OUT, code);
 if (shellNow !== shellNext) fs.writeFileSync(SHELL, shellNext);
+if (versionNow !== versionText) fs.writeFileSync(VERSION_FILE, versionText);
 console.log("app.js 를 만들었습니다 — " + Math.round(code.length / 1024) + "KB (원본 " + Math.round(source.length / 1024) + "KB), 지문 " + stamp);

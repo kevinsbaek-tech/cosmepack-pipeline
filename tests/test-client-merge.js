@@ -375,7 +375,7 @@ const 주석뺀 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$
     /저장 전 확인에 실패했습니다/.test(화면));
   ok("★★옛 임시 번호로는 저장하지 않는다", /옛 임시 번호로는 저장하지 않습니다/.test(화면));
   ok("★★업체 수정은 저장이 끝난 뒤에 화면을 바꾼다 (저장 안 된 값을 저장된 것처럼 보이지 않게)",
-    /await fsUpdate\(COLLECTIONS\.clients, id, patch\);[\s\S]{0,300}setClientsList\(\(prev\) => prev\.map/.test(화면));
+    /await fsUpdate\(COLLECTIONS\.clients, id, 나머지\);[\s\S]{0,600}setClientsList\(\(prev\) => prev\.map/.test(화면));
   ok("★★저장 실패는 이유를 알리고 멈춘다",
     /setToast\("⚠️ 저장하지 못했습니다: " \+ \(\(e && e\.message\)[^\n]*\n\s*return;/.test(화면));
   ok("★★연결된 자료가 있으면 업체를 지우지 않는다",
@@ -438,8 +438,12 @@ const 주석뺀 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$
   const 규칙 = read("test-auth/rules/final.rules");
   ok("★★규칙에서 업체·공장·제품 삭제를 막는다",
     (규칙.match(/allow delete: if false;/g) || []).length >= 3);
+  /* 업체는 상호(name)를 바꿀 때만 새 프로그램을 요구한다 (2026-12-22 저장 안정성 지시서 1항).
+     그 밖의 칸과 공장·제품의 등록·수정은 전과 같이 직원이 그대로 한다. */
   ok("★★등록·수정은 직원이 그대로 할 수 있다",
-    (규칙.match(/allow read, create, update: if isStaff\(\);/g) || []).length >= 3);
+    (규칙.match(/allow read, create, update: if isStaff\(\);/g) || []).length >= 2
+    && /match \/clients\/\{doc=\*\*\} \{[\s\S]{0,400}allow read, create: if isStaff\(\);/.test(규칙)
+    && /match \/clients\/\{doc=\*\*\} \{[\s\S]{0,600}allow update: if isStaff\(\)/.test(규칙));
   ok("★★포괄 규칙이 그 셋을 다시 열지 않는다",
     /col != 'clients'/.test(규칙) && /col != 'factories'/.test(규칙) && /col != 'products'/.test(규칙));
 }

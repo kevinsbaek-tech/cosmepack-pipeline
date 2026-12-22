@@ -249,6 +249,119 @@ await ok("★★15 업체·공장·제품의 등록과 수정은 그대로 된�
   }
 });
 
+/* ═══════════════════════════════════════════════════════════════════
+   저장 안정성 — 구버전 화면 차단과 고객사 연결 보호
+   (2026-12-22 「운영 데이터 저장 안정성 최종 개선」 지시서 1항·2항·3항)
+
+   ⚠️ 여기서는 **실제 저장 단계**(보안 규칙)를 본다. 화면 안내가 아니라,
+      옛 화면이 보내는 것과 **똑같은 모양의 요청**을 직접 만들어 쏴 본다.
+   ═══════════════════════════════════════════════════════════════════ */
+
+/** 구버전 화면이 보내던 저장 — _wv 칸이 없다 (그 코드 자체가 없었다) */
+async function 구버전저장(token, collection, id, fields) {
+  const name = `projects/${PROJECT}/databases/(default)/documents/${collection}/${id}`;
+  const res = await fetch(`http://${EMU}/v1/projects/${PROJECT}/databases/(default)/documents:commit`, {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ writes: [{
+      update: { name, fields },
+      updateMask: { fieldPaths: Object.keys(fields) },
+      updateTransforms: [{ fieldPath: "_syncAt", setToServerValue: "REQUEST_TIME" }],
+    }] }),
+  });
+  return res.ok;
+}
+const 관리자토큰 = staffToken("baek", "admin");
+
+await seed("proposals", "sp1", { clientName: S("옛이름상사"), clientId: S("c1"), totalAmount: { integerValue: "1000" } });
+await seed("proposals", "sp2", { clientName: S("옛이름상사"), clientId: S("c1") });
+await seed("proposals", "sp3", { clientName: S("옛이름상사"), clientId: S("c1") });
+await seed("invoices", "si1", { clientName: S("옛이름상사") });
+
+await ok("★★16 구버전 화면은 업체명을 바꾸지 못한다 (옛 병합 기능이 돌아가도 막힌다)", async () => {
+  const 됨 = await 구버전저장(관리자토큰, "proposals", "sp1", { clientName: S("새이름상사") });
+  assert.equal(됨, false, "구버전 모양의 저장이 업체명을 바꿨다");
+  const now = await 관리자.fsRestGet("proposals", "sp1");
+  assert.equal(now.clientName, "옛이름상사", "업체명이 바뀌었다");
+});
+
+await ok("★★16-2 구버전 화면은 인보이스 업체명도 바꾸지 못한다", async () => {
+  const 됨 = await 구버전저장(관리자토큰, "invoices", "si1", { clientName: S("새이름상사") });
+  assert.equal(됨, false);
+  const now = await 관리자.fsRestGet("invoices", "si1");
+  assert.equal(now.clientName, "옛이름상사");
+});
+
+await ok("17 구버전 화면도 금액·상태 같은 일상 저장은 그대로 된다 (업무를 막지 않는다)", async () => {
+  const 됨 = await 구버전저장(관리자토큰, "proposals", "sp1", { totalAmount: { integerValue: "2000" }, status: S("견적제출") });
+  assert.equal(됨, true, "일상 저장까지 막혔다 — 직원 업무가 멈춘다");
+  const now = await 관리자.fsRestGet("proposals", "sp1");
+  assert.equal(Number(now.totalAmount), 2000);
+});
+
+await ok("18 지금 프로그램에서는 업체명을 바꿀 수 있다", async () => {
+  await 관리자.fsRestList("proposals");
+  await 관리자.fsRestSet("proposals", "sp2", { clientName: "새이름상사" });
+  const now = await 관리자.fsRestGet("proposals", "sp2");
+  assert.equal(now.clientName, "새이름상사");
+});
+
+await ok("★★19 고객사 ID 를 빈 값으로 덮어쓰지 못한다 (끊겠다는 표시가 없으면)", async () => {
+  await 관리자.fsRestList("proposals");
+  let 막힘 = false;
+  try { await 관리자.fsRestSet("proposals", "sp3", { clientId: "" }); } catch (e) { 막힘 = true; }
+  assert.ok(막힘, "빈 고객사 ID 가 저장됐다");
+  const now = await 관리자.fsRestGet("proposals", "sp3");
+  assert.equal(now.clientId, "c1", "고객사 연결이 끊겼다");
+});
+
+await ok("20 끊겠다고 분명히 적으면 연결을 끊을 수 있다 (직원이 확인한 경우)", async () => {
+  await 관리자.fsRestList("proposals");
+  await 관리자.fsRestSet("proposals", "sp3", { clientId: "", clientUnlinkedAt: new Date().toISOString() });
+  const now = await 관리자.fsRestGet("proposals", "sp3");
+  assert.equal(now.clientId, "");
+});
+
+await ok("★★21 옛 임시 번호(숫자)는 고객사 ID 로 저장되지 않는다", async () => {
+  await 관리자.fsRestList("proposals");
+  let 막힘 = false;
+  try { await 관리자.fsRestSet("proposals", "sp2", { clientId: "1785754837963.8948" }); } catch (e) { 막힘 = true; }
+  assert.ok(막힘, "옛 임시 번호가 저장됐다");
+});
+
+await ok("★★22 구버전 화면은 업체 상호도 바꾸지 못한다", async () => {
+  const 됨 = await 구버전저장(관리자토큰, "clients", "c2", { name: S("몰래바꾼이름") });
+  assert.equal(됨, false, "구버전 모양의 저장이 업체 상호를 바꿨다");
+  const now = await 관리자.fsRestGet("clients", "c2");
+  assert.equal(now.name, "라마바코스메틱");
+});
+
+await ok("★★23 품목 배열은 다른 직원이 먼저 고쳤으면 통째로 덮어쓰지 않는다", async () => {
+  await seed("proposals", "sp4", { clientName: S("품목시험"), items: { arrayValue: { values: [] } } });
+  const 직원창 = makeClient(staffToken("lee", "staff"));
+  await 직원창.fsRestList("proposals");                       // 직원이 목록을 받아 간다
+  await 관리자.fsRestList("proposals");
+  await 관리자.fsRestSet("proposals", "sp4", { items: [{ id: 1, name: "관리자가 먼저 고친 줄" }] });
+
+  let 막힘 = false;
+  try { await 직원창.fsRestSet("proposals", "sp4", { items: [{ id: 2, name: "직원 화면의 옛 품목" }] }); }
+  catch (e) { 막힘 = /먼저 수정|최신 상태를 확인하지 못해/.test(e.message); }
+  assert.ok(막힘, "옛 화면의 품목 배열이 앞선 수정을 덮어썼다");
+  const now = await 관리자.fsRestGet("proposals", "sp4");
+  assert.equal((now.items || [])[0].name, "관리자가 먼저 고친 줄", "먼저 고친 품목이 사라졌다");
+});
+
+await ok("★★24 기준 시각을 모르는 화면은 품목을 통째로 저장하지 않는다", async () => {
+  await seed("proposals", "sp5", { clientName: S("품목시험2"), items: { arrayValue: { values: [] } } });
+  const 새창 = makeClient(staffToken("lee", "staff"));        // 이 문서를 한 번도 읽지 않았다
+  /* 읽을 수 없게 만들어 둔다 — "모르면 멈춘다" 가 지켜지는지 본다 */
+  새창.FS_EMULATOR_HOST = "http://127.0.0.1:65533";
+  let 막힘 = false;
+  try { await 새창.fsRestSet("proposals", "sp5", { items: [{ id: 9, name: "확인 없이 덮어쓰기" }] }); }
+  catch (e) { 막힘 = true; }
+  assert.ok(막힘, "최신 상태를 모르는데 품목이 저장됐다");
+});
+
 console.log("");
 console.log("실제 DB 시험 — 통과 " + pass + "건 / 실패 " + fails.length + "건");
 if (fails.length) {
