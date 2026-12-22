@@ -184,7 +184,8 @@ await ok("9 서버 시각이 필요한 칸이 실제로 채워진다", async () 
   const made = await 관리자.fsRestGet("clients", r.id);
   assert.ok(made, "새로 만든 자료를 찾지 못했다");
   assert.ok(made._serverCreatedAt, "서버 시각 칸이 비어 있다");
-  await 관리자.fsRestDelete("clients", r.id);
+  /* 뒷정리로 지우지 않는다 — 업체는 브라우저에서 지울 수 없다 (2026-12-22 삭제 보안 강화).
+     에뮬레이터는 시험마다 새로 뜨므로 남겨 두어도 된다. */
 });
 
 await ok("10 ★연결이 끊기면 예외가 나고 기존 자료는 그대로다", async () => {
@@ -222,10 +223,30 @@ await ok("12 ★직원 인증정보(staff_secrets)는 직원도 읽지 못한다
   assert.ok(blocked, "인증정보 저장소가 브라우저에서 읽혔다");
 });
 
-await ok("13 삭제가 정상 작동한다", async () => {
-  await seed("clients", "zz", { name: S("지울 업체") });
-  await 관리자.fsRestDelete("clients", "zz");
-  assert.equal(await 관리자.fsRestGet("clients", "zz"), null);
+await ok("13 삭제가 정상 작동한다 (업무 자료)", async () => {
+  /* 업체·공장·제품이 아닌 모음은 전과 같이 지울 수 있어야 한다 */
+  await seed("proposals", "zz", { clientName: S("지울 제안서") });
+  await 관리자.fsRestDelete("proposals", "zz");
+  assert.equal(await 관리자.fsRestGet("proposals", "zz"), null);
+});
+
+await ok("★★14 업체·공장·제품은 브라우저에서 지울 수 없다 (서버 창구로만)", async () => {
+  for (const 모음 of ["clients", "factories", "products"]) {
+    await seed(모음, "zz", { name: S("지우면 안 되는 자료") });
+    let 막힘 = false;
+    try { await 관리자.fsRestDelete(모음, "zz"); } catch (e) { 막힘 = true; }
+    assert.ok(막힘, 모음 + " 가 브라우저에서 지워졌다");
+    assert.ok(await 관리자.fsRestGet(모음, "zz"), 모음 + " 가 실제로 사라졌다");
+  }
+});
+
+await ok("★★15 업체·공장·제품의 등록과 수정은 그대로 된다 (직원 업무를 막지 않는다)", async () => {
+  for (const 모음 of ["clients", "factories", "products"]) {
+    const r = await 관리자.fsAdd(모음, { name: "새 자료" });
+    await 관리자.fsRestSet(모음, r.id, { name: "고친 이름" }, { guard: false });
+    const 읽음 = await 관리자.fsRestGet(모음, r.id);
+    assert.equal(읽음 && 읽음.name, "고친 이름", 모음 + " 수정이 저장되지 않았다");
+  }
 });
 
 console.log("");
