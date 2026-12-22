@@ -6625,6 +6625,39 @@ const PDF_보관_시작일 = "2026-12-19";
  *  ⚠️ 업체명이 같다는 것만으로 병합하지 않는다 — 사업자번호 등을 나란히 보여 주고
  *     사람이 판단한다 (§37·§39).
  */
+/** 서버 창구로 지우고, 못 지우면 **예외를 던진다**.
+ *  기존 코드의 try/catch 와 그대로 맞물리게 하기 위한 모양이다. */
+async function deleteViaServer(kind, id) {
+  const r = await callRecordDelete(kind, id, "화면에서 삭제");
+  if (!r || r.ok !== true) {
+    const 사유 = (r && r.check && Array.isArray(r.check.reasons) && r.check.reasons.length)
+      ? " (" + r.check.reasons.join(", ") + ")" : "";
+    throw new Error(((r && r.message) || "지우지 못했습니다") + 사유);
+  }
+  return r;
+}
+
+/** 업체·공장·제품 삭제 — **서버 창구**로만 지운다 (2026-12-22 삭제 보안 강화).
+ *  ⚠️ 브라우저가 Firestore 를 직접 지우지 않는다. 참조 확인도 서버가 한다.
+ *  ⚠️ 화면 쪽 검사는 그대로 둔다 — 직원이 미리 알 수 있게 하는 1차 안내다. */
+async function callRecordDelete(kind, id, reason, preview) {
+  const u = auth && auth.currentUser;
+  if (!u) return { ok: false, message: "로그인이 필요합니다." };
+  try {
+    const token = await u.getIdToken();
+    const res = await fetch("/api/record-delete", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + token },
+      body: JSON.stringify({ kind: kind, id: id, reason: reason || "", preview: preview === true }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, message: data.message || ("삭제 창구 오류 " + res.status), check: data.check };
+    return data;
+  } catch (e) {
+    return { ok: false, message: "삭제 창구에 연결하지 못했습니다." };
+  }
+}
+
 async function callClientMerge(primaryId, subIds, reason, preview) {
   const u = auth && auth.currentUser;
   if (!u) return { ok: false, message: "로그인이 필요합니다." };
@@ -18604,14 +18637,15 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     const idsToDelete = (c._mergedIds && c._mergedIds.length > 0) ? c._mergedIds : [clientDocId(c)];
     const 지움 = [];
     for (const id of idsToDelete) {
-      try {
-        if (FIREBASE_ENABLED) await fsDelete(COLLECTIONS.clients, id);
-        지움.push(id);
-      } catch (e) {
-        console.error(e);
-        setToast("⚠️ 지우지 못했습니다: " + ((e && e.message) || "알 수 없는 오류"));
+      /* ★ 서버 창구로만 지운다 — 참조 확인도 서버가 다시 한다 */
+      const r = await callRecordDelete("client", id, "업체관리에서 삭제");
+      if (!r || r.ok !== true) {
+        const 사유 = (r && r.check && Array.isArray(r.check.reasons) && r.check.reasons.length)
+          ? "\n\n" + r.check.reasons.map((x) => "· " + x).join("\n") : "";
+        window.alert("지우지 못했습니다: " + ((r && r.message) || "알 수 없는 오류") + 사유);
         break;
       }
+      지움.push(id);
     }
     /* 실제로 지워진 것만 화면에서 뺀다 */
     if (지움.length) setClientsList((prev) => prev.filter((x) => !지움.includes(clientDocId(x))));
@@ -18695,7 +18729,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     /* ── 3) 제품 이전이 끝난 뒤에만 보조 공장 삭제 ────────────────────── */
     setFactoriesList((prev) => prev.filter((f) => !subs.some((s) => s.id === f.id)));
     for (const f of subs) {
-      try { if (FIREBASE_ENABLED && typeof f.id === "string") await fsDelete(COLLECTIONS.factories, f.id); } catch (e) { console.error(e); }
+      try { if (FIREBASE_ENABLED) await deleteViaServer("factory", f.id); } catch (e) { console.error(e); }
     }
 
     setToast(`✅ "${primary.name}"(으)로 병합 완료 — 공장 ${subs.length}건 통합, 연결 제품 ${affectedProducts.length}건 이전`);
@@ -18814,7 +18848,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
 
     // 6) 연결 이전이 모두 끝난 뒤에만 서브제품 레코드 삭제
     for (const p of subs) {
-      try { if (FIREBASE_ENABLED && typeof p.id === "string") await fsDelete(COLLECTIONS.products, p.id); } catch (e) { console.error(e); }
+      try { if (FIREBASE_ENABLED) await deleteViaServer("product", p.id); } catch (e) { console.error(e); }
     }
 
     setToast(`✅ 병합 완료 — 연결 제안서 ${mergedProposalIds.length}건 통합, 참조 이력 ${movedDocs}건을 대표 제품으로 이전했습니다.`);
@@ -18874,11 +18908,11 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       return;
     }
     if (!window.confirm(`"${f.name}" 공장을 삭제할까요?`)) return;
-    try {
-      if (FIREBASE_ENABLED) await fsDelete(COLLECTIONS.factories, f.id);
-    } catch (e) {
-      console.error(e);
-      setToast("⚠️ 지우지 못했습니다: " + ((e && e.message) || "알 수 없는 오류"));
+    const r = await callRecordDelete("factory", f.id, "공장관리에서 삭제");
+    if (!r || r.ok !== true) {
+      const 사유 = (r && r.check && Array.isArray(r.check.reasons) && r.check.reasons.length)
+        ? "\n\n" + r.check.reasons.map((x) => "· " + x).join("\n") : "";
+      window.alert("지우지 못했습니다: " + ((r && r.message) || "알 수 없는 오류") + 사유);
       return;
     }
     setFactoriesList((prev) => prev.filter((x) => x.id !== f.id));
@@ -19105,7 +19139,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     const snapshot = [...productsList];
     setProductsList([]);
     for (const p of snapshot) {
-      try { if (FIREBASE_ENABLED && typeof p.id === "string") await fsDelete(COLLECTIONS.products, p.id); } catch (e) { console.error(e); }
+      try { if (FIREBASE_ENABLED) await deleteViaServer("product", p.id); } catch (e) { console.error(e); }
     }
     setToast(`제품 DB ${snapshot.length}건을 전체 초기화했습니다.`);
   };
@@ -19133,7 +19167,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     setProductsList((prev) => prev.filter((p) => p.id !== boxHeroProductId).map((p) => (p.id === excelProductId ? merged : p)));
     try {
       if (FIREBASE_ENABLED && typeof excelProductId === "string") await fsUpdate(COLLECTIONS.products, excelProductId, merged);
-      if (FIREBASE_ENABLED && typeof boxHeroProductId === "string") await fsDelete(COLLECTIONS.products, boxHeroProductId);
+      if (FIREBASE_ENABLED) await deleteViaServer("product", boxHeroProductId);
     } catch (e) { console.error(e); }
   };
 
@@ -19161,7 +19195,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     setProductsList([]);
     setExcelArchiveList([]);
     for (const p of productSnapshot) {
-      try { if (FIREBASE_ENABLED && typeof p.id === "string") await fsDelete(COLLECTIONS.products, p.id); } catch (e) { console.error(e); }
+      try { if (FIREBASE_ENABLED) await deleteViaServer("product", p.id); } catch (e) { console.error(e); }
     }
     for (const a of archiveSnapshot) {
       try { if (FIREBASE_ENABLED && typeof a.id === "string") await fsDelete(COLLECTIONS.excelArchive, a.id); } catch (e) { console.error(e); }
@@ -19392,13 +19426,13 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       try { if (FIREBASE_ENABLED && typeof p.id === "string") await fsDelete(COLLECTIONS.proposals, p.id); } catch (e) { console.error(e); }
     }
     for (const p of excelProducts) {
-      try { if (FIREBASE_ENABLED && typeof p.id === "string") await fsDelete(COLLECTIONS.products, p.id); } catch (e) { console.error(e); }
+      try { if (FIREBASE_ENABLED) await deleteViaServer("product", p.id); } catch (e) { console.error(e); }
     }
     for (const f of excelFactories) {
-      try { if (FIREBASE_ENABLED && typeof f.id === "string") await fsDelete(COLLECTIONS.factories, f.id); } catch (e) { console.error(e); }
+      try { if (FIREBASE_ENABLED) await deleteViaServer("factory", f.id); } catch (e) { console.error(e); }
     }
     for (const c of excelClients) {
-      try { if (FIREBASE_ENABLED && typeof c.id === "string") await fsDelete(COLLECTIONS.clients, c.id); } catch (e) { console.error(e); }
+      try { if (FIREBASE_ENABLED) await deleteViaServer("client", c.id); } catch (e) { console.error(e); }
     }
     setToast(`엑셀 연동 데이터를 초기화했습니다. (보관함 ${archiveSnapshot.length}건 · 제안서 ${excelProposals.length}건 · 제품 ${excelProducts.length}건 · 공장 ${excelFactories.length}건 · 업체 ${excelClients.length}건 삭제 / 수동 등록 기준정보·공장·업체·제품은 유지됨)`);
   };
@@ -19695,11 +19729,11 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       return;
     }
     if (!window.confirm(`"${p.name}" 제품을 삭제할까요?`)) return;
-    try {
-      if (FIREBASE_ENABLED) await fsDelete(COLLECTIONS.products, p.id);
-    } catch (e) {
-      console.error(e);
-      setToast("⚠️ 지우지 못했습니다: " + ((e && e.message) || "알 수 없는 오류"));
+    const r = await callRecordDelete("product", p.id, "제품관리에서 삭제");
+    if (!r || r.ok !== true) {
+      const 사유 = (r && r.check && Array.isArray(r.check.reasons) && r.check.reasons.length)
+        ? "\n\n" + r.check.reasons.map((x) => "· " + x).join("\n") : "";
+      window.alert("지우지 못했습니다: " + ((r && r.message) || "알 수 없는 오류") + 사유);
       return;
     }
     setProductsList((prev) => prev.filter((x) => x.id !== p.id));
@@ -20291,7 +20325,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     if (!window.confirm(`중복 제품 ${toDelete.length}건을 삭제할까요? (각 그룹에서 정보가 가장 많은 1건만 남깁니다)`)) return;
     setProductsList((prev) => prev.filter((p) => !toDelete.some((d) => d.id === p.id)));
     for (const p of toDelete) {
-      try { if (FIREBASE_ENABLED && typeof p.id === "string") await fsDelete(COLLECTIONS.products, p.id); } catch (e) { console.error(e); }
+      try { if (FIREBASE_ENABLED) await deleteViaServer("product", p.id); } catch (e) { console.error(e); }
     }
     setToast(`중복 제품 ${toDelete.length}건을 정리했습니다.`);
   };
