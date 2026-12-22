@@ -376,6 +376,18 @@ await check("★★옛 내부 번호(id·legacyId)를 브라우저에서 바꾸�
   () => assertFails(setDoc(doc(fDb(finStaff), "clients", "CA"), { id: 1785754837963.8948 }, { merge: true })));
 await check("★업체 등록은 전과 같이 된다",
   () => assertSucceeds(setDoc(doc(fDb(finStaff), "clients", "CNEW"), { name: "새로등록한업체", contact: "010-1111-2222" })));
+/* ★★ 새 업체를 만들면서 보호 칸을 넣어 위조하지 못한다 (2026-12-23 지시서 1항) */
+await check("★★새 업체에 병합 표시를 넣어 만들지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "clients", "CF1"), { name: "가짜업체", mergedInto: "CA" })));
+await check("★★새 업체에 다른 회사의 옛 내부 번호를 넣어 만들지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "clients", "CF2"), { name: "가짜업체", id: 1785754837963.8948 })));
+await check("★★새 업체에 과거 번호(legacyId)를 넣어 만들지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "clients", "CF3"), { name: "가짜업체", legacyId: "1797231199248" })));
+await check("★★새 업체에 상호 변경 기록을 꾸며 넣지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "clients", "CF4"), { name: "가짜업체", nameBefore: "옛이름상사" })));
+await check("★업체 등록 화면이 보내는 칸만 있으면 그대로 등록된다",
+  () => assertSucceeds(setDoc(doc(fDb(finStaff), "clients", "CNEW2"),
+    { name: "정상등록업체", ceoName: "홍길동", address: "서울", contact: "010-2222-3333", channel: "카카오채널", difficulty: "표준", note: "메모", attachments: [] })));
 await check("업체 삭제는 여전히 막혀 있다",
   () => assertFails(deleteDoc(doc(fDb(finOwner), "clients", "CA"))));
 

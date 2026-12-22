@@ -411,6 +411,22 @@ await ok("★★22-4 병합 표시와 옛 내부 번호는 브라우저에서 �
   assert.ok(옛번호, "병합 표시를 브라우저에서 풀었다");
 });
 
+await ok("★★22-4-2 새 업체를 만들면서 병합·과거 번호 정보를 위조하지 못한다", async () => {
+  let 병합표시 = false, 옛번호 = false, 과거번호 = false;
+  try { await 관리자.fsAdd("clients", { name: "가짜업체", mergedInto: "cL" }); } catch (e) { 병합표시 = true; }
+  try { await 관리자.fsAdd("clients", { name: "가짜업체", id: 1785754837963.8948 }); } catch (e) { 옛번호 = true; }
+  try { await 관리자.fsAdd("clients", { name: "가짜업체", legacyId: "1797231199248" }); } catch (e) { 과거번호 = true; }
+  assert.ok(병합표시, "병합 표시를 단 새 업체가 만들어졌다");
+  assert.ok(옛번호, "다른 회사의 옛 내부 번호를 단 새 업체가 만들어졌다");
+  assert.ok(과거번호, "과거 번호를 단 새 업체가 만들어졌다");
+});
+
+await ok("22-4-3 정상적인 업체 등록은 그대로 된다", async () => {
+  const r = await 관리자.fsAdd("clients", { name: "정상 등록 업체", ceoName: "홍길동", contact: "010-2222-3333", note: "메모" });
+  const made = await 관리자.fsRestGet("clients", r.id);
+  assert.equal(made.name, "정상 등록 업체");
+});
+
 await ok("★★22-5 신규 제안서는 이름과 번호가 어긋나면 만들지 못한다", async () => {
   let 막힘 = false;
   try { await 관리자.fsAdd("proposals", { clientName: "엉뚱한이름", clientId: "cN", createdAt: new Date().toISOString() }); }
