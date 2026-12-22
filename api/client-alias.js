@@ -116,8 +116,20 @@ module.exports = guard(async (req, res) => {
   }
 
   /* ── ④ 무엇이 영향을 받는가 — 적기 전에 보여 준다 ── */
-  const 발송본 = await safe(() => fsdb.findAllBy(VERSIONS, "snapshot.clientId", legacyId, 200), undefined);
-  const 제안서 = await safe(() => fsdb.findAllBy(PROPOSALS, "clientId", legacyId, 200), undefined);
+  /* ⚠️ 번호가 **숫자로 저장된 문서**가 있다. 글자로만 찾으면 영향 자료를 빠뜨린다
+        (2026-12-22 지시서 2항). 글자와 숫자를 **둘 다** 찾아서 합친다. */
+  const 숫자번호 = /^[0-9]+(\.[0-9]+)?$/.test(legacyId) ? Number(legacyId) : null;
+  async function 둘다(모음, 칸) {
+    const a = await safe(() => fsdb.findAllBy(모음, 칸, legacyId, 200), undefined);
+    if (a === undefined) return undefined;
+    if (숫자번호 === null) return a;
+    const b = await safe(() => fsdb.findAllBy(모음, 칸, 숫자번호, 200), undefined);
+    if (b === undefined) return undefined;
+    const 본것 = new Set(a.map((x) => String(x.id)));
+    return a.concat(b.filter((x) => !본것.has(String(x.id))));
+  }
+  const 발송본 = await 둘다(VERSIONS, "snapshot.clientId");
+  const 제안서 = await 둘다(PROPOSALS, "clientId");
   if (발송본 === undefined || 제안서 === undefined) {
     reasons.push("영향을 받는 자료를 세지 못했습니다.");
   }

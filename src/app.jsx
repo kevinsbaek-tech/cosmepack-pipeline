@@ -676,6 +676,24 @@ function fsEncFields(o) {
   Object.keys(o || {}).forEach((k) => { if (o[k] !== undefined) out[k] = fsEnc(o[k]); });
   return out;
 }
+/* ── 문서 안의 옛 숫자 id 칸 문제 (2026-12-22 운영 확인) ──────────────
+   업체(clients)·공장(factories)·제품(products) 문서에는 옛 숫자 `id` 칸이 남아 있다.
+   읽어서 객체로 만들 때 그 칸이 문서 번호를 덮어써서, 수정·삭제가 **저장되지 않고**
+   조용히 건너뛰어졌다(화면에만 반영).
+   ⚠️ 이 세 모음은 `.id` 를 **문서 번호**로 고정한다. 옛 숫자 번호는 `legacyId` 로 남긴다
+      — 과거 연결 복구의 근거이므로 지우지 않는다.
+   ⚠️ 다른 모음은 건드리지 않는다. */
+const FS_DOCID_WINS = ["clients", "factories", "products"];
+
+function fsShape(collectionName, id, fields) {
+  const data = fsDecFields(fields || {});
+  if (FS_DOCID_WINS.indexOf(collectionName) < 0) {
+    return Object.assign({ id: id }, data, { _docId: id });
+  }
+  const 옛번호 = data.id === undefined || data.id === null ? null : String(data.id);
+  return Object.assign({}, data, { id: id, _docId: id, legacyId: 옛번호 });
+}
+
 function fsDecFields(f) {
   const out = {};
   Object.keys(f || {}).forEach((k) => { out[k] = fsDec(f[k]); });
@@ -800,7 +818,7 @@ async function fsRestList(collectionName) {
         if (!id || seen.has(id)) return;         // 쪽이 겹쳐도 중복으로 담지 않는다
         seen.add(id);
         if (d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
-        out.push(Object.assign({ id: id }, fsDecFields(d.fields || {}), { _docId: id }));
+        out.push(fsShape(collectionName, id, d.fields));
       });
 
       /* 잘 되면 한 번에 받는 양을 단계적으로 다시 늘린다 (느린 회선에서 5건씩
@@ -918,7 +936,7 @@ async function fsRestChangedSince(collectionName, sinceIso) {
     if (!r.document || !r.document.name) return;
     const id = String(r.document.name).split("/").pop();
     if (r.document.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), r.document.updateTime);
-    out.push(Object.assign({ id: id }, fsDecFields(r.document.fields || {}), { _docId: id }));
+    out.push(fsShape(collectionName, id, r.document.fields));
   });
   return { rows: out, readTime: readTime, 너무많음: out.length >= FS_DELTA_LIMIT };
 }
@@ -932,7 +950,7 @@ async function fsRestGet(collectionName, id) {
   if (!res.ok) throw new Error("조회 실패 HTTP " + res.status);
   const d = await res.json();
   if (d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
-  return Object.assign({ id: id }, fsDecFields(d.fields || {}), { _docId: id });
+  return fsShape(collectionName, id, d.fields);
 }
 
 /* ── 칸 하나로 찾기 ── */
@@ -953,7 +971,7 @@ async function fsRestFindBy(collectionName, field, value) {
     if (!r || !r.document || !r.document.name) return;
     const id = String(r.document.name).split("/").pop();
     if (r.document.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), r.document.updateTime);
-    out.push(Object.assign({ id: id }, fsDecFields(r.document.fields || {}), { _docId: id }));
+    out.push(fsShape(collectionName, id, r.document.fields));
   });
   return out;
 }
@@ -1039,9 +1057,26 @@ async function fsAdd(collectionName, data) {
   return { id: id };
 }
 
+/** 저장 전에 **진짜 그 문서가 있는지** 확인한다.
+ *  ⚠️ 숫자 차단 조건을 없애는 대신 들어온 번호가 실제 문서인지 본다 (지시서 3항).
+ *  ⚠️ 못 읽으면 "없다" 고 단정하지 않는다 — 읽기 실패는 저장 실패로 알린다. */
+async function fsAssertDoc(collectionName, id) {
+  if (FS_DOCID_WINS.indexOf(collectionName) < 0) return;
+  const 번호 = typeof id === "string" ? id.trim() : "";
+  if (!번호) throw new Error("문서 번호가 없어 저장하지 못했습니다. 새로고침한 뒤 다시 시도해 주세요.");
+  if (/^[0-9]+(\.[0-9]+)?$/.test(번호)) {
+    throw new Error("옛 임시 번호로는 저장하지 않습니다. 새로고침한 뒤 다시 시도해 주세요.");
+  }
+  let 있음 = null;
+  try { 있음 = !!(await fsRestGet(collectionName, 번호)); } catch (e) { 있음 = null; }
+  if (있음 === null) throw new Error("저장 전 확인에 실패했습니다. 잠시 뒤 다시 시도해 주세요.");
+  if (!있음) throw new Error("이미 지워졌거나 찾을 수 없는 자료입니다. 새로고침해 주세요.");
+}
+
 async function fsUpdate(collectionName, id, data) {
   if (!db) return;
   fsAssertLoaded(collectionName);
+  await fsAssertDoc(collectionName, id);
   try {
     await fsRestSet(collectionName, id, pruneUndefined(data));
   } catch (e) {
@@ -1054,6 +1089,7 @@ async function fsUpdate(collectionName, id, data) {
 async function fsDelete(collectionName, id) {
   if (!db) return;
   fsAssertLoaded(collectionName);
+  await fsAssertDoc(collectionName, id);
   try {
     await fsRestDelete(collectionName, id);
   } catch (e) {
@@ -18497,14 +18533,18 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
   // 나중에 옛 이름으로 제안서가 또 저장되면 업체가 중복 생성되는 문제가 있었음 — 그래서 상호변경시 연관 데이터를 함께 동기화(Cascade Update)한다.
   const updateClientRecord = async (id, patch) => {
     const oldClient = clientsList.find((c) => c.id === id);
-    setClientsList((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
-    try {
-      if (FIREBASE_ENABLED && typeof id === "string") await fsUpdate(COLLECTIONS.clients, id, patch);
-    } catch (e) {
-      console.error(e);
-      setToast("Firestore 수정 중 오류가 발생했습니다. (화면에는 반영됨)");
-      return;
+    /* ★ 저장이 **끝난 뒤에** 화면을 바꾼다 — 저장되지 않은 값을 저장된 것처럼 보이면 안 된다
+       (2026-12-22 지시서 4항). 실패하면 화면은 그대로 두고 이유를 알린다. */
+    if (FIREBASE_ENABLED) {
+      try {
+        await fsUpdate(COLLECTIONS.clients, id, patch);
+      } catch (e) {
+        console.error(e);
+        setToast("⚠️ 저장하지 못했습니다: " + ((e && e.message) || "알 수 없는 오류") + " 다시 시도해 주세요.");
+        return;
+      }
     }
+    setClientsList((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
 
     if (patch.name && oldClient && patch.name.trim() && patch.name !== oldClient.name) {
       const oldName = oldClient.name;
@@ -18524,14 +18564,57 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       setToast("✅ 성공적으로 수정되었습니다.");
     }
   };
+  /* ★ 업체 삭제 안전장치 (2026-12-22 지시서 5항)
+       지금까지는 번호가 어긋나 삭제가 **실제로는 실행되지 않았다.** 번호를 바로잡는 순간
+       없던 삭제 위험이 생기므로, 지우기 전에 연결된 자료를 먼저 본다.
+     ⚠️ 자료가 있으면 지우지 않고 **병합**으로 안내한다.
+     ⚠️ 확인하지 못하면 지우지 않는다 (모르면 멈춘다). */
+  const clientDeleteBlockers = (c) => {
+    const 이름 = String((c && c.name) || "").trim();
+    const 번호 = clientDocId(c);
+    const 걸림 = [];
+    const 센다 = (list, 라벨) => {
+      if (!Array.isArray(list)) { 걸림.push(라벨 + " 를 확인하지 못했습니다"); return; }
+      const n = list.filter((x) => x && (String(x.clientName || "").trim() === 이름
+        || (번호 && String(x.clientId || "") === 번호))).length;
+      if (n > 0) 걸림.push(라벨 + " " + n + "건");
+    };
+    센다(proposalList, "제안서");
+    센다(invoiceList, "인보이스");
+    센다(sampleList, "샘플인보이스");
+    if (c && String(c.mergedInto || "").trim()) 걸림.push("다른 업체로 병합된 업체");
+    if (Array.isArray(clientsList) && clientsList.some((x) => x && String(x.mergedInto || "") === 번호)) {
+      걸림.push("이 업체로 병합된 업체가 있습니다");
+    }
+    if (c && c.legacyId) 걸림.push("과거 번호 대응 근거가 있는 업체");
+    if (c && (c.mfgClientId || c.pipelineLinked === true)) 걸림.push("파트너센터에 연결된 업체");
+    return 걸림;
+  };
+
   const deleteClientRecord = async (c) => {
+    const 걸림 = clientDeleteBlockers(c);
+    if (걸림.length > 0) {
+      window.alert(`"${(c && c.name) || ""}" 업체는 지울 수 없습니다.\n\n` +
+        걸림.map((x) => "· " + x).join("\n") +
+        "\n\n같은 업체가 둘로 나뉘어 있다면 [선택 업체 병합] 을 써 주세요.");
+      return;
+    }
     if (!window.confirm(`"${c.name}" 업체를 삭제할까요?`)) return;
     // 동일 업체명으로 병합되어 표시된 카드라면 밑에 깔린 중복 레코드 전부를 함께 삭제
-    const idsToDelete = (c._mergedIds && c._mergedIds.length > 0) ? c._mergedIds : [c.id];
-    setClientsList((prev) => prev.filter((x) => !idsToDelete.includes(x.id)));
+    const idsToDelete = (c._mergedIds && c._mergedIds.length > 0) ? c._mergedIds : [clientDocId(c)];
+    const 지움 = [];
     for (const id of idsToDelete) {
-      try { if (FIREBASE_ENABLED && typeof id === "string") await fsDelete(COLLECTIONS.clients, id); } catch (e) { console.error(e); }
+      try {
+        if (FIREBASE_ENABLED) await fsDelete(COLLECTIONS.clients, id);
+        지움.push(id);
+      } catch (e) {
+        console.error(e);
+        setToast("⚠️ 지우지 못했습니다: " + ((e && e.message) || "알 수 없는 오류"));
+        break;
+      }
     }
+    /* 실제로 지워진 것만 화면에서 뺀다 */
+    if (지움.length) setClientsList((prev) => prev.filter((x) => !지움.includes(clientDocId(x))));
   };
   const addFactoryRecord = async (f) => {
     setFactoriesList((prev) => [f, ...prev]);
@@ -18771,10 +18854,34 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       setToast("✅ 성공적으로 수정되었습니다.");
     }
   };
+  /* ★ 공장 삭제 안전장치 — 제품이 이 공장을 쓰고 있으면 지우지 않는다 (지시서 5항) */
+  const factoryDeleteBlockers = (f) => {
+    const 이름 = String((f && f.name) || "").trim();
+    const 걸림 = [];
+    if (!Array.isArray(productsList)) 걸림.push("제품 목록을 확인하지 못했습니다");
+    else {
+      const n = productsList.filter((p) => p && String(p.factory || "").trim() === 이름).length;
+      if (n > 0) 걸림.push("이 공장을 쓰는 제품 " + n + "건");
+    }
+    if (f && f.isKeyFactory === true) 걸림.push("주거래공장으로 지정된 공장");
+    return 걸림;
+  };
+
   const deleteFactoryRecord = async (f) => {
+    const 걸림 = factoryDeleteBlockers(f);
+    if (걸림.length > 0) {
+      window.alert(`"${(f && f.name) || ""}" 공장은 지울 수 없습니다.\n\n` + 걸림.map((x) => "· " + x).join("\n"));
+      return;
+    }
     if (!window.confirm(`"${f.name}" 공장을 삭제할까요?`)) return;
+    try {
+      if (FIREBASE_ENABLED) await fsDelete(COLLECTIONS.factories, f.id);
+    } catch (e) {
+      console.error(e);
+      setToast("⚠️ 지우지 못했습니다: " + ((e && e.message) || "알 수 없는 오류"));
+      return;
+    }
     setFactoriesList((prev) => prev.filter((x) => x.id !== f.id));
-    try { if (FIREBASE_ENABLED && typeof f.id === "string") await fsDelete(COLLECTIONS.factories, f.id); } catch (e) { console.error(e); }
   };
 
   // 제품 DB(products)에 등록된 공장명을 모두 추출해 공장관리 DB에 없는 것만 자동 등록
@@ -19568,10 +19675,34 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     return confirmAndBulkDelete(COLLECTIONS.clients, setClientsList, allIds);
   };
 
+  /* ★ 제품 삭제 안전장치 — 제안서가 이 제품을 쓰고 있으면 지우지 않는다 (지시서 5항) */
+  const productDeleteBlockers = (p) => {
+    const 이름 = String((p && p.name) || "").trim();
+    const 걸림 = [];
+    if (!Array.isArray(proposalList)) 걸림.push("제안서 목록을 확인하지 못했습니다");
+    else {
+      const n = proposalList.filter((q) => q && Array.isArray(q.items)
+        && q.items.some((it) => it && String(it.productName || "").trim() === 이름)).length;
+      if (n > 0) 걸림.push("이 제품이 들어간 제안서 " + n + "건");
+    }
+    return 걸림;
+  };
+
   const deleteProductRecord = async (p) => {
+    const 걸림 = productDeleteBlockers(p);
+    if (걸림.length > 0) {
+      window.alert(`"${(p && p.name) || ""}" 제품은 지울 수 없습니다.\n\n` + 걸림.map((x) => "· " + x).join("\n"));
+      return;
+    }
     if (!window.confirm(`"${p.name}" 제품을 삭제할까요?`)) return;
+    try {
+      if (FIREBASE_ENABLED) await fsDelete(COLLECTIONS.products, p.id);
+    } catch (e) {
+      console.error(e);
+      setToast("⚠️ 지우지 못했습니다: " + ((e && e.message) || "알 수 없는 오류"));
+      return;
+    }
     setProductsList((prev) => prev.filter((x) => x.id !== p.id));
-    try { if (FIREBASE_ENABLED && typeof p.id === "string") await fsDelete(COLLECTIONS.products, p.id); } catch (e) { console.error(e); }
   };
 
   const addProductRecord = async (rec) => {
