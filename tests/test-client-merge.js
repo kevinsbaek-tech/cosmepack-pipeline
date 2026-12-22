@@ -187,13 +187,50 @@ const 주석뺀 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$
   ok("★확인하기(preview)에서는 아무것도 적지 않는다",
     /preview/.test(벗은창구) && /return[\s\S]{0,400}preview/.test(벗은창구));
   ok("★보조 업체를 지우지 않는다 (목록에서만 감춘다)",
-    !/fsDelete|\.delete\(\)/.test(벗은창구) && /mergedInto/.test(벗은창구));
+    !/fsDelete|\.delete\(\)|remove\(CLIENTS/.test(벗은창구)
+    && /fsdb\.patch\(CLIENTS, subId, \{ mergedInto: primaryId/.test(벗은창구));
   ok("★대응표를 먼저 '진행중' 으로 적고 시작한다", /진행중/.test(벗은창구));
   ok("★다 옮긴 뒤에 '완료' 로 바꾼다", /완료/.test(벗은창구));
   ok("★옮긴 건수를 세어서 남긴다", /moved/.test(벗은창구));
   ok("★업체명과 고객사 ID 를 둘 다 옮긴다",
     /clientName/.test(벗은창구) && /clientId/.test(벗은창구));
   ok("★감사 기록을 남긴다", /deps\.log\(\{\s*kind:\s*"client-merge"/.test(벗은창구));
+}
+
+/* ───────────────────────────────────────────────────────────
+ * ⑥-2 되돌리기 — 대응표만으로는 되돌아가지 않는다. 바꾼 문서를 제자리로.
+ * ───────────────────────────────────────────────────────── */
+{
+  const 벗은창구 = 주석뺀(창구);
+
+  ok("★★바꾸기 전 값을 한 건씩 적어 둔다 (건수만으로는 못 되돌린다)",
+    /\n\s*before\.push\(\{/.test(벗은창구) && !/if \([^)]*\)\s*before\.push\(/.test(벗은창구)
+    && /전이름:/.test(벗은창구) && /전번호:/.test(벗은창구));
+  ok("★고객사 번호가 **없던** 문서와 보조 업체였던 문서를 구분해 적는다",
+    /row\.clientId === undefined \? null/.test(벗은창구));
+  ok("★대응표 기록에 되돌리기 목록이 함께 들어간다",
+    (벗은창구.match(/before/g) || []).length >= 6);
+  const r = M.mergeRecord({ sub: { id: "S" }, primary: { id: "P" },
+    before: [{ 모음: "proposals", 문서: "d1", 전이름: "나", 전번호: "S" }] });
+  ok("★기록 모양에 되돌리기 목록이 있다", Array.isArray(r.before) && r.before.length === 1);
+  ok("★목록이 없으면 빈 배열 (없는 값을 지어내지 않는다)",
+    Array.isArray(M.mergeRecord({ sub: {}, primary: {} }).before));
+
+  ok("★★되돌리기도 관리자만 — 같은 창구의 권한 검사를 지난다",
+    벗은창구.indexOf('caller.role !== "admin"') < 벗은창구.indexOf("body.undo === true"));
+  ok("★★병합 뒤에 바뀐 문서는 건드리지 않는다 (나중 작업을 지우지 않는다)",
+    /지금번호 !== 대표 \|\| 지금이름 !== 대표이름/.test(벗은창구) && /건너뜀/.test(벗은창구));
+  ok("★★못 읽은 문서는 되돌렸다고 세지 않는다", /못읽음/.test(벗은창구));
+  ok("★확인하기(preview)로 먼저 몇 건이 되돌아가는지 본다",
+    /if \(preview\) \{[\s\S]{0,400}되돌릴건수/.test(벗은창구));
+  ok("★보조 업체를 목록에 다시 올린다", /mergedInto: ""/.test(벗은창구));
+  ok("★대응표는 지우지 않고 '되돌림' 으로 남긴다",
+    /status: "되돌림"/.test(벗은창구) && !/remove\(MERGES_COLLECTION|delete\(MERGES_COLLECTION/.test(벗은창구));
+  ok("★되돌린 사람과 시각을 남긴다", /undoneBy/.test(벗은창구) && /undoneAt/.test(벗은창구));
+  ok("★과거 번호 연결은 되돌리기 대상이 아니다", /과거번호연결/.test(벗은창구));
+  ok("★감사 기록을 남긴다", /kind: "client-merge-undo"/.test(벗은창구));
+  ok("★★되돌릴 때도 발송본·공개 기록에 손대지 않는다",
+    !/doc_versions|portal_publishes/.test(벗은창구));
 }
 
 /* ───────────────────────────────────────────────────────────
