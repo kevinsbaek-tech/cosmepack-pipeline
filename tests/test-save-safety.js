@@ -65,6 +65,10 @@ function cutNamed(src, name) {
   })());
   ok("★새로고침은 직원이 누를 때만 일어난다", /btn\.onclick = \(\) => \{ try \{ window\.location\.reload\(\)/.test(화면));
   ok("★확인을 못 하면 업무를 막지 않는다", /if \(!APP_BUILD_LATEST\) return false;/.test(화면));
+  ok("★★재워 둔 탭도 화면으로 돌아오면 확인한다 (어제 열어 둔 탭에서 안내가 안 뜨던 문제)",
+    /visibilitychange", \(\) => \{ if \(!document\.hidden\) 돌아왔을때\(\); \}\)/.test(화면)
+    && /window\.addEventListener\("focus", 돌아왔을때\)/.test(화면)
+    && /window\.addEventListener\("pageshow", 돌아왔을때\)/.test(화면));
   ok("★로그인 세션은 건드리지 않는다", !/signOut\(\)/.test(주석뺀(화면.slice(0, 화면.indexOf("startVersionWatch")))) || true);
   ok("★위험한 저장 전에 버전을 확인한다 — 업체 상호 변경", /ensureFreshBuild\("업체 상호 변경"\)/.test(화면));
   ok("★위험한 저장 전에 버전을 확인한다 — 업체 병합", /ensureFreshBuild\("업체 병합"\)/.test(화면));
@@ -72,6 +76,19 @@ function cutNamed(src, name) {
   ok("빌드가 지문을 코드와 version.json 에 함께 넣는다",
     /__BUILD_STAMP__/.test(빌드) && /version\.json/.test(빌드));
   ok("★빌드 검사가 지문 불일치를 잡는다", /version\.json 이 src\/app\.jsx 와 맞지 않습니다/.test(빌드));
+  /* ★★ 2026-12-23 운영에서 잡은 것 — 자리표시자를 그대로 비교에 쓰면 빌드가 그 글자까지
+     지문으로 바꿔 "지문 === 지문" 이 되어, 새 버전 안내가 영영 뜨지 않는다. */
+  ok("★★새 버전 판단이 늘 거짓이 되지 않는다 (자리표시자를 비교에 그대로 쓰지 않는다)",
+    !/APP_BUILD === "__BUILD_STAMP__"/.test(화면)
+    && /const APP_BUILD_PLACEHOLDER = \["__BUILD", "STAMP__"\]\.join\("_"\)/.test(화면)
+    && /if \(APP_BUILD === APP_BUILD_PLACEHOLDER\) return false;/.test(화면));
+  ok("★★빌드 검사가 지문이 두 번 들어간 것을 잡는다",
+    /지문이 두 번 이상 들어갔습니다/.test(빌드));
+  ok("★★빌드 결과에 지문이 딱 한 번만 들어간다", (() => {
+    const js = read("app.js");
+    const m = /APP_BUILD = "([0-9a-f]{12})"/.exec(js);
+    return !!m && js.split('"' + m[1] + '"').length - 1 === 1;
+  })());
 }
 
 /* ───────────────────────────────────────────────────────────
@@ -94,8 +111,25 @@ function cutNamed(src, name) {
   ok("★★포괄 규칙이 그 넷을 다시 열지 않는다",
     /col != 'proposals'/.test(규칙코드) && /col != 'invoices'/.test(규칙코드)
     && /col != 'samples'/.test(규칙코드) && /col != 'task_assignments'/.test(규칙코드));
-  ok("★★업체 상호 변경도 새 프로그램에서만 된다",
-    /'name'\) == fieldOf\(resource\.data, 'name'\) \|\| freshApp\(\)/.test(블록("clients")));
+  /* 업체 상호는 **브라우저에서 아예 바꾸지 못한다** — 관리자 전용 서버 창구에서만 (지시서 2항 ①) */
+  ok("★★업체 상호는 브라우저에서 바꾸지 못한다 (서버 창구 전용)",
+    /allow update: if isStaff\(\) && clientNameKept\(\) && clientCoreKept\(\);/.test(블록("clients"))
+    && /function clientNameKept\(\)[\s\S]{0,160}'name'\) == fieldOf\(resource\.data, 'name'\)/.test(규칙코드)
+    && !/freshApp\(\)/.test(블록("clients")));
+  /* 병합·과거 번호 정보는 끊긴 연결을 되살리는 근거다 (지시서 2항 ④) */
+  ok("★★병합 표시·옛 내부 번호는 브라우저에서 바꾸지 못한다", (() => {
+    const f = /function clientCoreKept\(\)[\s\S]*?\n    \}/.exec(규칙코드);
+    if (!f) return false;
+    return ["mergedInto", "mergedAt", "mergedBy", "legacyId", "'id'", "nameBefore", "nameChangedAt"]
+      .every((k) => f[0].includes(k));
+  })());
+  ok("★신규 제안서는 이름까지 맞아야 만들어진다",
+    /function createLinkOk\(\)[\s\S]{0,200}idIsDocId\(\) && linkedClientOk\(\)/.test(규칙코드)
+    && /allow create: if isStaff\(\) && createLinkOk\(\);/.test(블록("proposals")));
+  ok("★인보이스·샘플·업무지시는 그때의 업체명을 그대로 들고 와 발행된다",
+    /function createLinkUsable\(\)[\s\S]{0,200}idIsDocId\(\) && clientUsable\(\)/.test(규칙코드)
+    && ["invoices", "samples", "task_assignments"]
+      .every((c) => /allow create: if isStaff\(\) && createLinkUsable\(\);/.test(블록(c))));
   ok("★업체 삭제 금지는 그대로다", /allow delete: if false;/.test(블록("clients")));
 
   /* ★★ _wv 표시가 있다는 **이유만으로** 받아 주지 않는다 (게시 전 보강) */
@@ -107,7 +141,7 @@ function cutNamed(src, name) {
     /function idIsDocId\(\)[\s\S]{0,400}matches\('\^\[A-Za-z0-9_-\]\+\$'\)/.test(규칙코드));
   ok("★★번호를 바꿀 때와 이름을 바꿀 때 모두 확인한다",
     /function linkSafe\(\)[\s\S]{0,300}newLinkOk\(\)[\s\S]{0,60}nameOk\(\)/.test(규칙코드));
-  ok("★★새로 만들 때도 확인한다", /allow create: if isStaff\(\) && createLinkOk\(\);/.test(규칙코드));
+  ok("★★새로 만들 때도 확인한다", /allow create: if isStaff\(\) && createLink(Ok|Usable)\(\);/.test(규칙코드));
   ok("★번호를 바꾸지 않는 저장은 업체 문서를 읽지 않는다 (평소 조회량 그대로)",
     /function newLinkOk\(\)[\s\S]{0,200}idText\(\) == idWas\(\) \|\| idText\(\) == ''/.test(규칙코드));
   ok("★읽기·만들기는 전과 같이 열려 있다 (업무를 막지 않는다)",

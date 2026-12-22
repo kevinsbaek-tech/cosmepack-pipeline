@@ -654,6 +654,11 @@ const FS_DOCS_BASE = () =>
 /* 보안 규칙 보강(2026-12-22): _wv 표시가 있다는 이유만으로 받아 주지 않는다 —
    없는 업체·병합된 옛 업체·이름 불일치는 저장 단계에서도 막는다. (규칙 파일 참고) */
 const APP_BUILD = "__BUILD_STAMP__";          // build.js 가 배포할 때 실제 지문으로 바꾼다
+/* ⚠️ 위 자리표시자와 **글자가 같으면 안 된다.** build.js 는 소스에 있는 그 글자를 모두
+   지문으로 바꾸므로, 아래를 그대로 적으면 "지문 === 지문" 이 되어 늘 참이 되고
+   새 버전 안내가 영영 뜨지 않는다. 실제로 2026-12-23 운영에서 그렇게 죽어 있었다.
+   그래서 조각으로 이어 붙인다 — 빌드는 이 줄을 건드리지 못한다. */
+const APP_BUILD_PLACEHOLDER = ["__BUILD", "STAMP__"].join("_");
 const APP_VERSION_URL = "/version.json";
 const APP_VERSION_EVERY_MS = 5 * 60000;       // 5분마다 확인 (조회량은 수백 바이트)
 let APP_BUILD_LATEST = "";                    // 서버에 올라와 있는 지문 (모르면 빈 값)
@@ -674,7 +679,7 @@ async function fetchLatestBuild() {
 /** 지금 이 화면이 옛 버전인가 — 확인된 지문이 다를 때만 true */
 function isStaleBuild() {
   if (!APP_BUILD_LATEST) return false;                 // 모르면 옛 버전이라고 하지 않는다
-  if (APP_BUILD === "__BUILD_STAMP__") return false;   // 빌드 전(개발·시험)에는 따지지 않는다
+  if (APP_BUILD === APP_BUILD_PLACEHOLDER) return false;   // 빌드 전(개발·시험)에는 따지지 않는다
   return APP_BUILD_LATEST !== APP_BUILD;
 }
 
@@ -713,8 +718,16 @@ function startVersionWatch() {
   확인();
   try {
     setInterval(확인, APP_VERSION_EVERY_MS);
+    /* ⚠️ 뒤에 두고 쓰지 않는 탭은 브라우저가 재워 버려 위 시계가 멈춘다.
+       그래서 **화면으로 돌아오는 순간**에도 확인한다 — 어제 열어 둔 탭에서
+       안내가 뜨지 않던 자리다 (2026-12-23 운영 확인). */
+    const 돌아왔을때 = () => { if (Date.now() - APP_BUILD_CHECKED_AT > 30000) 확인(); };
     if (typeof window !== "undefined" && window.addEventListener) {
-      window.addEventListener("focus", () => { if (Date.now() - APP_BUILD_CHECKED_AT > 60000) 확인(); });
+      window.addEventListener("focus", 돌아왔을때);
+      window.addEventListener("pageshow", 돌아왔을때);
+    }
+    if (typeof document !== "undefined" && document.addEventListener) {
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) 돌아왔을때(); });
     }
   } catch (e) {}
 }

@@ -475,7 +475,8 @@
     return "https://firestore.googleapis.com";
   };
   const FS_DOCS_BASE = () => FS_HOST() + "/v1/projects/" + firebaseConfig.projectId + "/databases/(default)/documents";
-  const APP_BUILD = "d81c32259ba3";
+  const APP_BUILD = "a807bddf8bd3";
+  const APP_BUILD_PLACEHOLDER = ["__BUILD", "STAMP__"].join("_");
   const APP_VERSION_URL = "/version.json";
   const APP_VERSION_EVERY_MS = 5 * 6e4;
   let APP_BUILD_LATEST = "";
@@ -497,7 +498,7 @@
   }
   function isStaleBuild() {
     if (!APP_BUILD_LATEST) return false;
-    if (APP_BUILD === "d81c32259ba3") return false;
+    if (APP_BUILD === APP_BUILD_PLACEHOLDER) return false;
     return APP_BUILD_LATEST !== APP_BUILD;
   }
   function showUpdateBanner() {
@@ -561,9 +562,16 @@
     확인();
     try {
       setInterval(확인, APP_VERSION_EVERY_MS);
+      const 돌아왔을때 = () => {
+        if (Date.now() - APP_BUILD_CHECKED_AT > 3e4) 확인();
+      };
       if (typeof window !== "undefined" && window.addEventListener) {
-        window.addEventListener("focus", () => {
-          if (Date.now() - APP_BUILD_CHECKED_AT > 6e4) 확인();
+        window.addEventListener("focus", 돌아왔을때);
+        window.addEventListener("pageshow", 돌아왔을때);
+      }
+      if (typeof document !== "undefined" && document.addEventListener) {
+        document.addEventListener("visibilitychange", () => {
+          if (!document.hidden) 돌아왔을때();
         });
       }
     } catch (e) {
