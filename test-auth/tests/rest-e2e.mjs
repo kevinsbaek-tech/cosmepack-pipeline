@@ -412,13 +412,18 @@ await ok("★★22-4 병합 표시와 옛 내부 번호는 브라우저에서 �
 });
 
 await ok("★★22-4-2 새 업체를 만들면서 병합·과거 번호 정보를 위조하지 못한다", async () => {
-  let 병합표시 = false, 옛번호 = false, 과거번호 = false;
+  let 병합표시 = false, 과거번호 = false;
   try { await 관리자.fsAdd("clients", { name: "가짜업체", mergedInto: "cL" }); } catch (e) { 병합표시 = true; }
-  try { await 관리자.fsAdd("clients", { name: "가짜업체", id: 1785754837963.8948 }); } catch (e) { 옛번호 = true; }
   try { await 관리자.fsAdd("clients", { name: "가짜업체", legacyId: "1797231199248" }); } catch (e) { 과거번호 = true; }
   assert.ok(병합표시, "병합 표시를 단 새 업체가 만들어졌다");
-  assert.ok(옛번호, "다른 회사의 옛 내부 번호를 단 새 업체가 만들어졌다");
   assert.ok(과거번호, "과거 번호를 단 새 업체가 만들어졌다");
+
+  /* 옛 내부 번호(id)는 **저장 계층이 아예 떼어 낸다** — 보내도 문서에 들어가지 않는다.
+     (보안 규칙도 같은 칸을 거부한다. 손으로 만든 요청까지 막는 쪽은 규칙 시험에서 본다) */
+  const r = await 관리자.fsAdd("clients", { name: "번호 끼워넣기 시험", id: 1785754837963.8948 });
+  const made = await 관리자.fsRestGet("clients", r.id);
+  assert.equal(made.id, r.id, "보낸 옛 내부 번호가 문서에 들어갔다");
+  assert.equal(made.legacyId, null, "옛 내부 번호가 남았다");
 });
 
 await ok("22-4-3 정상적인 업체 등록은 그대로 된다", async () => {
