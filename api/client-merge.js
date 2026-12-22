@@ -72,8 +72,18 @@ module.exports = guard(async (req, res) => {
   const links = linksDb(deps.getAccessToken);
   const atText = new Date().toISOString();
 
+  /* 업체 문서 안에 **옛 임시 번호가 든 id 칸**이 남아 있다 (운영 271개 전부).
+     읽어 온 객체의 id 를 그 칸이 덮어써서, 문서 번호와 다른 값이 들어온다.
+     병합은 **문서 번호**로만 한다 — 읽자마자 제자리로 돌려놓는다. */
+  function 번호고정(doc, id) {
+    if (!doc) return doc;
+    doc.legacyId = doc.id === undefined ? null : String(doc.id);
+    doc.id = String(id);
+    return doc;
+  }
+
   /* ── 자료 읽기 ── */
-  const primary = await safe(() => fsdb.get(CLIENTS, primaryId), undefined);
+  const primary = 번호고정(await safe(() => fsdb.get(CLIENTS, primaryId), undefined), primaryId);
   if (primary === undefined) return send(res, 503, { ok: false, message: "업체를 읽지 못했습니다." });
 
   /* 대응표 전체 — 순환·중복을 보려면 지금 있는 것을 다 알아야 한다 */
@@ -94,7 +104,7 @@ module.exports = guard(async (req, res) => {
   const checks = [];
   const 통과 = [];
   for (const subId of subIds) {
-    const sub = await safe(() => fsdb.get(CLIENTS, subId), undefined);
+    const sub = 번호고정(await safe(() => fsdb.get(CLIENTS, subId), undefined), subId);
     if (sub === undefined) {
       checks.push({ subId, subName: "", ok: false, reasons: ["업체를 읽지 못했습니다."] });
       continue;
