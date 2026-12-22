@@ -69,8 +69,19 @@ module.exports = guard(async (req, res) => {
   const client = await safe(() => fsdb.get(CLIENTS, clientId), undefined);
   if (client === undefined) return send(res, 503, { ok: false, message: "업체를 읽지 못했습니다." });
   if (!client) reasons.push("이을 업체를 찾지 못했습니다.");
-  /* 문서 안의 옛 id 칸이 번호를 덮어쓰지 못하게 한다 (2026-12-22 운영 확인) */
   const clientName = client ? String(client.name || "") : "";
+
+  /* ── ①-2 ★ 서버가 **직접** 근거를 확인한다 ──
+        업체 문서 안에 남아 있는 옛 내부 번호(id 칸)가 이 과거 번호와 같아야 한다.
+        ⚠️ 관리자가 적어 넣은 번호를 그대로 믿지 않는다 (지시서 3항).
+        ⚠️ 업체명이 같다는 것은 근거가 되지 않는다.
+        ⚠️ fsdb.get 은 {id: 문서번호, ...칸} 모양이라, 문서 안에 id 칸이 있으면
+           client.id 가 그 값이다. 칸이 없으면 문서 번호가 그대로 들어온다. */
+  const 문서속번호 = client ? String(client.id == null ? "" : client.id).trim() : "";
+  const 근거일치 = !!client && 문서속번호 !== "" && 문서속번호 !== clientId && 문서속번호 === legacyId;
+  if (client && !근거일치) {
+    reasons.push("그 업체의 기록에서 이 과거 번호를 찾지 못했습니다. 근거 없이 잇지 않습니다.");
+  }
   if (client && String(client.mergedInto || "").trim()) {
     reasons.push("이을 업체가 이미 다른 업체로 병합되어 있습니다. 대표 업체로 이어 주세요.");
   }
@@ -125,6 +136,8 @@ module.exports = guard(async (req, res) => {
     ok: reasons.length === 0,
     reasons,
     업체명: clientName,
+    /* 서버가 직접 확인한 근거 — 화면에도 보여 준다 */
+    근거: 근거일치 ? "업체 기록의 옛 내부 번호와 일치" : "확인되지 않음",
     발송본: Array.isArray(발송본) ? 발송본.length : null,
     제안서: Array.isArray(제안서) ? 제안서.length : null,
     지금공개중: 공개중,
