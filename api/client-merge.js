@@ -112,16 +112,37 @@ module.exports = guard(async (req, res) => {
         보조업체복구: true, 공개변화없음: true });
     }
 
+    /* ★ 남은 충돌이 있으면 **되돌리기 완료로 처리하지 않는다** (지시서 6항).
+          일부만 돌려놓고 보조 업체와 대응표만 옛 상태로 되돌리면,
+          남은 문서가 대표 업체를 가리킨 채 고객사 연결이 다시 어긋난다.
+       ⚠️ 이때 보조 업체의 '병합됨' 표시도 **풀지 않는다** — 상태가 서로 어긋나지 않게. */
+    const 남은충돌 = plan.건너뜀 + plan.못읽음;
+    if (남은충돌 > 0) {
+      await safe(() => fs2.patch(MERGES_COLLECTION, subId,
+        { status: "되돌리는중", undoTriedAt: new Date().toISOString(), undoTriedBy: String(caller.username || ""),
+          undone: plan.되돌림, undoSkipped: plan.건너뜀, undoUnread: plan.못읽음 }), null);
+      await safe(() => deps2.log({ kind: "client-merge-undo-partial", subId, by: caller.username,
+        undone: plan.되돌림, skipped: plan.건너뜀 }), null);
+      return send(res, 200, { ok: false, undo: true, subId, 완료: false,
+        message: "되돌리지 못한 자료가 " + 남은충돌 + "건 있습니다. 확인한 뒤 다시 실행해 주세요. 업체는 병합 상태 그대로 두었습니다.",
+        되돌림: plan.되돌림, 건너뜀: plan.건너뜀, 못읽음: plan.못읽음, 상세: plan.상세.slice(0, 20) });
+    }
+
     /* 보조 업체를 목록에 다시 올린다 (지운 적이 없으므로 표시만 지우면 된다) */
-    await safe(() => fs2.patch(CLIENTS, subId, { mergedInto: "", mergedAt: "", mergedBy: "" }), null);
+    const 풀기 = await safe(() => fs2.patch(CLIENTS, subId, { mergedInto: "", mergedAt: "", mergedBy: "" }), undefined);
+    if (풀기 === undefined) {
+      return send(res, 503, { ok: false, undo: true, subId, 완료: false,
+        message: "자료는 모두 되돌렸지만 업체 표시를 풀지 못했습니다. 다시 실행해 주세요.",
+        되돌림: plan.되돌림 });
+    }
     /* 대응표는 '되돌림' 으로 남긴다 — 지우지 않는다 (이력 보존) */
     await safe(() => fs2.patch(MERGES_COLLECTION, subId,
       { status: "되돌림", undoneAt: new Date().toISOString(), undoneBy: String(caller.username || ""),
-        undone: plan.되돌림, undoSkipped: plan.건너뜀 }), null);
+        undone: plan.되돌림, undoSkipped: 0, undoUnread: 0 }), null);
     await safe(() => deps2.log({ kind: "client-merge-undo", subId, by: caller.username, undone: plan.되돌림 }), null);
 
-    return send(res, 200, { ok: true, undo: true, subId,
-      되돌림: plan.되돌림, 건너뜀: plan.건너뜀, 못읽음: plan.못읽음, 상세: plan.상세.slice(0, 20) });
+    return send(res, 200, { ok: true, undo: true, subId, 완료: true,
+      되돌림: plan.되돌림, 건너뜀: 0, 못읽음: 0 });
   }
 
   const primaryId = String(body.primaryId || "").trim();

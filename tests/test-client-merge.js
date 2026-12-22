@@ -229,6 +229,14 @@ const 주석뺀 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$
   ok("★되돌린 사람과 시각을 남긴다", /undoneBy/.test(벗은창구) && /undoneAt/.test(벗은창구));
   ok("★과거 번호 연결은 되돌리기 대상이 아니다", /과거번호연결/.test(벗은창구));
   ok("★감사 기록을 남긴다", /kind: "client-merge-undo"/.test(벗은창구));
+  ok("★★충돌이 남으면 되돌리기 완료로 처리하지 않는다",
+    /const 남은충돌 = plan\.건너뜀 \+ plan\.못읽음;/.test(벗은창구)
+    && /if \(남은충돌 > 0\)/.test(벗은창구) && /status: "되돌리는중"/.test(벗은창구));
+  ok("★★충돌이 남으면 보조 업체의 병합 표시도 풀지 않는다 (상태가 어긋나지 않게)",
+    벗은창구.indexOf("남은충돌 > 0") < 벗은창구.indexOf('mergedInto: ""'));
+  ok("★★업체 표시를 풀지 못하면 완료로 보고하지 않는다",
+    /업체 표시를 풀지 못했습니다/.test(벗은창구));
+
   ok("★★되돌릴 때도 발송본·공개 기록에 손대지 않는다",
     !/doc_versions|portal_publishes/.test(벗은창구));
 }
@@ -311,6 +319,12 @@ const 주석뺀 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$
   ok("★이어도 자동 공개되지 않는다", /공개변화없음: true/.test(연결));
   ok("★업체 병합과 구분해서 남긴다", /과거번호연결/.test(연결));
   ok("★감사 기록을 남긴다", /kind: "client-alias"/.test(연결));
+  ok("★★숫자로 저장된 번호도 함께 찾는다 (표현 차이로 영향 자료를 빠뜨리지 않는다)",
+    /Number\(legacyId\)/.test(연결) && /async function 둘다\(/.test(연결)
+    && /if \(숫자번호 === null\) return a;/.test(연결)
+    && /findAllBy\(모음, 칸, 숫자번호, 200\)/.test(연결));
+  ok("★★한쪽이라도 못 읽으면 세지 못한 것으로 본다",
+    /if \(b === undefined\) return undefined;/.test(연결));
 
   /* 대응표에 적히는 모양 — 중계 API 가 그대로 읽어 쓸 수 있어야 한다 */
   const r = M.mergeRecord({ sub: { id: "1785754837963.8948", name: "(과거 번호)" },
@@ -329,7 +343,11 @@ const 주석뺀 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$
  * ───────────────────────────────────────────────────────── */
 {
   ok("★★문서 번호를 덮어쓸 수 없는 칸(_docId)으로 함께 싣는다",
-    (화면.match(/\{ _docId: id \}/g) || []).length >= 4);
+    /_docId: id/.test(화면) && (화면.match(/fsShape\(collectionName, id,/g) || []).length >= 4);
+  ok("★★업체·공장·제품은 문서 번호가 곧 번호다 (옛 숫자 id 가 덮어쓰지 못한다)",
+    /const FS_DOCID_WINS = \["clients", "factories", "products"\]/.test(화면)
+    && /Object\.assign\(\{\}, data, \{ id: id, _docId: id, legacyId: 옛번호 \}\)/.test(화면));
+  ok("★★옛 숫자 번호는 지우지 않고 legacyId 로 남긴다", /legacyId: 옛번호/.test(화면));
   ok("★★진짜 번호를 고르는 공통 함수가 있다", /function clientDocId\(c\)/.test(화면));
   ok("★★_docId 가 먼저다 (문서 안의 옛 숫자 id 보다)",
     /const d = c\._docId;[\s\S]{0,160}return typeof c\.id === "string"/.test(화면));
@@ -344,6 +362,41 @@ const 주석뺀 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$
   ok("★★병합 창이 서버에 보내는 번호도 문서 번호다",
     /map\(\(c\) => clientDocId\(c\)\)/.test(화면) && /setPrimaryId\(clientDocId\(c\)\)/.test(화면));
   ok("★임시 번호 차단은 그대로 둔다 (이중 안전장치)", /function isTempClientId\(/.test(화면));
+
+  /* 저장 경로 — 2026-12-22 지시서 3·4·5항 */
+  ok("★★저장 전에 진짜 문서인지 확인한다 (숫자 차단을 없애는 대신)",
+    /async function fsAssertDoc\(/.test(화면)
+    && /await fsAssertDoc\(collectionName, id\);/.test(화면)
+    && /if \(FS_DOCID_WINS\.indexOf\(collectionName\) < 0\) return;/.test(화면)
+    && /있음 = !!\(await fsRestGet\(collectionName, 번호\)\)/.test(화면));
+  ok("★★수정과 삭제 모두 확인을 지난다",
+    (화면.match(/await fsAssertDoc\(collectionName, id\);/g) || []).length === 2);
+  ok("★★못 읽으면 없다고 단정하지 않는다 (저장 실패로 알린다)",
+    /저장 전 확인에 실패했습니다/.test(화면));
+  ok("★★옛 임시 번호로는 저장하지 않는다", /옛 임시 번호로는 저장하지 않습니다/.test(화면));
+  ok("★★업체 수정은 저장이 끝난 뒤에 화면을 바꾼다 (저장 안 된 값을 저장된 것처럼 보이지 않게)",
+    /await fsUpdate\(COLLECTIONS\.clients, id, patch\);[\s\S]{0,300}setClientsList\(\(prev\) => prev\.map/.test(화면));
+  ok("★★저장 실패는 이유를 알리고 멈춘다",
+    /setToast\("⚠️ 저장하지 못했습니다: " \+ \(\(e && e\.message\)[^\n]*\n\s*return;/.test(화면));
+  ok("★★연결된 자료가 있으면 업체를 지우지 않는다",
+    /const 걸림 = clientDeleteBlockers\(c\);/.test(화면)
+    && /if \(걸림\.length > 0\) \{/.test(화면)
+    && /센다\(proposalList, "제안서"\)/.test(화면));
+  ok("★★병합·과거 번호 근거가 있는 업체도 막는다",
+    /다른 업체로 병합된 업체/.test(화면) && /과거 번호 대응 근거가 있는 업체/.test(화면));
+  ok("★★파트너센터에 연결된 업체도 막는다", /파트너센터에 연결된 업체/.test(화면));
+  ok("★★확인하지 못하면 지우지 않는다", /를 확인하지 못했습니다/.test(화면));
+  ok("★중복 업체는 삭제가 아니라 병합으로 안내한다", /\[선택 업체 병합\]/.test(화면));
+  ok("★★실제로 지워진 것만 화면에서 뺀다", /지움\.length\) setClientsList/.test(화면));
+  ok("★★공장도 쓰고 있는 제품이 있으면 지우지 않는다",
+    /const 걸림 = factoryDeleteBlockers\(f\);/.test(화면) && /이 공장을 쓰는 제품/.test(화면));
+  ok("★★제품도 들어간 제안서가 있으면 지우지 않는다",
+    /const 걸림 = productDeleteBlockers\(p\);/.test(화면) && /이 제품이 들어간 제안서/.test(화면));
+  ok("★★공장·제품도 목록을 확인하지 못하면 지우지 않는다",
+    /제품 목록을 확인하지 못했습니다/.test(화면) && /제안서 목록을 확인하지 못했습니다/.test(화면));
+  ok("★★공장·제품도 지워진 뒤에 화면에서 뺀다",
+    /await fsDelete\(COLLECTIONS\.factories, f\.id\);[\s\S]{0,260}setFactoriesList\(\(prev\) => prev\.filter/.test(화면)
+    && /await fsDelete\(COLLECTIONS\.products, p\.id\);[\s\S]{0,260}setProductsList\(\(prev\) => prev\.filter/.test(화면));
 }
 
 /* ───────────────────────────────────────────────────────────
