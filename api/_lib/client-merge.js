@@ -174,6 +174,9 @@ function mergeRecord(p) {
   return {
     subId: text(p.sub && p.sub.id),
     subName: text(p.sub && p.sub.name),
+    /* 업체 문서 안에 남아 있던 **옛 내부 번호** — 과거 발송본이 이 값을 얼려 둔 경우가 있어
+       나중에 근거로 쓰려고 적어만 둔다. 소유 관계를 넓히는 데에는 쓰지 않는다. */
+    subLegacyId: text(p.sub && p.sub.legacyId),
     subBizNo: text(p.sub && (p.sub.bizNo || p.sub.businessNumber)),
     primaryId: text(p.primary && p.primary.id),
     primaryName: text(p.primary && p.primary.name),
