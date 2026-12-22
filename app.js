@@ -475,7 +475,7 @@
     return "https://firestore.googleapis.com";
   };
   const FS_DOCS_BASE = () => FS_HOST() + "/v1/projects/" + firebaseConfig.projectId + "/databases/(default)/documents";
-  const APP_BUILD = "ebddd5ee79b1";
+  const APP_BUILD = "6cf84a7eaeb4";
   const APP_VERSION_URL = "/version.json";
   const APP_VERSION_EVERY_MS = 5 * 6e4;
   let APP_BUILD_LATEST = "";
@@ -497,7 +497,7 @@
   }
   function isStaleBuild() {
     if (!APP_BUILD_LATEST) return false;
-    if (APP_BUILD === "ebddd5ee79b1") return false;
+    if (APP_BUILD === "6cf84a7eaeb4") return false;
     return APP_BUILD_LATEST !== APP_BUILD;
   }
   function showUpdateBanner() {

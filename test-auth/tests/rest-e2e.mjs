@@ -273,9 +273,12 @@ async function 구버전저장(token, collection, id, fields) {
 }
 const 관리자토큰 = staffToken("baek", "admin");
 
-await seed("proposals", "sp1", { clientName: S("옛이름상사"), clientId: S("c1"), totalAmount: { integerValue: "1000" } });
-await seed("proposals", "sp2", { clientName: S("옛이름상사"), clientId: S("c1") });
-await seed("proposals", "sp3", { clientName: S("옛이름상사"), clientId: S("c1") });
+await seed("clients", "cL", { name: S("옛이름상사") });
+await seed("clients", "cN", { name: S("새이름상사") });
+await seed("clients", "cM", { name: S("병합된업체"), mergedInto: S("cL") });
+await seed("proposals", "sp1", { clientName: S("옛이름상사"), clientId: S("cL"), totalAmount: { integerValue: "1000" } });
+await seed("proposals", "sp2", { clientName: S("옛이름상사"), clientId: S("cL") });
+await seed("proposals", "sp3", { clientName: S("옛이름상사"), clientId: S("cL") });
 await seed("invoices", "si1", { clientName: S("옛이름상사") });
 
 await ok("★★16 구버전 화면은 업체명을 바꾸지 못한다 (옛 병합 기능이 돌아가도 막힌다)", async () => {
@@ -299,11 +302,31 @@ await ok("17 구버전 화면도 금액·상태 같은 일상 저장은 그대�
   assert.equal(Number(now.totalAmount), 2000);
 });
 
-await ok("18 지금 프로그램에서는 업체명을 바꿀 수 있다", async () => {
+await ok("18 지금 프로그램에서 등록된 업체를 골라 바꾸는 것은 된다", async () => {
   await 관리자.fsRestList("proposals");
-  await 관리자.fsRestSet("proposals", "sp2", { clientName: "새이름상사" });
+  await 관리자.fsRestSet("proposals", "sp2", { clientName: "새이름상사", clientId: "cN" });
   const now = await 관리자.fsRestGet("proposals", "sp2");
   assert.equal(now.clientName, "새이름상사");
+  assert.equal(now.clientId, "cN");
+});
+
+await ok("★★18-2 표시가 있어도 업체명만 바꿔 어긋나게 하지 못한다", async () => {
+  await 관리자.fsRestList("proposals");
+  let 막힘 = false;
+  try { await 관리자.fsRestSet("proposals", "sp1", { clientName: "엉뚱한이름" }); } catch (e) { 막힘 = true; }
+  assert.ok(막힘, "연결된 업체와 다른 이름이 저장됐다");
+  const now = await 관리자.fsRestGet("proposals", "sp1");
+  assert.equal(now.clientName, "옛이름상사");
+});
+
+await ok("★★18-3 표시가 있어도 없는 업체·병합된 옛 업체로는 연결하지 못한다", async () => {
+  await 관리자.fsRestList("proposals");
+  let 없는업체 = false, 병합업체 = false;
+  try { await 관리자.fsRestSet("proposals", "sp1", { clientId: "cZZ", clientName: "아무개" }); } catch (e) { 없는업체 = true; }
+  await 관리자.fsRestList("proposals");
+  try { await 관리자.fsRestSet("proposals", "sp1", { clientId: "cM", clientName: "병합된업체" }); } catch (e) { 병합업체 = true; }
+  assert.ok(없는업체, "없는 업체 번호가 저장됐다");
+  assert.ok(병합업체, "병합된 옛 업체 번호가 저장됐다");
 });
 
 await ok("★★19 고객사 ID 를 빈 값으로 덮어쓰지 못한다 (끊겠다는 표시가 없으면)", async () => {
@@ -327,6 +350,22 @@ await ok("★★21 옛 임시 번호(숫자)는 고객사 ID 로 저장되지 �
   let 막힘 = false;
   try { await 관리자.fsRestSet("proposals", "sp2", { clientId: "1785754837963.8948" }); } catch (e) { 막힘 = true; }
   assert.ok(막힘, "옛 임시 번호가 저장됐다");
+});
+
+await ok("21-2 고객사 ID 가 없는 제안서의 금액·수량·상태 수정은 그대로 된다", async () => {
+  await seed("proposals", "sp6", { clientName: S("ID없는업체"), totalAmount: { integerValue: "10" } });
+  await 관리자.fsRestList("proposals");
+  await 관리자.fsRestSet("proposals", "sp6", { totalAmount: 500, status: "견적제출", totalCbm: 1.2 });
+  const now = await 관리자.fsRestGet("proposals", "sp6");
+  assert.equal(Number(now.totalAmount), 500);
+  assert.equal(now.status, "견적제출");
+});
+
+await ok("21-3 고객사 ID 가 없는 신규 제안서의 임시저장은 그대로 된다", async () => {
+  const r = await 관리자.fsAdd("proposals", { clientName: "직접입력한이름", clientId: "", createdAt: new Date().toISOString() });
+  const made = await 관리자.fsRestGet("proposals", r.id);
+  assert.ok(made, "신규 제안서가 저장되지 않았다");
+  assert.equal(made.clientId, "");
 });
 
 await ok("★★22 구버전 화면은 업체 상호도 바꾸지 못한다", async () => {
