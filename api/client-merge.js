@@ -56,6 +56,74 @@ module.exports = guard(async (req, res) => {
 
   const body = bodyOf(req);
   const preview = body.preview === true;
+
+  /* ───────────────────────────────────────────────────────────
+     되돌리기 — 병합으로 바꾼 **그 문서들만** 원래 값으로 돌려놓는다.
+       ⚠️ 대응표만 지우는 것으로는 되돌아가지 않는다. 자료가 이미 바뀌어 있다.
+       ⚠️ 병합 뒤에 사람이 다시 고친 문서는 **건드리지 않는다** (나중 작업을 지우지 않는다).
+       ⚠️ 발송본·PDF·지문·발송일·공개 기록은 여기서도 손대지 않는다.
+     ─────────────────────────────────────────────────────────── */
+  if (body.undo === true) {
+    const subId = String(body.subId || "").trim();
+    if (!subId) return send(res, 400, { ok: false, message: "되돌릴 병합을 알려 주세요." });
+
+    const deps2 = makeDeps();
+    const fs2 = deps2.fsdb;
+    const rec = await safe(() => fs2.get(MERGES_COLLECTION, subId), undefined);
+    if (rec === undefined) return send(res, 503, { ok: false, message: "병합 기록을 읽지 못했습니다." });
+    if (!rec) return send(res, 404, { ok: false, message: "병합 기록이 없습니다." });
+    if (rec.kind === "과거번호연결") {
+      return send(res, 400, { ok: false, message: "과거 번호 연결은 병합이 아닙니다. 되돌리기 대상이 아닙니다." });
+    }
+    const 목록 = Array.isArray(rec.before) ? rec.before : [];
+    const 대표 = String(rec.primaryId || "");
+    const 대표이름 = String(rec.primaryName || "");
+
+    const plan = { 되돌림: 0, 건너뜀: 0, 못읽음: 0, 상세: [] };
+    for (const b of 목록.slice(0, MOVE_LIMIT)) {
+      const 모음 = String(b.모음 || ""), 문서 = String(b.문서 || "");
+      if (!모음 || !문서) { plan.건너뜀 += 1; continue; }
+      const cur = await safe(() => fs2.get(모음, 문서), undefined);
+      if (cur === undefined) { plan.못읽음 += 1; continue; }
+      if (!cur) { plan.건너뜀 += 1; plan.상세.push({ 모음, 문서, 왜: "문서가 없습니다" }); continue; }
+      /* 지금 값이 **병합이 넣은 값 그대로**일 때만 되돌린다 */
+      const 지금번호 = String(cur.clientId == null ? "" : cur.clientId);
+      const 지금이름 = String(cur.clientName == null ? "" : cur.clientName);
+      if (지금번호 !== 대표 || 지금이름 !== 대표이름) {
+        plan.건너뜀 += 1;
+        plan.상세.push({ 모음, 문서, 왜: "병합 뒤에 바뀌었습니다. 그대로 둡니다." });
+        continue;
+      }
+      if (!preview) {
+        const patch = {};
+        if (b.전이름 !== null && b.전이름 !== undefined) patch.clientName = String(b.전이름);
+        if (b.전번호 !== null && b.전번호 !== undefined) patch.clientId = String(b.전번호);
+        if (Object.keys(patch).length) {
+          const done = await safe(() => fs2.patch(모음, 문서, patch), undefined);
+          if (done === undefined) { plan.못읽음 += 1; continue; }
+        }
+      }
+      plan.되돌림 += 1;
+    }
+
+    if (preview) {
+      return send(res, 200, { ok: true, preview: true, undo: true, subId,
+        되돌릴건수: plan.되돌림, 건너뛸건수: plan.건너뜀, 못읽음: plan.못읽음, 상세: plan.상세.slice(0, 20),
+        보조업체복구: true, 공개변화없음: true });
+    }
+
+    /* 보조 업체를 목록에 다시 올린다 (지운 적이 없으므로 표시만 지우면 된다) */
+    await safe(() => fs2.patch(CLIENTS, subId, { mergedInto: "", mergedAt: "", mergedBy: "" }), null);
+    /* 대응표는 '되돌림' 으로 남긴다 — 지우지 않는다 (이력 보존) */
+    await safe(() => fs2.patch(MERGES_COLLECTION, subId,
+      { status: "되돌림", undoneAt: new Date().toISOString(), undoneBy: String(caller.username || ""),
+        undone: plan.되돌림, undoSkipped: plan.건너뜀 }), null);
+    await safe(() => deps2.log({ kind: "client-merge-undo", subId, by: caller.username, undone: plan.되돌림 }), null);
+
+    return send(res, 200, { ok: true, undo: true, subId,
+      되돌림: plan.되돌림, 건너뜀: plan.건너뜀, 못읽음: plan.못읽음, 상세: plan.상세.slice(0, 20) });
+  }
+
   const primaryId = String(body.primaryId || "").trim();
   const reason = String(body.reason || "").trim();
   const subIds = [...new Set((Array.isArray(body.subIds) ? body.subIds : [])
@@ -169,6 +237,7 @@ module.exports = guard(async (req, res) => {
     const moved = {};
     let 남음 = 0;
     let 실패 = "";
+    const before = [];        // 되돌리기 목록 — 바꾸기 전 값
     for (const plan of MOVE_PLAN) {
       moved[plan.label] = 0;
       try {
@@ -180,6 +249,14 @@ module.exports = guard(async (req, res) => {
           for (const r of byId) if (!have.has(r.id)) rows.push(r);
         }
         for (const row of rows.slice(0, MOVE_LIMIT)) {
+          /* ★ 바꾸기 **전** 값을 먼저 적어 둔다 — 되돌릴 때 한 건씩 제자리로 돌려놓기 위해서다.
+             (건수만 남기면 '원래 고객사 번호가 없었는지 보조 업체였는지' 를 알 수 없다) */
+          before.push({
+            모음: plan.collection,
+            문서: String(row.id),
+            전이름: row.clientName === undefined ? null : String(row.clientName || ""),
+            전번호: row.clientId === undefined ? null : String(row.clientId || ""),
+          });
           /* ⚠️ 이름과 ID 만 바꾼다. 금액·수량·작성일·진행 상태는 건드리지 않는다 (§64) */
           await fsdb.patch(plan.collection, row.id, {
             clientName: String(primary.name || ""),
@@ -196,13 +273,13 @@ module.exports = guard(async (req, res) => {
 
     if (실패) {
       await safe(() => fsdb.patch(MERGES_COLLECTION, subId,
-        mergeRecord(Object.assign({}, base, { status: "진행중", moved, error: 실패 }))), null);
+        mergeRecord(Object.assign({}, base, { status: "진행중", moved, before, error: 실패 }))), null);
       results.push({ subId, ok: false, message: 실패 + " 보조 업체는 그대로 두었습니다. 다시 실행하면 이어서 옮깁니다.", moved });
       continue;
     }
     if (남음 > 0) {
       await safe(() => fsdb.patch(MERGES_COLLECTION, subId,
-        mergeRecord(Object.assign({}, base, { status: "진행중", moved }))), null);
+        mergeRecord(Object.assign({}, base, { status: "진행중", moved, before }))), null);
       results.push({ subId, ok: false, message: "남은 자료 " + 남음 + "건이 있습니다. 다시 실행해 주세요.", moved, remaining: 남음 });
       continue;
     }
@@ -219,7 +296,7 @@ module.exports = guard(async (req, res) => {
     }
     if (!확인됨) {
       await safe(() => fsdb.patch(MERGES_COLLECTION, subId,
-        mergeRecord(Object.assign({}, base, { status: "진행중", moved, error: "옮긴 뒤 확인에 실패" }))), null);
+        mergeRecord(Object.assign({}, base, { status: "진행중", moved, before, error: "옮긴 뒤 확인에 실패" }))), null);
       results.push({ subId, ok: false, message: "옮긴 결과를 확인하지 못했습니다. 다시 실행해 주세요.", moved });
       continue;
     }
@@ -237,7 +314,7 @@ module.exports = guard(async (req, res) => {
 
     /* ⑥ 여기까지 온 것만 **완료**로 적는다 */
     await safe(() => fsdb.patch(MERGES_COLLECTION, subId,
-      mergeRecord(Object.assign({}, base, { status: "완료", moved }))), null);
+      mergeRecord(Object.assign({}, base, { status: "완료", moved, before }))), null);
     await safe(() => deps.log({ kind: "client-merge", subId, primaryId, by: caller.username, moved }), null);
     results.push({ subId, subName: String(sub.name || ""), ok: true, moved });
   }

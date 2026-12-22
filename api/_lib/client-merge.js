@@ -185,6 +185,8 @@ function mergeRecord(p) {
     at: text(p.atText) || new Date().toISOString(),
     status: text(p.status) || "진행중",
     moved: p.moved || {},
+    /* 바꾸기 **전** 값 — 되돌릴 때 한 건씩 제자리로 돌려놓는 근거 (건수만으로는 못 되돌린다) */
+    before: Array.isArray(p.before) ? p.before : [],
     /* 바꾸기 **전** 파트너센터 연결 — 나중에 무엇이 달라졌는지 대조한다 (§82) */
     linkBefore: p.linkBefore || null,
     error: text(p.error),

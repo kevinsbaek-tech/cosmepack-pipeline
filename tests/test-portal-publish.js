@@ -164,8 +164,8 @@ ok("★발송본은 그대로 직원이 쓴다 (발송 업무는 바뀌지 않�
 
 /* ── 11. 화면 — 네 가지 상태와 추가 요청 없음 ─────────────── */
 
-const { buildPortalStates, latestSentVersionOf, isTempClientId, checkClientBeforeConfirm, PORTAL_STATE } = load({
-  functions: ["latestSentVersionOf", "buildPortalStates", "isTempClientId", "checkClientBeforeConfirm"],
+const { buildPortalStates, latestSentVersionOf, isTempClientId, checkClientBeforeConfirm, clientDocId, PORTAL_STATE } = load({
+  functions: ["latestSentVersionOf", "buildPortalStates", "isTempClientId", "clientDocId", "checkClientBeforeConfirm"],
   constants: ["PORTAL_STATE"],
 });
 
@@ -227,6 +227,18 @@ ok("★빈 값은 임시가 아니다 (없는 것이다)", isTempClientId("") ==
 const 업체들 = [{ id: "c1", name: "주식회사 루엠" }];
 ok("★★고객사 ID 가 없으면 확정하지 않는다",
   checkClientBeforeConfirm({ clientId: "", clientName: "루엠" }, 업체들).ok === false);
+
+/* ★ 2026-12-22 — 업체 문서 안의 옛 숫자 id 가 문서 번호를 덮어써도, 확정 검사는 문서 번호로 본다 */
+ok("★★_docId 가 있으면 그것이 진짜 번호다", clientDocId({ _docId: "DOC1", id: 1785754837963.8948 }) === "DOC1");
+ok("★★숫자 id 만 있으면 번호로 쓰지 않는다", clientDocId({ id: 1797231199248 }) === "");
+ok("글자 id 만 있으면 그대로 쓴다 (옛 자료 호환)", clientDocId({ id: "DOC2" }) === "DOC2");
+ok("빈 업체는 빈 번호", clientDocId(null) === "");
+ok("★★문서 번호로 업체를 찾는다 (옛 숫자 id 에 속지 않는다)",
+  checkClientBeforeConfirm({ clientId: "DOC1", clientName: "루엠" },
+    [{ _docId: "DOC1", id: 1785754837963.8948, name: "루엠" }]).ok === true);
+ok("★★옛 숫자 번호를 물고 있으면 확정하지 않는다 (다시 고르게 한다)",
+  checkClientBeforeConfirm({ clientId: "1785754837963.8948", clientName: "루엠" },
+    [{ _docId: "DOC1", id: 1785754837963.8948, name: "루엠" }]).ok === false);
 const 임시 = checkClientBeforeConfirm({ clientId: "1797231199248", clientName: "루엠" }, 업체들);
 ok("★★임시 번호면 확정하지 않는다", 임시.ok === false && 임시.code === "임시ID");
 const 없는업체 = checkClientBeforeConfirm({ clientId: "없는id", clientName: "루엠" }, 업체들);

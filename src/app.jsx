@@ -800,7 +800,7 @@ async function fsRestList(collectionName) {
         if (!id || seen.has(id)) return;         // 쪽이 겹쳐도 중복으로 담지 않는다
         seen.add(id);
         if (d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
-        out.push(Object.assign({ id: id }, fsDecFields(d.fields || {})));
+        out.push(Object.assign({ id: id }, fsDecFields(d.fields || {}), { _docId: id }));
       });
 
       /* 잘 되면 한 번에 받는 양을 단계적으로 다시 늘린다 (느린 회선에서 5건씩
@@ -918,7 +918,7 @@ async function fsRestChangedSince(collectionName, sinceIso) {
     if (!r.document || !r.document.name) return;
     const id = String(r.document.name).split("/").pop();
     if (r.document.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), r.document.updateTime);
-    out.push(Object.assign({ id: id }, fsDecFields(r.document.fields || {})));
+    out.push(Object.assign({ id: id }, fsDecFields(r.document.fields || {}), { _docId: id }));
   });
   return { rows: out, readTime: readTime, 너무많음: out.length >= FS_DELTA_LIMIT };
 }
@@ -932,7 +932,7 @@ async function fsRestGet(collectionName, id) {
   if (!res.ok) throw new Error("조회 실패 HTTP " + res.status);
   const d = await res.json();
   if (d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
-  return Object.assign({ id: id }, fsDecFields(d.fields || {}));
+  return Object.assign({ id: id }, fsDecFields(d.fields || {}), { _docId: id });
 }
 
 /* ── 칸 하나로 찾기 ── */
@@ -953,7 +953,7 @@ async function fsRestFindBy(collectionName, field, value) {
     if (!r || !r.document || !r.document.name) return;
     const id = String(r.document.name).split("/").pop();
     if (r.document.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), r.document.updateTime);
-    out.push(Object.assign({ id: id }, fsDecFields(r.document.fields || {})));
+    out.push(Object.assign({ id: id }, fsDecFields(r.document.fields || {}), { _docId: id }));
   });
   return out;
 }
@@ -6606,15 +6606,16 @@ async function callClientMerge(primaryId, subIds, reason, preview) {
 
 function ClientMergeModal({ items, onDone, onClose }) {
   const list = Array.isArray(items) ? items : [];
-  const [primaryId, setPrimaryId] = useState(list[0] ? list[0].id : "");
+  /* 서버에는 언제나 **문서 번호**를 보낸다 (문서 안의 옛 숫자 id 로는 업체를 찾지 못한다) */
+  const [primaryId, setPrimaryId] = useState(list[0] ? clientDocId(list[0]) : "");
   const [reason, setReason] = useState("");
   const [검사, set검사] = useState(null);
   const [busy, setBusy] = useState(false);
   const [결과, set결과] = useState(null);
   const [오류, set오류] = useState("");
 
-  const subIds = list.filter((c) => c.id !== primaryId).map((c) => c.id);
-  const 대표 = list.find((c) => c.id === primaryId) || null;
+  const subIds = list.filter((c) => clientDocId(c) !== primaryId).map((c) => clientDocId(c)).filter(Boolean);
+  const 대표 = list.find((c) => clientDocId(c) === primaryId) || null;
 
   /* 대표를 바꾸면 앞서 본 확인 결과는 버린다 — 옛 결과로 실행하지 않게 */
   useEffect(() => { set검사(null); set결과(null); set오류(""); }, [primaryId]);
@@ -6673,7 +6674,7 @@ function ClientMergeModal({ items, onDone, onClose }) {
                 <div className="space-y-1.5">
                   {list.map((c) => (
                     <label key={c.id} className={"flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer " + (c.id === primaryId ? "border-[#1E3A8A] bg-[#1E3A8A]/5" : "border-slate-200")}>
-                      <input type="radio" checked={c.id === primaryId} onChange={() => setPrimaryId(c.id)} />
+                      <input type="radio" checked={clientDocId(c) === primaryId} onChange={() => setPrimaryId(clientDocId(c))} />
                       <span className="text-sm font-medium text-slate-800">{c.name}</span>
                       <span className="text-[11px] text-slate-500">{c.channel || ""}</span>
                     </label>
@@ -6833,6 +6834,21 @@ function buildPortalStates(docVersions, publishes, loaded) {
  */
 
 /** Firestore 가 준 정식 번호인가 — 임시 번호(숫자·소수점만)는 아니다 */
+/**
+ * 업체의 **진짜 번호** — Firestore 문서 번호.
+ *
+ *  ⚠️ 업체 문서 안에는 옛 `id` 칸(숫자)이 남아 있고(운영 271개 전부),
+ *     문서를 읽어 객체로 만들 때 그 칸이 `.id` 를 덮어쓴다.
+ *     제안서에 그 숫자가 들어가면 파트너센터에 영영 연결되지 않는다 (413·474·472·471·394).
+ *  ⚠️ 그래서 **저장될 번호**는 언제나 이 함수로 고른다. 화면 표시용 `.id` 는 건드리지 않는다.
+ */
+function clientDocId(c) {
+  if (!c) return "";
+  const d = c._docId;
+  if (typeof d === "string" && d.trim() !== "") return d.trim();
+  return typeof c.id === "string" ? c.id.trim() : "";
+}
+
 function isTempClientId(id) {
   const v = String(id == null ? "" : id).trim();
   if (v === "") return false;                 // 비어 있는 것은 "임시"가 아니라 "없음"이다
@@ -6859,7 +6875,7 @@ function checkClientBeforeConfirm(doc, clients) {
   /* 업체 목록을 아직 못 받았으면 **없다고 단정하지 않는다** — 그대로 통과시킨다 */
   if (list.length === 0) return { ok: true };
 
-  const found = list.find((c) => String(c && c.id) === id);
+  const found = list.find((c) => clientDocId(c) === id);
   if (!found) {
     return { ok: false, code: "고객사없음", message:
       "이 제안서가 가리키는 업체를 업체 목록에서 찾지 못했습니다. (삭제되었거나 병합된 업체일 수 있습니다)\n\n제안서 수정 화면에서 지금 쓰는 업체를 다시 골라 주세요." };
@@ -10069,7 +10085,8 @@ function ProposalEditStage({ draftItems, setDraftItems, removeDraftItem, clientI
                 clientName: c.name || "",
                 contact: c.contact || c.ceoName || "", // 담당자명이 비면 대표자명으로
                 channel: c.channel || clientInfo.channel,
-                clientId: c.id, // 고객 관리 이력 연동
+                /* ★ 반드시 **문서 번호**를 넣는다 — 문서 안의 옛 숫자 id 가 아니다 */
+                clientId: clientDocId(c), // 고객 관리 이력 연동
               })}
             />
           </Field>

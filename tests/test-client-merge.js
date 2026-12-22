@@ -187,13 +187,50 @@ const 주석뺀 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$
   ok("★확인하기(preview)에서는 아무것도 적지 않는다",
     /preview/.test(벗은창구) && /return[\s\S]{0,400}preview/.test(벗은창구));
   ok("★보조 업체를 지우지 않는다 (목록에서만 감춘다)",
-    !/fsDelete|\.delete\(\)/.test(벗은창구) && /mergedInto/.test(벗은창구));
+    !/fsDelete|\.delete\(\)|remove\(CLIENTS/.test(벗은창구)
+    && /fsdb\.patch\(CLIENTS, subId, \{ mergedInto: primaryId/.test(벗은창구));
   ok("★대응표를 먼저 '진행중' 으로 적고 시작한다", /진행중/.test(벗은창구));
   ok("★다 옮긴 뒤에 '완료' 로 바꾼다", /완료/.test(벗은창구));
   ok("★옮긴 건수를 세어서 남긴다", /moved/.test(벗은창구));
   ok("★업체명과 고객사 ID 를 둘 다 옮긴다",
     /clientName/.test(벗은창구) && /clientId/.test(벗은창구));
   ok("★감사 기록을 남긴다", /deps\.log\(\{\s*kind:\s*"client-merge"/.test(벗은창구));
+}
+
+/* ───────────────────────────────────────────────────────────
+ * ⑥-2 되돌리기 — 대응표만으로는 되돌아가지 않는다. 바꾼 문서를 제자리로.
+ * ───────────────────────────────────────────────────────── */
+{
+  const 벗은창구 = 주석뺀(창구);
+
+  ok("★★바꾸기 전 값을 한 건씩 적어 둔다 (건수만으로는 못 되돌린다)",
+    /\n\s*before\.push\(\{/.test(벗은창구) && !/if \([^)]*\)\s*before\.push\(/.test(벗은창구)
+    && /전이름:/.test(벗은창구) && /전번호:/.test(벗은창구));
+  ok("★고객사 번호가 **없던** 문서와 보조 업체였던 문서를 구분해 적는다",
+    /row\.clientId === undefined \? null/.test(벗은창구));
+  ok("★대응표 기록에 되돌리기 목록이 함께 들어간다",
+    (벗은창구.match(/before/g) || []).length >= 6);
+  const r = M.mergeRecord({ sub: { id: "S" }, primary: { id: "P" },
+    before: [{ 모음: "proposals", 문서: "d1", 전이름: "나", 전번호: "S" }] });
+  ok("★기록 모양에 되돌리기 목록이 있다", Array.isArray(r.before) && r.before.length === 1);
+  ok("★목록이 없으면 빈 배열 (없는 값을 지어내지 않는다)",
+    Array.isArray(M.mergeRecord({ sub: {}, primary: {} }).before));
+
+  ok("★★되돌리기도 관리자만 — 같은 창구의 권한 검사를 지난다",
+    벗은창구.indexOf('caller.role !== "admin"') < 벗은창구.indexOf("body.undo === true"));
+  ok("★★병합 뒤에 바뀐 문서는 건드리지 않는다 (나중 작업을 지우지 않는다)",
+    /지금번호 !== 대표 \|\| 지금이름 !== 대표이름/.test(벗은창구) && /건너뜀/.test(벗은창구));
+  ok("★★못 읽은 문서는 되돌렸다고 세지 않는다", /못읽음/.test(벗은창구));
+  ok("★확인하기(preview)로 먼저 몇 건이 되돌아가는지 본다",
+    /if \(preview\) \{[\s\S]{0,400}되돌릴건수/.test(벗은창구));
+  ok("★보조 업체를 목록에 다시 올린다", /mergedInto: ""/.test(벗은창구));
+  ok("★대응표는 지우지 않고 '되돌림' 으로 남긴다",
+    /status: "되돌림"/.test(벗은창구) && !/remove\(MERGES_COLLECTION|delete\(MERGES_COLLECTION/.test(벗은창구));
+  ok("★되돌린 사람과 시각을 남긴다", /undoneBy/.test(벗은창구) && /undoneAt/.test(벗은창구));
+  ok("★과거 번호 연결은 되돌리기 대상이 아니다", /과거번호연결/.test(벗은창구));
+  ok("★감사 기록을 남긴다", /kind: "client-merge-undo"/.test(벗은창구));
+  ok("★★되돌릴 때도 발송본·공개 기록에 손대지 않는다",
+    !/doc_versions|portal_publishes/.test(벗은창구));
 }
 
 /* ───────────────────────────────────────────────────────────
@@ -225,6 +262,88 @@ const 주석뺀 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$
   ok("★병합된 보조 업체는 목록에서 빠진다", /mergedInto/.test(화면));
   ok("★신규 업체 선택 목록에서도 빠진다",
     /ClientNameInput[\s\S]{0,200}mergedInto/.test(화면));
+}
+
+/* ───────────────────────────────────────────────────────────
+ * ⑧-2 과거 고객사 번호 연결 창구 (2026-12-22 복구 준비 3항)
+ *      업체 문서가 없는 과거 임시 번호를 **대응표 한 줄**로 잇는다.
+ *      자료는 옮기지 않고, 발송본도 공개도 건드리지 않는다.
+ * ───────────────────────────────────────────────────────── */
+{
+  const 연결 = 주석뺀(read("api/client-alias.js"));
+
+  ok("★★관리자만 할 수 있다 (서버에서 확인)",
+    /caller\.role\s*!==\s*"admin"/.test(연결) && /403/.test(연결));
+  ok("★직원 토큰을 서버에서 확인한다", /callerOf\(/.test(연결) && /401/.test(연결));
+  ok("★근거 없이는 적지 않는다", /reason\.length < 2/.test(연결));
+
+  ok("★★★서버가 직접 근거를 본다 — 업체 기록의 옛 내부 번호와 같아야 한다",
+    /문서속번호 === legacyId/.test(연결) && /근거일치/.test(연결));
+  ok("★★★관리자가 적어 넣은 번호를 그대로 믿지 않는다",
+    /그 업체의 기록에서 이 과거 번호를 찾지 못했습니다/.test(연결));
+  ok("★★업체명으로는 잇지 않는다", !/clientName ===|name ===/.test(연결));
+  ok("★근거 확인 결과를 확인하기 화면에 보여 준다", /근거: 근거일치/.test(연결));
+
+  ok("★★지금 쓰이는 업체 번호는 잇지 못한다 (멀쩡한 제안서의 주인이 바뀌면 안 된다)",
+    /지금 쓰이는 업체 번호/.test(연결));
+  ok("★★이미 이어진 번호를 다시 잇지 않는다 (중복)", /이미 같은 업체로 이어져 있습니다/.test(연결));
+  ok("★★한 번호를 두 업체로 잇지 않는다 (충돌)",
+    /reasons\.push\("그 번호는 이미 다른 업체로 이어져 있습니다\."\)/.test(연결));
+  ok("★★서로 맞물려 도는 연결을 막는다", /맞물려 돌아가는 연결/.test(연결));
+  ok("★이을 업체가 없거나 병합된 업체면 막는다",
+    /이을 업체를 찾지 못했습니다/.test(연결) && /mergedInto/.test(연결));
+  ok("★못 읽으면 적지 않는다 (모르면 멈춘다)", (연결.match(/503/g) || []).length >= 3);
+  ok("★하나라도 걸리면 적지 않는다", /if \(!check\.ok\) return send\(res, 409/.test(연결));
+
+  ok("★확인하기(preview)는 아무것도 적지 않는다",
+    /if \(preview\) return send\(res, 200[\s\S]{0,80}\}\);/.test(연결));
+  ok("★적기 전에 영향 범위를 보여 준다 (발송본·제안서 건수, 지금 공개 중인 수)",
+    /발송본:/.test(연결) && /제안서:/.test(연결) && /지금공개중/.test(연결));
+
+  ok("★★발송본을 고치지 않는다", !/patch\(VERSIONS|update\(VERSIONS/.test(연결));
+  ok("★★공개 기록을 고치지 않는다", !/patch\(PUBLISHES|update\(PUBLISHES/.test(연결));
+  ok("★★제안서를 고치지 않는다", !/patch\(PROPOSALS|update\(PROPOSALS/.test(연결));
+  ok("★★업체 문서를 고치지 않는다", !/patch\(CLIENTS|update\(CLIENTS/.test(연결));
+  ok("★★PDF·지문·발송일에 손대지 않는다", !/sha256|sentPdf|sentAt/i.test(연결));
+  ok("★★적는 곳은 대응표 한 곳뿐이다",
+    (연결.match(/fsdb\.(patch|create|set)\(/g) || []).length === 1
+    && /fsdb\.patch\(MERGES_COLLECTION/.test(연결));
+  ok("★이어도 자동 공개되지 않는다", /공개변화없음: true/.test(연결));
+  ok("★업체 병합과 구분해서 남긴다", /과거번호연결/.test(연결));
+  ok("★감사 기록을 남긴다", /kind: "client-alias"/.test(연결));
+
+  /* 대응표에 적히는 모양 — 중계 API 가 그대로 읽어 쓸 수 있어야 한다 */
+  const r = M.mergeRecord({ sub: { id: "1785754837963.8948", name: "(과거 번호)" },
+    primary: { id: "DOC1", name: "주식회사 루엠" }, reason: "내부 번호 일치",
+    caller: { username: "baek" }, atText: "2026-12-22 10:00", status: "완료" });
+  ok("★대응표 줄이 '완료' 라야 소유 해석에 쓰인다", r.status === "완료");
+  ok("★과거 번호가 줄의 번호(subId)로 들어간다", r.subId === "1785754837963.8948");
+  ok("★이을 업체가 대표(primaryId)로 들어간다", r.primaryId === "DOC1");
+  ok("★근거·처리자·일시가 남는다", r.reason === "내부 번호 일치" && r.by === "baek" && r.at === "2026-12-22 10:00");
+}
+
+/* ───────────────────────────────────────────────────────────
+ * ⑧-3 브라우저 — 저장되는 고객사 번호는 **언제나 문서 번호**
+ *      (운영 확인: 업체 271개 전부가 문서 안에 숫자 id 칸을 갖고 있고,
+ *       읽어 올 때 그 칸이 .id 를 덮어쓴다)
+ * ───────────────────────────────────────────────────────── */
+{
+  ok("★★문서 번호를 덮어쓸 수 없는 칸(_docId)으로 함께 싣는다",
+    (화면.match(/\{ _docId: id \}/g) || []).length >= 4);
+  ok("★★진짜 번호를 고르는 공통 함수가 있다", /function clientDocId\(c\)/.test(화면));
+  ok("★★_docId 가 먼저다 (문서 안의 옛 숫자 id 보다)",
+    /const d = c\._docId;[\s\S]{0,160}return typeof c\.id === "string"/.test(화면));
+  ok("★★숫자 id 는 번호로 쓰지 않는다 (글자가 아니면 빈 값)",
+    /return typeof c\.id === "string" \? c\.id\.trim\(\) : "";/.test(화면));
+
+  ok("★★제안서에 넣는 고객사 번호는 문서 번호다",
+    /clientId: clientDocId\(c\), \/\/ 고객 관리 이력 연동/.test(화면)
+    && !/clientId: c\.id,/.test(화면));
+  ok("★★발송본 확정 검사도 같은 기준으로 업체를 찾는다",
+    /const found = list\.find\(\(c\) => clientDocId\(c\) === id\);/.test(화면));
+  ok("★★병합 창이 서버에 보내는 번호도 문서 번호다",
+    /map\(\(c\) => clientDocId\(c\)\)/.test(화면) && /setPrimaryId\(clientDocId\(c\)\)/.test(화면));
+  ok("★임시 번호 차단은 그대로 둔다 (이중 안전장치)", /function isTempClientId\(/.test(화면));
 }
 
 /* ───────────────────────────────────────────────────────────

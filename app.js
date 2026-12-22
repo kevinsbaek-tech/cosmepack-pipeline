@@ -625,7 +625,7 @@
           if (!id || seen.has(id)) return;
           seen.add(id);
           if (d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
-          out.push(Object.assign({ id }, fsDecFields(d.fields || {})));
+          out.push(Object.assign({ id }, fsDecFields(d.fields || {}), { _docId: id }));
         });
         lastGood = pageSize;
         streak += 1;
@@ -726,7 +726,7 @@
       if (!r.document || !r.document.name) return;
       const id = String(r.document.name).split("/").pop();
       if (r.document.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), r.document.updateTime);
-      out.push(Object.assign({ id }, fsDecFields(r.document.fields || {})));
+      out.push(Object.assign({ id }, fsDecFields(r.document.fields || {}), { _docId: id }));
     });
     return { rows: out, readTime, 너무많음: out.length >= FS_DELTA_LIMIT };
   }
@@ -738,7 +738,7 @@
     if (!res.ok) throw new Error("조회 실패 HTTP " + res.status);
     const d = await res.json();
     if (d.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), d.updateTime);
-    return Object.assign({ id }, fsDecFields(d.fields || {}));
+    return Object.assign({ id }, fsDecFields(d.fields || {}), { _docId: id });
   }
   async function fsRestFindBy(collectionName, field, value) {
     const headers = await fsHeaders();
@@ -758,7 +758,7 @@
       if (!r || !r.document || !r.document.name) return;
       const id = String(r.document.name).split("/").pop();
       if (r.document.updateTime) FS_UPDATED_AT.set(fsStampKey(collectionName, id), r.document.updateTime);
-      out.push(Object.assign({ id }, fsDecFields(r.document.fields || {})));
+      out.push(Object.assign({ id }, fsDecFields(r.document.fields || {}), { _docId: id }));
     });
     return out;
   }
@@ -5544,14 +5544,14 @@
   }
   function ClientMergeModal({ items, onDone, onClose }) {
     const list = Array.isArray(items) ? items : [];
-    const [primaryId, setPrimaryId] = useState(list[0] ? list[0].id : "");
+    const [primaryId, setPrimaryId] = useState(list[0] ? clientDocId(list[0]) : "");
     const [reason, setReason] = useState("");
     const [검사, set검사] = useState(null);
     const [busy, setBusy] = useState(false);
     const [결과, set결과] = useState(null);
     const [오류, set오류] = useState("");
-    const subIds = list.filter((c) => c.id !== primaryId).map((c) => c.id);
-    const 대표 = list.find((c) => c.id === primaryId) || null;
+    const subIds = list.filter((c) => clientDocId(c) !== primaryId).map((c) => clientDocId(c)).filter(Boolean);
+    const 대표 = list.find((c) => clientDocId(c) === primaryId) || null;
     useEffect(() => {
       set검사(null);
       set결과(null);
@@ -5599,7 +5599,7 @@
         setBusy(false);
       }
     };
-    return /* @__PURE__ */ React.createElement("div", { className: "fixed inset-0 bg-black/50 z-[70] flex items-center justify-center p-4", onClick: onClose }, /* @__PURE__ */ React.createElement("div", { className: "bg-white rounded-xl w-full max-w-2xl max-h-[88vh] overflow-hidden flex flex-col", onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { className: "px-5 py-4 border-b border-slate-200 flex items-center justify-between" }, /* @__PURE__ */ React.createElement("h3", { className: "text-sm font-bold text-slate-800" }, "🔗 선택 업체 병합 (", list.length, "개)"), /* @__PURE__ */ React.createElement("button", { onClick: onClose, className: "text-slate-400 hover:text-slate-600 text-xl leading-none" }, "✕")), /* @__PURE__ */ React.createElement("div", { className: "p-5 space-y-4 overflow-y-auto" }, 결과 ? /* @__PURE__ */ React.createElement("div", { className: "space-y-2" }, 결과.map((r) => /* @__PURE__ */ React.createElement("div", { key: r.subId, className: "rounded-lg border p-3 text-xs " + (r.ok ? "border-emerald-200 bg-emerald-50" : "border-rose-200 bg-rose-50") }, /* @__PURE__ */ React.createElement("b", null, r.subName || r.subId), " — ", r.ok ? "병합 완료" : r.message || "실패", r.moved && /* @__PURE__ */ React.createElement("div", { className: "mt-1 text-slate-600" }, Object.entries(r.moved).map(([k, v]) => `${k} ${v}건`).join(" · ")))), /* @__PURE__ */ React.createElement("button", { onClick: onDone, className: "w-full px-3 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-bold" }, "닫기")) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { className: "text-xs font-bold text-slate-700 mb-1.5" }, "② 대표 업체 — 이 업체로 모읍니다"), /* @__PURE__ */ React.createElement("div", { className: "space-y-1.5" }, list.map((c) => /* @__PURE__ */ React.createElement("label", { key: c.id, className: "flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer " + (c.id === primaryId ? "border-[#1E3A8A] bg-[#1E3A8A]/5" : "border-slate-200") }, /* @__PURE__ */ React.createElement("input", { type: "radio", checked: c.id === primaryId, onChange: () => setPrimaryId(c.id) }), /* @__PURE__ */ React.createElement("span", { className: "text-sm font-medium text-slate-800" }, c.name), /* @__PURE__ */ React.createElement("span", { className: "text-[11px] text-slate-500" }, c.channel || ""))))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { className: "text-xs font-bold text-slate-700 mb-1.5" }, "같은 업체라고 보는 근거"), /* @__PURE__ */ React.createElement(
+    return /* @__PURE__ */ React.createElement("div", { className: "fixed inset-0 bg-black/50 z-[70] flex items-center justify-center p-4", onClick: onClose }, /* @__PURE__ */ React.createElement("div", { className: "bg-white rounded-xl w-full max-w-2xl max-h-[88vh] overflow-hidden flex flex-col", onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { className: "px-5 py-4 border-b border-slate-200 flex items-center justify-between" }, /* @__PURE__ */ React.createElement("h3", { className: "text-sm font-bold text-slate-800" }, "🔗 선택 업체 병합 (", list.length, "개)"), /* @__PURE__ */ React.createElement("button", { onClick: onClose, className: "text-slate-400 hover:text-slate-600 text-xl leading-none" }, "✕")), /* @__PURE__ */ React.createElement("div", { className: "p-5 space-y-4 overflow-y-auto" }, 결과 ? /* @__PURE__ */ React.createElement("div", { className: "space-y-2" }, 결과.map((r) => /* @__PURE__ */ React.createElement("div", { key: r.subId, className: "rounded-lg border p-3 text-xs " + (r.ok ? "border-emerald-200 bg-emerald-50" : "border-rose-200 bg-rose-50") }, /* @__PURE__ */ React.createElement("b", null, r.subName || r.subId), " — ", r.ok ? "병합 완료" : r.message || "실패", r.moved && /* @__PURE__ */ React.createElement("div", { className: "mt-1 text-slate-600" }, Object.entries(r.moved).map(([k, v]) => `${k} ${v}건`).join(" · ")))), /* @__PURE__ */ React.createElement("button", { onClick: onDone, className: "w-full px-3 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-bold" }, "닫기")) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { className: "text-xs font-bold text-slate-700 mb-1.5" }, "② 대표 업체 — 이 업체로 모읍니다"), /* @__PURE__ */ React.createElement("div", { className: "space-y-1.5" }, list.map((c) => /* @__PURE__ */ React.createElement("label", { key: c.id, className: "flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer " + (c.id === primaryId ? "border-[#1E3A8A] bg-[#1E3A8A]/5" : "border-slate-200") }, /* @__PURE__ */ React.createElement("input", { type: "radio", checked: clientDocId(c) === primaryId, onChange: () => setPrimaryId(clientDocId(c)) }), /* @__PURE__ */ React.createElement("span", { className: "text-sm font-medium text-slate-800" }, c.name), /* @__PURE__ */ React.createElement("span", { className: "text-[11px] text-slate-500" }, c.channel || ""))))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { className: "text-xs font-bold text-slate-700 mb-1.5" }, "같은 업체라고 보는 근거"), /* @__PURE__ */ React.createElement(
       "input",
       {
         value: reason,
@@ -5686,6 +5686,12 @@
     }
     return out;
   }
+  function clientDocId(c) {
+    if (!c) return "";
+    const d = c._docId;
+    if (typeof d === "string" && d.trim() !== "") return d.trim();
+    return typeof c.id === "string" ? c.id.trim() : "";
+  }
   function isTempClientId(id) {
     const v = String(id == null ? "" : id).trim();
     if (v === "") return false;
@@ -5702,7 +5708,7 @@
       return { ok: false, code: "임시ID", message: "방금 만든 업체의 **임시 번호**가 들어 있습니다.\n\n화면을 새로고침한 뒤 제안서 수정 화면에서 그 업체를 다시 골라 주세요.\n(이대로 확정하면 파트너센터에 영영 연결되지 않습니다)" };
     }
     if (list.length === 0) return { ok: true };
-    const found = list.find((c) => String(c && c.id) === id);
+    const found = list.find((c) => clientDocId(c) === id);
     if (!found) {
       return { ok: false, code: "고객사없음", message: "이 제안서가 가리키는 업체를 업체 목록에서 찾지 못했습니다. (삭제되었거나 병합된 업체일 수 있습니다)\n\n제안서 수정 화면에서 지금 쓰는 업체를 다시 골라 주세요." };
     }
@@ -7668,7 +7674,8 @@ ${body}
           contact: c.contact || c.ceoName || "",
           // 담당자명이 비면 대표자명으로
           channel: c.channel || clientInfo.channel,
-          clientId: c.id
+          /* ★ 반드시 **문서 번호**를 넣는다 — 문서 안의 옛 숫자 id 가 아니다 */
+          clientId: clientDocId(c)
           // 고객 관리 이력 연동
         })
       }
