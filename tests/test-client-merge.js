@@ -1,0 +1,231 @@
+/* 업체 병합 정상화 — 2026-12-22 「2차 개발 — 업체 병합 기능 정상화」 지시서
+ *
+ *  대표님이 못 박으신 것
+ *    · 업체명만 바꾸고 고객사 ID 를 두고 가면 안 된다. 둘 다 옮긴다 (§60·§62)
+ *    · 보조 업체를 **지우지 않는다.** 목록에서만 감추고 원본과 이력을 남긴다 (§70·§84)
+ *    · 업체명만 같다는 이유로 자동 병합하지 않는다. 사업자등록번호를 보여 준다 (§37·§39)
+ *    · 업체 병합은 **관리자 권한**으로만 (§41)
+ *    · 중복 병합 · 순환 연결 · 같은 옛 ID 의 복수 대표를 막는다 (§86·§88)
+ *    · 서버에서 권한을 확인한 뒤 처리한다. 브라우저가 대응표를 적을 수 없다 (§92·§94)
+ *    · 일부만 옮겨 놓고 병합완료로 표시하지 않는다 (§100)
+ *    · 완전히 검증되기 전에는 보조 업체의 정상 연결을 제거하지 않는다 (§102)
+ *    · 발송본 · PDF 원본 · SHA-256 · 발송일 · 발송 당시 업체명과 고객사 ID 는 건드리지 않는다 (§108~§114)
+ *    · 346건을 일괄 변경하거나 업체명으로 고객사 ID 를 자동 지정하지 않는다 (§158)
+ */
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const M = require("../api/_lib/client-merge.js");
+
+let pass = 0;
+const fails = [];
+const ok = (name, cond) => { if (cond) pass++; else fails.push(name); };
+const read = (rel) => fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
+
+const 창구 = read("api/client-merge.js");
+const 계산 = read("api/_lib/client-merge.js");
+const 화면 = read("src/app.jsx");
+const 주석뺀 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+/* ───────────────────────────────────────────────────────────
+ * ① 옛 업체 ID → 최종 대표 업체 ID
+ * ───────────────────────────────────────────────────────── */
+{
+  const m = new Map([
+    ["A", { primaryId: "B", status: "완료" }],
+    ["B", { primaryId: "C", status: "완료" }],
+  ]);
+  ok("여러 번 병합된 업체도 최종 대표까지 따라간다", M.resolveClientId("A", m) === "C");
+  ok("병합되지 않은 업체는 그대로다", M.resolveClientId("Z", m) === "Z");
+
+  const 진행중 = new Map([["A", { primaryId: "B", status: "진행중" }]]);
+  ok("★진행 중인 병합은 소유 관계로 인정하지 않는다", M.resolveClientId("A", 진행중) === "A");
+
+  const 중단 = new Map([["A", { primaryId: "B", status: "실패" }]]);
+  ok("★중단된 병합도 인정하지 않는다", M.resolveClientId("A", 중단) === "A");
+
+  const 순환 = new Map([
+    ["A", { primaryId: "B", status: "완료" }],
+    ["B", { primaryId: "A", status: "완료" }],
+  ]);
+  ok("★서로 맞물려 돌아가도 멈춘다 (영영 돌지 않는다)", M.resolveClientId("A", 순환) === "B");
+
+  let 긴사슬 = new Map();
+  for (let i = 0; i < 40; i += 1) 긴사슬.set("c" + i, { primaryId: "c" + (i + 1), status: "완료" });
+  const 끝 = M.resolveClientId("c0", 긴사슬);
+  ok("★끝없이 이어져도 정해진 깊이에서 멈춘다", typeof 끝 === "string" && 끝.startsWith("c"));
+
+  ok("빈 ID 는 빈 채로 둔다", M.resolveClientId("", m) === "");
+}
+
+/* ───────────────────────────────────────────────────────────
+ * ② 병합 전 비교표 — 사람이 보고 판단할 자료만 만든다
+ * ───────────────────────────────────────────────────────── */
+{
+  const 대표 = { id: "P", name: "주식회사 루엠", bizNo: "123-45-67890", ceoName: "김대표" };
+  const 보조 = { id: "S", name: "주식회사 루엠", bizNo: "1234567890" };
+  const c = M.compareClients(대표, 보조);
+  ok("★사업자등록번호를 비교해서 보여 준다", c.사업자번호.대표 === "1234567890" && c.사업자번호.같음 === true);
+  ok("★업체명도 보여 주되 '같음' 판정은 하지 않는다", c.업체명.대표 === "주식회사 루엠" && !("같음" in c.업체명));
+
+  const 다름 = M.compareClients(대표, { id: "S", name: "주식회사 루엠", bizNo: "999-99-99999" });
+  ok("★사업자등록번호가 다르면 같음이 아니다 (이름이 같아도)", 다름.사업자번호.같음 === false);
+
+  const 없음 = M.compareClients(대표, { id: "S", name: "주식회사 루엠" });
+  ok("★번호가 없으면 같음이 아니다 (없는 것을 맞다고 하지 않는다)", 없음.사업자번호.같음 === false);
+}
+
+/* ───────────────────────────────────────────────────────────
+ * ③ 병합해도 되는가
+ * ───────────────────────────────────────────────────────── */
+{
+  const 연결 = new Map([["P", null], ["S", null]]);
+  const 기본 = { primary: { id: "P", name: "가" }, sub: { id: "S", name: "나" }, merges: new Map(), links: 연결 };
+  ok("문제가 없으면 통과한다", M.checkMerge(기본).ok === true);
+
+  ok("★대표 업체와 같은 업체는 막는다",
+    M.checkMerge({ ...기본, sub: { id: "P", name: "가" } }).ok === false);
+  ok("★이미 병합된 업체는 다시 병합하지 않는다",
+    M.checkMerge({ ...기본, sub: { id: "S", name: "나", mergedInto: "X" } }).ok === false);
+  ok("★이미 다른 업체로 병합된 업체를 대표로 삼지 않는다",
+    M.checkMerge({ ...기본, primary: { id: "P", name: "가", mergedInto: "X" } }).ok === false);
+  ok("★같은 옛 ID 를 다른 대표에 또 붙이지 않는다",
+    M.checkMerge({ ...기본, merges: new Map([["S", { primaryId: "X", status: "완료" }]]) }).ok === false);
+  ok("같은 대표로 다시 부르는 것은 막지 않는다 (다시 시도해도 안전)",
+    M.checkMerge({ ...기본, merges: new Map([["S", { primaryId: "P", status: "완료" }]]) }).ok === true);
+  ok("★서로 맞물려 돌아가는 병합은 막는다",
+    M.checkMerge({ ...기본, merges: new Map([["P", { primaryId: "S", status: "완료" }]]) }).ok === false);
+
+  /* 파트너센터 연결 — 못 읽었으면 넘어가지 않는다 */
+  ok("★연결 상태를 못 읽으면 병합하지 않는다 (모르면 멈춘다)",
+    M.checkMerge({ ...기본, links: new Map([["P", null]]) }).ok === false);
+  ok("★서로 다른 고객사에 연결된 두 업체는 자동 병합하지 않는다",
+    M.checkMerge({ ...기본, links: new Map([
+      ["P", { active: true, mfgClientId: "C1" }],
+      ["S", { active: true, mfgClientId: "C2" }],
+    ]) }).ok === false);
+  ok("같은 고객사에 연결돼 있으면 막지 않는다",
+    M.checkMerge({ ...기본, links: new Map([
+      ["P", { active: true, mfgClientId: "C1" }],
+      ["S", { active: true, mfgClientId: "C1" }],
+    ]) }).ok === true);
+  ok("★막을 사유를 하나만 알려 주지 않고 모두 모아 준다",
+    M.checkMerge({ primary: null, sub: null, links: new Map() }).reasons.length >= 2);
+}
+
+/* ───────────────────────────────────────────────────────────
+ * ④ 대표 업체에 합칠 내용 — 덮어쓰지 않는다
+ * ───────────────────────────────────────────────────────── */
+{
+  const 대표 = { id: "P", name: "가", contact: "02-111-1111", tags: ["주거래"], note: "원래 메모",
+    attachments: [{ id: "a1" }] };
+  const 보조 = { id: "S", name: "나", contact: "02-999-9999", address: "서울", tags: ["고객사"],
+    note: "보조 메모", attachments: [{ id: "a2" }, { id: "a1" }] };
+  const p = M.buildPrimaryPatch(대표, [보조]);
+
+  ok("★대표에 값이 있으면 보조 값으로 덮어쓰지 않는다", p.contact === undefined);
+  ok("★대표가 비어 있는 칸만 채운다", p.address === "서울");
+  ok("★태그는 어느 쪽도 버리지 않는다 (합집합)",
+    p.tags.includes("주거래") && p.tags.includes("고객사") && p.tags.length === 2);
+  ok("★메모는 어디서 온 것인지 남기고 합친다",
+    p.note.includes("원래 메모") && p.note.includes("[병합: 나] 보조 메모"));
+  ok("★첨부문서는 전부 모으고 같은 것만 걸러낸다",
+    p.attachments.length === 2 && p.attachments.some((a) => a.id === "a2"));
+  ok("★금액·진행 상태 같은 칸은 손대지 않는다",
+    !("status" in p) && !("amount" in p) && !("createdAt" in p));
+  ok("★업체명은 바꾸지 않는다 (대표 이름 그대로)", !("name" in p));
+}
+
+/* ───────────────────────────────────────────────────────────
+ * ⑤ 대응표에 남는 내용 (§74~§82)
+ * ───────────────────────────────────────────────────────── */
+{
+  const r = M.mergeRecord({
+    sub: { id: "S", name: "나", bizNo: "999" },
+    primary: { id: "P", name: "가" },
+    reason: "사업자등록번호 같음",
+    caller: { username: "baek", role: "admin" },
+    atText: "2026-12-22 10:00",
+    status: "완료",
+    moved: { 제안서: 3, 인보이스: 1 },
+    linkBefore: { active: true, mfgClientId: "C1" },
+  });
+  const 있어야 = ["subId", "subName", "subBizNo", "primaryId", "primaryName", "reason", "by", "at", "status", "moved", "linkBefore"];
+  ok("★병합 전후 정보를 모두 남긴다", 있어야.every((k) => k in r));
+  ok("★처리자와 처리일시를 남긴다", r.by === "baek" && r.at === "2026-12-22 10:00");
+  ok("★이전한 자료 종류와 건수를 남긴다", r.moved.제안서 === 3 && r.moved.인보이스 === 1);
+  ok("★바꾸기 전 파트너센터 연결을 남긴다", r.linkBefore.mfgClientId === "C1");
+  ok("상태를 적지 않으면 '진행중' 이다 (완료로 앞서가지 않는다)",
+    M.mergeRecord({ sub: {}, primary: {} }).status === "진행중");
+}
+
+/* ───────────────────────────────────────────────────────────
+ * ⑥ 창구 — 서버에서 권한을 확인하고, 순서를 지킨다
+ * ───────────────────────────────────────────────────────── */
+{
+  const 벗은창구 = 주석뺀(창구);
+  ok("★관리자만 병합할 수 있다 (서버에서 확인)",
+    /caller\.role\s*!==\s*"admin"/.test(벗은창구) && /403/.test(벗은창구));
+  ok("★직원 토큰을 서버에서 확인한다", /callerOf\(/.test(벗은창구));
+  ok("★확인하기(preview)에서는 아무것도 적지 않는다",
+    /preview/.test(벗은창구) && /return[\s\S]{0,400}preview/.test(벗은창구));
+  ok("★보조 업체를 지우지 않는다 (목록에서만 감춘다)",
+    !/fsDelete|\.delete\(\)/.test(벗은창구) && /mergedInto/.test(벗은창구));
+  ok("★대응표를 먼저 '진행중' 으로 적고 시작한다", /진행중/.test(벗은창구));
+  ok("★다 옮긴 뒤에 '완료' 로 바꾼다", /완료/.test(벗은창구));
+  ok("★옮긴 건수를 세어서 남긴다", /moved/.test(벗은창구));
+  ok("★업체명과 고객사 ID 를 둘 다 옮긴다",
+    /clientName/.test(벗은창구) && /clientId/.test(벗은창구));
+  ok("★감사 기록을 남긴다", /deps\.log\(\{\s*kind:\s*"client-merge"/.test(벗은창구));
+}
+
+/* ───────────────────────────────────────────────────────────
+ * ⑦ 발송본은 건드리지 않는다 (§108~§114)
+ * ───────────────────────────────────────────────────────── */
+{
+  const 벗은창구 = 주석뺀(창구);
+  ok("★★발송본(doc_versions)을 고치지 않는다", !/doc_versions/.test(벗은창구));
+  ok("★★PDF 원본·지문을 건드리지 않는다",
+    !/sha256|sentPdf|pdfPath/i.test(벗은창구));
+  ok("★★발송일·발송 이력을 건드리지 않는다", !/sentAt/.test(벗은창구));
+  ok("★★공개 기록(portal_publishes)을 건드리지 않는다", !/portal_publishes/.test(벗은창구));
+  ok("★★제안서 전체를 일괄 변경하지 않는다 (업체별로만 옮긴다)",
+    !/\.get\(\)[\s\S]{0,120}forEach[\s\S]{0,200}update/.test(벗은창구));
+  ok("★★업체명으로 고객사 ID 를 자동 지정하지 않는다",
+    !/clientId\s*[:=]\s*[^;]{0,40}clientName/.test(벗은창구));
+}
+
+/* ───────────────────────────────────────────────────────────
+ * ⑧ 화면 — 기존 절차 그대로, 관리자만
+ * ───────────────────────────────────────────────────────── */
+{
+  ok("★옛 병합 함수(업체를 지우던 코드)를 없앴다",
+    !/function\s+mergeClients\b/.test(화면) && !/onMergeClients/.test(화면));
+  ok("★새 병합 창을 쓴다", /ClientMergeModal/.test(화면));
+  ok("★관리자에게만 병합을 보여 준다", /isAdmin[\s\S]{0,600}ClientMergeModal|ClientMergeModal[\s\S]{0,600}isAdmin/.test(화면));
+  ok("★서버 창구로만 병합한다", /callClientMerge\(/.test(화면));
+  ok("★확인하기 단계를 거친다 (건수·충돌을 보고 실행)", /preview/.test(화면));
+  ok("★병합된 보조 업체는 목록에서 빠진다", /mergedInto/.test(화면));
+  ok("★신규 업체 선택 목록에서도 빠진다",
+    /ClientNameInput[\s\S]{0,200}mergedInto/.test(화면));
+}
+
+/* ───────────────────────────────────────────────────────────
+ * ⑨ 보안 규칙 — 브라우저가 대응표를 적을 수 없다 (§94)
+ * ───────────────────────────────────────────────────────── */
+{
+  const rules = read("test-auth/rules/final.rules");
+  const 블록 = (rules.match(/match \/client_merges\/\{[\s\S]*?\n    \}/) || [""])[0];
+  ok("★대응표 규칙이 있다", 블록.length > 0);
+  ok("★★브라우저는 대응표에 쓸 수 없다", /allow write: if false/.test(블록));
+  ok("직원은 읽을 수 있다 (화면에 병합 이력을 보여 주려고)", /allow read: if isStaff\(\)/.test(블록));
+}
+
+/* ─────────────────────────────────────────────────────────── */
+if (fails.length) {
+  console.log("\n업체 병합 정상화 — 통과 " + pass + "건 / 실패 " + fails.length + "건");
+  for (const f of fails) console.log("  실패: " + f);
+  process.exitCode = 1;
+} else {
+  console.log("업체 병합 정상화 — 통과 " + pass + "건 / 실패 0건");
+}

@@ -171,8 +171,8 @@ const MUTATIONS = [
     apply: (d) => edit(d, "api/portal-publish.js", ".slice(0, MAX_IDS)", "") },
   { name: "C16 보안 규칙에서 공개 기록 쓰기를 열어 준다",
     apply: (d) => edit(d, "test-auth/rules/final.rules",
-      "      allow read: if isStaff();\n      allow write: if false;\n    }\n\n    /* 그 밖의 업무 자료",
-      "      allow read, write: if isStaff();\n    }\n\n    /* 그 밖의 업무 자료") },
+      "    match /portal_publishes/{doc=**} {\n      allow read: if isStaff();\n      allow write: if false;",
+      "    match /portal_publishes/{doc=**} {\n      allow read, write: if isStaff();") },
   { name: "C17 포괄 규칙에서 공개 기록을 빼지 않는다 (하나라도 허용하면 뚫린다)",
     apply: (d) => edit(d, "test-auth/rules/final.rules",
       "\n        && col != 'portal_publishes'", "") },
@@ -221,6 +221,48 @@ const MUTATIONS = [
       "      const saved = await fsAdd(COLLECTIONS.clients, payload);",
       "      const saved = { id: 임시번호 };") },
 
+
+  /* ══════════ 2026-12-22 업체 병합 정상화 ══════════ */
+  { name: "D1 진행 중인 병합도 소유 관계로 인정한다",
+    apply: (d) => edit(d, "api/_lib/client-merge.js",
+      '    if (!row || row.status !== "완료") return cur;',
+      "    if (!row) return cur;") },
+  { name: "D2 순환 연결을 막지 않는다 (영영 돈다)",
+    apply: (d) => edit(d, "api/_lib/client-merge.js",
+      "    if (!next || seen.has(next)) return cur;      // 순환 — 더 가지 않는다",
+      "    if (!next) return cur;") },
+  { name: "D3 이미 병합된 업체를 또 병합한다",
+    apply: (d) => edit(d, "api/_lib/client-merge.js",
+      '    reasons.push("이미 병합된 업체입니다.");            // 중복 병합 차단 (§86)',
+      "    void 0;") },
+  { name: "D4 같은 옛 ID 를 다른 대표에도 붙인다",
+    apply: (d) => edit(d, "api/_lib/client-merge.js",
+      '      reasons.push("이 업체는 이미 다른 대표 업체로 병합되어 있습니다.");',
+      "      void 0;") },
+  { name: "D5 파트너센터 연결을 못 읽어도 병합을 진행한다",
+    apply: (d) => edit(d, "api/_lib/client-merge.js",
+      '      reasons.push("파트너센터 연결 상태를 읽지 못했습니다. 확인 전에는 병합하지 않습니다.");',
+      "      void 0;") },
+  { name: "D6 서로 다른 고객사에 연결된 업체를 그냥 병합한다",
+    apply: (d) => edit(d, "api/_lib/client-merge.js",
+      '      reasons.push("두 업체가 서로 다른 파트너센터 고객사에 연결되어 있습니다.");',
+      "      void 0;") },
+  { name: "D7 대표 업체의 정보를 보조 값으로 덮어쓴다",
+    apply: (d) => edit(d, "api/_lib/client-merge.js",
+      "      if (빈값(primary && primary[k]) && 빈값(filled[k]) && !빈값(c[k])) filled[k] = c[k];",
+      "      if (!빈값(c[k])) filled[k] = c[k];") },
+  { name: "D8 병합 상태를 처음부터 완료로 적는다",
+    apply: (d) => edit(d, "api/_lib/client-merge.js",
+      'status: text(p.status) || "진행중",',
+      'status: text(p.status) || "완료",') },
+  { name: "D9 관리자가 아니어도 병합할 수 있다",
+    apply: (d) => edit(d, "api/client-merge.js",
+      'caller.role !== "admin"',
+      "false") },
+  { name: "D10 보조 업체를 지워 버린다 (옛 잘못)",
+    apply: (d) => edit(d, "api/client-merge.js",
+      '      await fsdb.patch(CLIENTS, subId, { mergedInto: primaryId, mergedAt: atText, mergedBy: String(caller.username || "") });',
+      "      await fsdb.remove(CLIENTS, subId);") },
 ];
 
 /** 폴더를 통째로 베낀다 (없으면 조용히 넘어간다) */
@@ -234,7 +276,7 @@ function copyDir(from, to) {
   }
 }
 
-const TESTS = ["tests/test-snapshot.js", "tests/test-sent-badge.js", "tests/test-portal-publish.js", "tests/test-sent-pdf-wiring.js"];
+const TESTS = ["tests/test-snapshot.js", "tests/test-sent-badge.js", "tests/test-portal-publish.js", "tests/test-sent-pdf-wiring.js", "tests/test-client-merge.js"];
 
 function runTests(dir) {
   for (const t of TESTS) {

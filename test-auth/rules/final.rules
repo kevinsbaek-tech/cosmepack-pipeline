@@ -53,6 +53,15 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    /* 업체 병합 이력(옛 업체 ID → 대표 업체 ID 대응표) — 직원은 **읽기만**.
+       쓰기는 서버(/api/client-merge)만 한다
+       (2026-12-22 업체 병합 정상화 지시서 §94).
+       ⚠️ 이 표가 이미 발송한 확정본의 소유 관계를 정하므로, 브라우저가 쓰면 안 된다. */
+    match /client_merges/{doc=**} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
     /* 그 밖의 업무 자료 — 로그인한 직원만.
        ⚠️ 규칙은 하나라도 허용하면 허용된다. 그래서 위에서 막은 넷을
           **이 조건 안에서** 다시 빼야 한다. 아래 예외를 지우면 안 된다. */
@@ -61,7 +70,8 @@ service cloud.firestore {
         && col != 'accounts'
         && col != 'staff_secrets'
         && col != 'audit_log'
-        && col != 'portal_publishes';
+        && col != 'portal_publishes'
+        && col != 'client_merges';
     }
   }
 }

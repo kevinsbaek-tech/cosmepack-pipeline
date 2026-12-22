@@ -6581,6 +6581,170 @@ function ProposalSummaryModal({ proposal, onClose, onOpenFull, onEdit, docVersio
       발송일이 아니라 **확정일**로 가른다. 확정은 전에 하고 발송만 뒤에 누른 건이 있기 때문이다. */
 const PDF_보관_시작일 = "2026-12-19";
 
+/* ═══════════ 업체 병합 (2026-12-22 업체 병합 정상화) ═══════════
+ *
+ *  ① 병합할 업체 선택(목록에서 이미 함) → ② 대표 업체 선택 → ③ 이전 건수·충돌 확인 → ④ 실행.
+ *
+ *  ⚠️ 판정과 실제 이전은 **서버**가 한다. 브라우저는 고른 업체와 근거만 보낸다 (§92·§94).
+ *  ⚠️ 업체명이 같다는 것만으로 병합하지 않는다 — 사업자번호 등을 나란히 보여 주고
+ *     사람이 판단한다 (§37·§39).
+ */
+async function callClientMerge(primaryId, subIds, reason, preview) {
+  const u = auth && auth.currentUser;
+  if (!u) return { ok: false, message: "로그인이 필요합니다." };
+  try {
+    const res = await fetch("/api/client-merge", {
+      method: "POST",
+      headers: { authorization: "Bearer " + (await u.getIdToken()), "content-type": "application/json" },
+      body: JSON.stringify({ primaryId, subIds, reason, preview: preview === true }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.ok) return { ok: false, message: (j && j.message) || ("처리 실패 HTTP " + res.status), checks: j && j.checks };
+    return j;
+  } catch (e) { return { ok: false, message: "서버에 연결하지 못했습니다." }; }
+}
+
+function ClientMergeModal({ items, onDone, onClose }) {
+  const list = Array.isArray(items) ? items : [];
+  const [primaryId, setPrimaryId] = useState(list[0] ? list[0].id : "");
+  const [reason, setReason] = useState("");
+  const [검사, set검사] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [결과, set결과] = useState(null);
+  const [오류, set오류] = useState("");
+
+  const subIds = list.filter((c) => c.id !== primaryId).map((c) => c.id);
+  const 대표 = list.find((c) => c.id === primaryId) || null;
+
+  /* 대표를 바꾸면 앞서 본 확인 결과는 버린다 — 옛 결과로 실행하지 않게 */
+  useEffect(() => { set검사(null); set결과(null); set오류(""); }, [primaryId]);
+
+  const 확인하기 = async () => {
+    setBusy(true); set오류("");
+    try {
+      const r = await callClientMerge(primaryId, subIds, reason, true);
+      if (!r.ok) { set오류(r.message || "확인하지 못했습니다."); return; }
+      set검사(r.checks || []);
+    } finally { setBusy(false); }
+  };
+
+  const 실행하기 = async () => {
+    if (busy) return;
+    const 가능 = (검사 || []).filter((c) => c.ok);
+    if (가능.length === 0) { set오류("병합할 수 있는 업체가 없습니다."); return; }
+    if (!window.confirm(
+      `"${(대표 && 대표.name) || ""}" 로 ${가능.length}개 업체를 병합합니다.\n\n` +
+      "· 업체명과 고객사 번호가 대표 업체 기준으로 바뀝니다\n" +
+      "· 보조 업체는 지우지 않고 목록에서만 감춥니다\n" +
+      "· 이미 발송한 확정본과 PDF 원본은 바뀌지 않습니다\n" +
+      "· 제안서 공개 여부는 이 작업으로 달라지지 않습니다")) return;
+    setBusy(true); set오류("");
+    try {
+      const r = await callClientMerge(primaryId, 가능.map((c) => c.subId), reason, false);
+      if (!r.ok) { set오류(r.message || "병합하지 못했습니다."); return; }
+      set결과(r.results || []);
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/50 z-[70] flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl w-full max-w-2xl max-h-[88vh] overflow-hidden flex flex-col" onClick={(e) => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+          <h3 className="text-sm font-bold text-slate-800">🔗 선택 업체 병합 ({list.length}개)</h3>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 text-xl leading-none">✕</button>
+        </div>
+
+        <div className="p-5 space-y-4 overflow-y-auto">
+          {결과 ? (
+            <div className="space-y-2">
+              {결과.map((r) => (
+                <div key={r.subId} className={"rounded-lg border p-3 text-xs " + (r.ok ? "border-emerald-200 bg-emerald-50" : "border-rose-200 bg-rose-50")}>
+                  <b>{r.subName || r.subId}</b> — {r.ok ? "병합 완료" : (r.message || "실패")}
+                  {r.moved && <div className="mt-1 text-slate-600">{Object.entries(r.moved).map(([k, v]) => `${k} ${v}건`).join(" · ")}</div>}
+                </div>
+              ))}
+              <button onClick={onDone} className="w-full px-3 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-bold">닫기</button>
+            </div>
+          ) : (
+            <React.Fragment>
+              {/* ② 대표 업체 선택 */}
+              <div>
+                <div className="text-xs font-bold text-slate-700 mb-1.5">② 대표 업체 — 이 업체로 모읍니다</div>
+                <div className="space-y-1.5">
+                  {list.map((c) => (
+                    <label key={c.id} className={"flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer " + (c.id === primaryId ? "border-[#1E3A8A] bg-[#1E3A8A]/5" : "border-slate-200")}>
+                      <input type="radio" checked={c.id === primaryId} onChange={() => setPrimaryId(c.id)} />
+                      <span className="text-sm font-medium text-slate-800">{c.name}</span>
+                      <span className="text-[11px] text-slate-500">{c.channel || ""}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-bold text-slate-700 mb-1.5">같은 업체라고 보는 근거</div>
+                <input value={reason} onChange={(e) => setReason(e.target.value)}
+                  placeholder="예: 사업자등록번호 동일 · 담당자 확인"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#1E3A8A]" />
+                <p className="text-[10px] text-slate-400 mt-1">업체명이 같다는 것만으로는 병합하지 않습니다. 적어 두신 근거는 병합 이력에 남습니다.</p>
+              </div>
+
+              {/* ③ 이전 건수·충돌 확인 */}
+              <button onClick={확인하기} disabled={busy || !primaryId || subIds.length === 0}
+                className="w-full px-3 py-2 rounded-lg border border-[#1E3A8A]/30 text-[#1E3A8A] text-xs font-bold disabled:opacity-40">
+                {busy ? "확인 중…" : "③ 옮길 자료와 충돌 확인하기"}
+              </button>
+
+              {Array.isArray(검사) && 검사.map((c) => (
+                <div key={c.subId} className={"rounded-lg border p-3 " + (c.ok ? "border-slate-200 bg-slate-50" : "border-amber-300 bg-amber-50")}>
+                  <div className="text-xs font-bold text-slate-800 mb-1.5">{c.subName} → {대표 && 대표.name}</div>
+                  {c.compare && (
+                    <table className="w-full text-[11px] mb-2">
+                      <tbody>
+                        {Object.entries(c.compare).map(([k, v]) => (
+                          <tr key={k} className={v.같음 ? "text-emerald-700" : "text-slate-600"}>
+                            <td className="py-0.5 pr-2 whitespace-nowrap text-slate-400">{k}</td>
+                            <td className="py-0.5 pr-2">{v.대표}</td>
+                            <td className="py-0.5">{v.보조}{v.같음 ? " ✓ 같음" : ""}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                  {c.counts && (
+                    <div className="text-[11px] text-slate-600">
+                      옮길 자료 — {Object.entries(c.counts).map(([k, v]) => `${k} ${v === null ? "확인 못 함" : v + "건"}`).join(" · ")}
+                    </div>
+                  )}
+                  {!c.ok && (
+                    <ul className="mt-1.5 space-y-0.5">
+                      {(c.reasons || []).map((r, i) => <li key={i} className="text-[11px] font-semibold text-amber-900">· {r}</li>)}
+                    </ul>
+                  )}
+                </div>
+              ))}
+
+              {오류 && <p className="text-[11px] font-semibold text-rose-600">{오류}</p>}
+
+              {Array.isArray(검사) && (
+                <button onClick={실행하기} disabled={busy || 검사.filter((c) => c.ok).length === 0}
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#1E3A8A] text-white text-xs font-bold disabled:opacity-40">
+                  ④ 병합 실행 ({검사.filter((c) => c.ok).length}개)
+                </button>
+              )}
+
+              <p className="text-[10px] text-slate-400 leading-relaxed">
+                보조 업체는 지우지 않고 목록에서만 감춥니다. 이미 발송한 확정본·PDF 원본·SHA-256·발송일은
+                바뀌지 않으며, 제안서의 공개 여부도 이 작업으로 달라지지 않습니다.
+              </p>
+            </React.Fragment>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* ═══════════ 파트너센터 공개 상태 (2026-12-21 공개 구조 개편) ═══════════
  *
  *  공개 여부의 **단일 기준**은 발송본마다 서버가 적는 portal_publishes.publish 하나다.
@@ -9893,7 +10057,9 @@ function ProposalEditStage({ draftItems, setDraftItems, removeDraftItem, clientI
           {/* 고객사명 — 등록된 업체 자동완성(초성 검색 지원). DB에 없으면 그대로 직접 입력해도 된다. */}
           <Field label="고객사명" hint="필수">
             <ClientNameInput
-              clients={clientsList}
+              /* 병합된 보조 업체는 고르지 못하게 한다 — 새 제안서가 옛 업체를 물면 안 된다
+                 (2026-12-22 업체 병합 정상화 지시서 §84) */
+              clients={clientsList.filter((c) => !(c && c.mergedInto))}
               value={clientInfo.clientName}
               disabled={readOnly}
               className={inputCls}
@@ -11032,7 +11198,7 @@ function ContractSendModal({ client, onClose }) {
   );
 }
 
-function ClientsView({ clients, proposals, onBack, onAdd, onUpdate, onDelete, onOpenProposal, onBulkDelete, onMergeClients, isAdmin }) {
+function ClientsView({ clients, proposals, onBack, onAdd, onUpdate, onDelete, onOpenProposal, onBulkDelete, isAdmin }) {
   const [openClient, setOpenClient] = useState(null);
   const [search, setSearch] = useState("");
   const [showForm, setShowForm] = useState(false);
@@ -11052,7 +11218,9 @@ function ClientsView({ clients, proposals, onBack, onAdd, onUpdate, onDelete, on
   const mergedClients = useMemo(() => {
     const map = new Map();
     // clients가 null이거나 배열에 null이 섞여도 화면이 죽지 않게 방어
-    (Array.isArray(clients) ? clients : []).filter(Boolean).forEach((c) => {
+    /* ★ 병합된 보조 업체는 일반 목록에서 뺀다 — 지우지는 않는다 (§84).
+       원본과 병합 이력은 그대로 남아 있고, 과거 발송본의 소유 관계도 그 이력으로 확인한다. */
+    (Array.isArray(clients) ? clients : []).filter(Boolean).filter((c) => !c.mergedInto).forEach((c) => {
       const key = ((c && c.name) || "").trim();
       if (!key) { map.set("__unnamed_" + c.id, { ...c, _mergedIds: [c.id] }); return; }
       const existing = map.get(key);
@@ -11104,14 +11272,10 @@ function ClientsView({ clients, proposals, onBack, onAdd, onUpdate, onDelete, on
       {editingClient && <ClientFormModal client={editingClient} onClose={() => setEditingClient(null)} onSave={(id, patch) => { onUpdate(id, patch); setEditingClient(null); }} />}
       {contractViewClient && <ClientContractViewModal client={contractViewClient} onClose={() => setContractViewClient(null)} />}
       {contractSendClient && <ContractSendModal client={contractSendClient} onClose={() => setContractSendClient(null)} />}
-      {showClientMergeModal && onMergeClients && (
-        <GenericMergeModal
-          title="🔗 선택 업체 병합"
+      {showClientMergeModal && isAdmin && (
+        <ClientMergeModal
           items={mergedClients.filter((c) => selectedIds.includes(c.id))}
-          getLabel={(c) => c.name}
-          getSubLabel={(c) => `${c.channel || ""} · 견적이력 ${proposals.filter((p) => p.clientName === c.name).length}건`}
-          confirmText={`선택한 ${selectedIds.length}개 업체를 대표 고객사 1개로 병합할까요?\n\n· 대표 업체에 보조 업체의 태그·메모·연락처 정보가 통합됩니다\n· 관련 제안서 / 인보이스 / 샘플의 업체명이 대표 업체명으로 일괄 변경됩니다\n· 보조 업체 데이터는 삭제됩니다 (복구 불가)`}
-          onRun={async (items, primaryId) => { await onMergeClients(items, primaryId); setSelectedIds([]); }}
+          onDone={() => { setShowClientMergeModal(false); setSelectedIds([]); }}
           onClose={() => setShowClientMergeModal(false)}
         />
       )}
@@ -11133,7 +11297,8 @@ function ClientsView({ clients, proposals, onBack, onAdd, onUpdate, onDelete, on
               >
                 🗑️ 선택 삭제 ({selectedIds.length}개)
               </button>
-              {onMergeClients && (
+              {/* 업체 병합은 관리자만 (지시서 §41) */}
+              {isAdmin && (
                 <button
                   onClick={() => setShowClientMergeModal(true)}
                   disabled={selectedIds.length < 2}
@@ -18559,103 +18724,13 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
   //   ② 서브업체명을 참조하던 제안서·인보이스·샘플의 clientName을 대표업체명으로 일괄 이전(Cascade)
   //   ③ 서브업체(동일명 자동병합 카드라면 그 밑의 원본 레코드까지 전부) 삭제
   // ⚠️ 순서가 중요하다 — 대표 갱신과 Cascade가 끝난 뒤에만 서브를 삭제한다(중간 실패시 데이터 유실 방지).
-  const mergeClients = async (selectedClients, primaryId) => {
-    const primary = selectedClients.find((c) => c.id === primaryId);
-    const subs = selectedClients.filter((c) => c.id !== primaryId);
-    if (!primary || subs.length === 0) return;
-    const subNames = subs.map((c) => c.name);
+  /* ⚠️ 옛 업체 병합(브라우저에서 업체명만 바꾸고 보조 업체를 **지우던** 방식)은 없앴다.
+     2026-12-22 업체 병합 정상화 지시서 §70 — 흔적 없이 지우는 구조를 폐지한다.
+     이제 병합은 서버 창구(/api/client-merge) 하나로만 한다:
+       · 업체명과 고객사 ID 를 **둘 다** 옮긴다
+       · 보조 업체를 지우지 않고 감추기만 한다
+       · 옛 ID → 대표 ID 대응표를 남겨 과거 발송본의 소유 관계를 지킨다 */
 
-    /* ── 1) 대표 업체에 보조 업체 정보 통합 ────────────────────────────── */
-    // (a) 태그는 합집합 — 한쪽 태그가 통째로 유실되지 않게 한다
-    const mergedTags = [...new Set([...getClientTags(primary), ...subs.flatMap((c) => getClientTags(c))])];
-
-    // (b) 메모는 어느 쪽도 버리지 않고 결합(어느 업체에서 온 메모인지 출처를 남긴다)
-    const noteParts = [String(primary.note || "").trim(), ...subs.map((c) => {
-      const t = String(c.note || "").trim();
-      return t ? `[병합: ${c.name}] ${t}` : "";
-    })].filter(Boolean);
-    const mergedNote = [...new Set(noteParts)].join("\n");
-
-    // (c) 첨부파일(명함·사업자등록증)은 전부 합치고 id 기준 중복 제거
-    const seenAtt = new Set();
-    const mergedAttachments = [primary, ...subs]
-      .flatMap((c) => (Array.isArray(c.attachments) ? c.attachments : []))
-      .filter((a) => a && !seenAtt.has(a.id || a.name) && seenAtt.add(a.id || a.name));
-
-    // (d) 연락처·주소·대표자 등은 "대표가 비어있을 때만" 보조값으로 보강 — 기존 값은 절대 덮어쓰지 않는다
-    const isEmptyVal = (v) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
-    const FILL_KEYS = ["ceoName", "address", "contact", "managerPhone", "channel", "difficulty"];
-    const filled = {};
-    subs.forEach((c) => {
-      FILL_KEYS.forEach((k) => {
-        if (isEmptyVal(primary[k]) && isEmptyVal(filled[k]) && !isEmptyVal(c[k])) filled[k] = c[k];
-      });
-    });
-
-    // (e) 계약 정보 — 대표에 유효계약이 없고 보조 중에 있으면 그 계약 세트를 통째로 가져온다
-    //     (불리언 false는 "빈 값"으로 잡히지 않으므로 위 보강 로직으로는 커버되지 않아 별도 처리)
-    let contractPatch = {};
-    if (!getClientContractState(primary).valid) {
-      const donor = subs.find((c) => getClientContractState(c).valid);
-      if (donor) {
-        contractPatch = {
-          hasValidContract: true,
-          contractSignedAt: donor.contractSignedAt || donor.contractSignedDate || "",
-          contractSignerName: donor.contractSignerName || "",
-          contractSignImage: donor.contractSignImage || donor.contractSignData || "",
-          contractSignData: donor.contractSignData || donor.contractSignImage || "",
-          contractExpireAt: donor.contractExpireAt || "",
-        };
-      }
-    }
-
-    const patch = { ...filled, ...contractPatch, note: mergedNote, attachments: mergedAttachments, ...buildClientTagPatch(mergedTags) };
-
-    // 대표 갱신을 먼저 확정 — 실패하면 서브를 지우지 않고 중단한다
-    if (FIREBASE_ENABLED && typeof primaryId === "string") {
-      try {
-        await fsUpdate(COLLECTIONS.clients, primaryId, patch);
-      } catch (e) {
-        console.error(e);
-        setToast("⚠️ 병합에 실패했습니다. 선택한 업체는 그대로 유지됩니다.");
-        return;
-      }
-    }
-    setClientsList((prev) => prev.map((c) => (c.id === primaryId ? { ...c, ...patch } : c)));
-
-    /* ── 2) 연결 데이터 Cascade — 제안서 / 인보이스 / 샘플 / 업무지시 ───── */
-    const affectedProposals = proposalList.filter((p) => subNames.includes(p.clientName));
-    const affectedInvoices = invoiceList.filter((iv) => subNames.includes(iv.clientName));
-    const affectedSamples = sampleList.filter((s) => subNames.includes(s.clientName));
-    // 업무지시도 clientName으로 업체를 참조한다 — 여기서 빠뜨리면 병합 후 옛 업체명이 남아 검색·필터가 어긋난다
-    const affectedTasks = (taskList || []).filter((t) => t && subNames.includes(t.clientName));
-    setProposalList((prev) => prev.map((p) => (subNames.includes(p.clientName) ? { ...p, clientName: primary.name } : p)));
-    setInvoiceList((prev) => prev.map((iv) => (subNames.includes(iv.clientName) ? { ...iv, clientName: primary.name } : iv)));
-    setSampleList((prev) => prev.map((s) => (subNames.includes(s.clientName) ? { ...s, clientName: primary.name } : s)));
-    setTaskList((prev) => prev.map((t) => (t && subNames.includes(t.clientName) ? { ...t, clientName: primary.name } : t)));
-    for (const p of affectedProposals) {
-      try { if (FIREBASE_ENABLED && typeof p.id === "string") await fsUpdate(COLLECTIONS.proposals, p.id, { clientName: primary.name }); } catch (e) { console.error(e); }
-    }
-    for (const iv of affectedInvoices) {
-      try { if (FIREBASE_ENABLED && typeof iv.id === "string") await fsUpdate(COLLECTIONS.invoices, iv.id, { clientName: primary.name }); } catch (e) { console.error(e); }
-    }
-    for (const s of affectedSamples) {
-      try { if (FIREBASE_ENABLED && typeof s.id === "string") await fsUpdate(COLLECTIONS.samples, s.id, { clientName: primary.name }); } catch (e) { console.error(e); }
-    }
-    for (const t of affectedTasks) {
-      try { if (FIREBASE_ENABLED && typeof t.id === "string") await fsUpdate(COLLECTIONS.tasks, t.id, { clientName: primary.name }); } catch (e) { console.error(e); }
-    }
-
-    /* ── 3) 모든 이전이 끝난 뒤에만 보조 업체 삭제 ────────────────────── */
-    const allSubIds = subs.flatMap((c) => (c._mergedIds && c._mergedIds.length > 0) ? c._mergedIds : [c.id]);
-    setClientsList((prev) => prev.filter((c) => !allSubIds.includes(c.id)));
-    for (const id of allSubIds) {
-      try { if (FIREBASE_ENABLED && typeof id === "string") await fsDelete(COLLECTIONS.clients, id); } catch (e) { console.error(e); }
-    }
-
-    const moved = affectedProposals.length + affectedInvoices.length + affectedSamples.length + affectedTasks.length;
-    setToast(`✅ "${primary.name}"(으)로 병합 완료 — 업체 ${subs.length}건 통합, 연결 데이터 ${moved}건 이전 (제안서 ${affectedProposals.length} · 인보이스 ${affectedInvoices.length} · 샘플 ${affectedSamples.length} · 업무지시 ${affectedTasks.length})`);
-  };
   const updateFactoryRecord = async (id, patch) => {
     const oldFactory = factoriesList.find((f) => f.id === id);
     setFactoriesList((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)));
@@ -21185,7 +21260,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
         />
       )}
       {view === "clients" && (
-        <ClientsView clients={clientsList} proposals={proposalList} onBack={() => goBackTo("pipeline")} onAdd={addClientRecord} onUpdate={updateClientRecord} onDelete={deleteClientRecord} onOpenProposal={(p) => setPdfData({ ...p, readOnly: true })} onBulkDelete={bulkDeleteClients} onMergeClients={mergeClients} isAdmin={isAdmin} />
+        <ClientsView clients={clientsList} proposals={proposalList} onBack={() => goBackTo("pipeline")} onAdd={addClientRecord} onUpdate={updateClientRecord} onDelete={deleteClientRecord} onOpenProposal={(p) => setPdfData({ ...p, readOnly: true })} onBulkDelete={bulkDeleteClients} isAdmin={isAdmin} />
       )}
       {view === "tasks" && (
         <TaskAssignmentView
