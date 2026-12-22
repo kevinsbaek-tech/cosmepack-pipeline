@@ -112,13 +112,16 @@ service cloud.firestore {
           || (idIsDocId() && linkedClientOk());
     }
     /* 새로 만들 때 — 번호를 넣었다면 **실제로 쓸 수 있는 업체**여야 한다.
-       ⚠️ 여기서는 이름 일치까지 따지지 않는다. 제안서에서 인보이스를 만들 때처럼
-          그때의 업체명을 그대로 들고 오는 정상 업무가 막히면 안 되기 때문이다.
-          (이름이 어긋나는 연결은 화면의 저장 창구가 막고, **고치는 저장**에서는 nameOk 가 막는다) */
+       두 가지를 나눈다 (지시서 2항 ②).
+         · 신규 제안서 : 지금 고르는 업체이므로 **이름까지 맞아야** 한다
+         · 인보이스·샘플·업무지시 : 제안서에서 발행하며 **그때의 업체명을 그대로 들고 온다.**
+           옛 상호로 발행한 인보이스를 지금 상호와 맞추라고 하면 정상 업무가 막힌다.
+           그래서 여기서는 있는 업체인지·병합된 업체가 아닌지만 본다. */
     function createLinkOk() {
-      return !('clientId' in request.resource.data)
-          || request.resource.data.clientId == ''
-          || (idIsDocId() && clientUsable());
+      return idText() == '' || (idIsDocId() && linkedClientOk());
+    }
+    function createLinkUsable() {
+      return idText() == '' || (idIsDocId() && clientUsable());
     }
     function linkSafe() {
       return (!linkChanged() || freshApp())
@@ -138,19 +141,19 @@ service cloud.firestore {
     }
     match /invoices/{doc=**} {
       allow read: if isStaff();
-      allow create: if isStaff() && createLinkOk();
+      allow create: if isStaff() && createLinkUsable();
       allow update: if isStaff() && linkSafe();
       allow delete: if isStaff();
     }
     match /samples/{doc=**} {
       allow read: if isStaff();
-      allow create: if isStaff() && createLinkOk();
+      allow create: if isStaff() && createLinkUsable();
       allow update: if isStaff() && linkSafe();
       allow delete: if isStaff();
     }
     match /task_assignments/{doc=**} {
       allow read: if isStaff();
-      allow create: if isStaff() && createLinkOk();
+      allow create: if isStaff() && createLinkUsable();
       allow update: if isStaff() && linkSafe();
       allow delete: if isStaff();
     }
@@ -194,12 +197,28 @@ service cloud.firestore {
        ⚠️ **삭제만** 막는다. 지우려면 관리자 창구(/api/record-delete)를 거쳐야 하고,
           거기서 제안서·인보이스·샘플·병합 이력·파트너센터 연결을 확인한다.
        ⚠️ 등록·수정을 막으면 직원 업무가 멈춘다 — 막는 것은 삭제뿐이다. */
+    /* 업체 문서 — 등록·수정은 전과 같이 직원이 한다. 다만 두 가지는 브라우저에서 못 바꾼다.
+       ① 상호(name) — 바꾸면 제안서·인보이스·샘플·업무지시가 줄줄이 따라 바뀌므로
+          **관리자 전용 서버 창구(/api/client-rename)** 에서만 한다.
+          (서버는 서버 자격증명으로 쓰므로 이 규칙을 거치지 않는다)
+       ② 병합·과거 번호 정보 — 병합 여부와 옛 내부 번호는 끊긴 연결을 되살리는 **근거**다.
+          브라우저에서 고치면 병합 판정과 과거 ID 대응이 무너진다. 서버 창구에서만 바꾼다.
+       연락처·대표자·주소·채널·난이도·태그·메모·첨부는 전과 같이 자유롭게 고친다. */
+    function clientNameKept() {
+      return fieldOf(request.resource.data, 'name') == fieldOf(resource.data, 'name');
+    }
+    function clientCoreKept() {
+      return fieldOf(request.resource.data, 'mergedInto') == fieldOf(resource.data, 'mergedInto')
+          && fieldOf(request.resource.data, 'mergedAt') == fieldOf(resource.data, 'mergedAt')
+          && fieldOf(request.resource.data, 'mergedBy') == fieldOf(resource.data, 'mergedBy')
+          && fieldOf(request.resource.data, 'legacyId') == fieldOf(resource.data, 'legacyId')
+          && fieldOf(request.resource.data, 'id') == fieldOf(resource.data, 'id')
+          && fieldOf(request.resource.data, 'nameBefore') == fieldOf(resource.data, 'nameBefore')
+          && fieldOf(request.resource.data, 'nameChangedAt') == fieldOf(resource.data, 'nameChangedAt');
+    }
     match /clients/{doc=**} {
       allow read, create: if isStaff();
-      /* 상호(name)를 바꾸는 저장은 **새 프로그램에서만** — 옛 탭의 일괄 변경을 막는다.
-         그 밖의 칸(연락처·메모·태그 등)은 전과 같이 자유롭게 고친다. */
-      allow update: if isStaff()
-        && (fieldOf(request.resource.data, 'name') == fieldOf(resource.data, 'name') || freshApp());
+      allow update: if isStaff() && clientNameKept() && clientCoreKept();
       allow delete: if false;
     }
     match /factories/{doc=**} {

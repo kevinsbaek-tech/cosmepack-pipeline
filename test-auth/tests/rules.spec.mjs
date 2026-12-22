@@ -262,6 +262,7 @@ await finEnv.withSecurityRulesDisabled(async (c) => {
 const finAnon = finEnv.authenticatedContext("anon-uid", { provider_id: "anonymous" });
 const finStaff = finEnv.authenticatedContext("staff-uid", { staff: true, provider: "cosmepack-staff", role: "staff" });
 const finNobody = finEnv.unauthenticatedContext();
+const finOwner = finEnv.authenticatedContext("owner-uid", { staff: true, provider: "cosmepack-staff", role: "admin" });
 const _fDbs = new Map();
 const fDb = (c) => { if (!_fDbs.has(c)) _fDbs.set(c, c.firestore()); return _fDbs.get(c); };
 
@@ -353,6 +354,30 @@ await check("★병합된 옛 업체로는 새로 만들지도 못한다",
   () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L7"), { clientName: "병합된업체", clientId: "CM" })));
 await check("등록된 업체를 골라 새로 만드는 것은 된다",
   () => assertSucceeds(setDoc(doc(fDb(finStaff), "proposals", "L6"), { clientName: "새이름상사", clientId: "CB" })));
+await check("★★신규 제안서는 이름과 번호가 어긋나면 만들지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "proposals", "L5"), { clientName: "엉뚱한이름", clientId: "CB" })));
+await check("★인보이스는 그때의 업체명을 그대로 들고 와 발행할 수 있다 (옛 상호 유지)",
+  () => assertSucceeds(setDoc(doc(fDb(finStaff), "invoices", "L10"), { clientName: "발행 당시 옛 상호", clientId: "CB" })));
+await check("★그래도 인보이스를 병합된 옛 업체로는 발행하지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "invoices", "L11"), { clientName: "병합된업체", clientId: "CM" })));
+
+/* ★★ 업체 문서 — 상호와 병합·과거 번호는 브라우저에서 못 바꾼다 (지시서 2항 ①·④) */
+await check("★★일반 직원은 브라우저에서 업체 상호를 바꾸지 못한다 (표시가 있어도)",
+  () => assertFails(setDoc(doc(fDb(finStaff), "clients", "CA"), { name: "직원이바꾼이름", _wv: serverTimestamp() }, { merge: true })));
+await check("★★관리자도 브라우저에서는 업체 상호를 바꾸지 못한다 (서버 창구에서만)",
+  () => assertFails(setDoc(doc(fDb(finOwner), "clients", "CA"), { name: "관리자가바꾼이름", _wv: serverTimestamp() }, { merge: true })));
+await check("업체의 연락처·메모·태그는 전과 같이 고친다",
+  () => assertSucceeds(setDoc(doc(fDb(finStaff), "clients", "CA"), { contact: "010-0000-0000", note: "메모" }, { merge: true })));
+await check("★★병합 표시(mergedInto)를 브라우저에서 바꾸지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "clients", "CM"), { mergedInto: "" }, { merge: true })));
+await check("★★병합 표시를 새로 붙이지도 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "clients", "CA"), { mergedInto: "CB" }, { merge: true })));
+await check("★★옛 내부 번호(id·legacyId)를 브라우저에서 바꾸지 못한다",
+  () => assertFails(setDoc(doc(fDb(finStaff), "clients", "CA"), { id: 1785754837963.8948 }, { merge: true })));
+await check("★업체 등록은 전과 같이 된다",
+  () => assertSucceeds(setDoc(doc(fDb(finStaff), "clients", "CNEW"), { name: "새로등록한업체", contact: "010-1111-2222" })));
+await check("업체 삭제는 여전히 막혀 있다",
+  () => assertFails(deleteDoc(doc(fDb(finOwner), "clients", "CA"))));
 
 await finEnv.cleanup();
 

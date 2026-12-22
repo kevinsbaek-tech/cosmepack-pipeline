@@ -375,6 +375,54 @@ await ok("★★22 구버전 화면은 업체 상호도 바꾸지 못한다", as
   assert.equal(now.name, "라마바코스메틱");
 });
 
+await ok("★★22-2 지금 프로그램에서도 브라우저로는 업체 상호를 바꾸지 못한다 (서버 창구에서만)", async () => {
+  await 관리자.fsRestList("clients");
+  let 막힘 = false;
+  try { await 관리자.fsRestSet("clients", "c2", { name: "브라우저가바꾼이름" }); } catch (e) { 막힘 = true; }
+  assert.ok(막힘, "브라우저에서 업체 상호가 바뀌었다");
+  const now = await 관리자.fsRestGet("clients", "c2");
+  assert.equal(now.name, "라마바코스메틱");
+});
+
+await ok("22-3 업체의 연락처·메모는 전과 같이 고친다", async () => {
+  await 관리자.fsRestList("clients");
+  await 관리자.fsRestSet("clients", "c2", { contact: "010-5555-6666", note: "거래 메모" });
+  const now = await 관리자.fsRestGet("clients", "c2");
+  assert.equal(now.contact, "010-5555-6666");
+  assert.equal(now.name, "라마바코스메틱");
+});
+
+await ok("★★22-4 병합 표시와 옛 내부 번호는 브라우저에서 바꾸지 못한다", async () => {
+  await 관리자.fsRestList("clients");
+  let 병합표시 = false, 옛번호 = false;
+  try { await 관리자.fsRestSet("clients", "c2", { mergedInto: "cL" }); } catch (e) { 병합표시 = true; }
+  await 관리자.fsRestList("clients");
+  try { await 관리자.fsRestSet("clients", "cM", { mergedInto: "" }); } catch (e) { 옛번호 = true; }
+  assert.ok(병합표시, "병합 표시를 브라우저에서 붙였다");
+  assert.ok(옛번호, "병합 표시를 브라우저에서 풀었다");
+});
+
+await ok("★★22-5 신규 제안서는 이름과 번호가 어긋나면 만들지 못한다", async () => {
+  let 막힘 = false;
+  try { await 관리자.fsAdd("proposals", { clientName: "엉뚱한이름", clientId: "cN", createdAt: new Date().toISOString() }); }
+  catch (e) { 막힘 = true; }
+  assert.ok(막힘, "이름이 어긋난 신규 제안서가 만들어졌다");
+});
+
+await ok("22-6 인보이스는 그때의 업체명을 그대로 들고 와 발행된다 (옛 상호 유지)", async () => {
+  const r = await 관리자.fsAdd("invoices", { clientName: "발행 당시 옛 상호", clientId: "cN", createdAt: new Date().toISOString() });
+  const made = await 관리자.fsRestGet("invoices", r.id);
+  assert.equal(made.clientName, "발행 당시 옛 상호");
+  assert.equal(made.clientId, "cN");
+});
+
+await ok("★22-7 그래도 인보이스를 병합된 옛 업체로는 발행하지 못한다", async () => {
+  let 막힘 = false;
+  try { await 관리자.fsAdd("invoices", { clientName: "병합된업체", clientId: "cM", createdAt: new Date().toISOString() }); }
+  catch (e) { 막힘 = true; }
+  assert.ok(막힘, "병합된 옛 업체로 인보이스가 발행됐다");
+});
+
 await ok("★★23 품목 배열은 다른 직원이 먼저 고쳤으면 통째로 덮어쓰지 않는다", async () => {
   await seed("proposals", "sp4", { clientName: S("품목시험"), items: { arrayValue: { values: [] } } });
   const 직원창 = makeClient(staffToken("lee", "staff"));

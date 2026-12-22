@@ -713,8 +713,16 @@ function startVersionWatch() {
   확인();
   try {
     setInterval(확인, APP_VERSION_EVERY_MS);
+    /* ⚠️ 뒤에 두고 쓰지 않는 탭은 브라우저가 재워 버려 위 시계가 멈춘다.
+       그래서 **화면으로 돌아오는 순간**에도 확인한다 — 어제 열어 둔 탭에서
+       안내가 뜨지 않던 자리다 (2026-12-23 운영 확인). */
+    const 돌아왔을때 = () => { if (Date.now() - APP_BUILD_CHECKED_AT > 30000) 확인(); };
     if (typeof window !== "undefined" && window.addEventListener) {
-      window.addEventListener("focus", () => { if (Date.now() - APP_BUILD_CHECKED_AT > 60000) 확인(); });
+      window.addEventListener("focus", 돌아왔을때);
+      window.addEventListener("pageshow", 돌아왔을때);
+    }
+    if (typeof document !== "undefined" && document.addEventListener) {
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) 돌아왔을때(); });
     }
   } catch (e) {}
 }
