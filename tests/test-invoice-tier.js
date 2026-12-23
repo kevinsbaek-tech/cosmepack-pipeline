@@ -23,6 +23,7 @@ const A = load({
     "STEP_STAGE_ORDER", "STEP_FLAG_STATE", "PAYMENT_TIERS", "TIER_STATUS_STYLE"],
   functions: ["getInvoiceGrandTotal", "readPaidAmount", "resolvePaymentRows", "getStageAmounts", "getStagePaidDate",
     "isStageRequested", "getStepStage", "getActiveTier", "tierSendOutdated", "getTierStatus",
+    "getPaymentStage", "isZeroTierAmount", "getStepActionFor",
     "getTierSentAt", "getTierSentBy", "getTierApprovedAt", "getTierApprovedBy", "getActiveStatusBadge",
     "needsTierSend", "pickConsentTier", "buildTierSentPatch", "restorePaymentSchedule", "buildStepStagePatch"],
 });
@@ -180,6 +181,41 @@ const CUST = require("fs").readFileSync(require("path").join(__dirname, "..", "a
 ok("★★고객 화면이 보낼 수 있는 칸에 consentTierUnknown 을 더했다", /consentTierUnknown: "flag"/.test(CUST));
 ok("★★고객이 차수 칸을 직접 적을 수는 없다 (승인 칸은 서버가 정한 것만)",
   /\[t \+ "ApprovedAt"\]: "when"/.test(CUST));
+
+/* ── 9. 입금 확인은 발송·승인과 별개다 (2026-12-23 입금처리 지시서 3·4항) ── */
+
+/* 이레코스메틱처럼 "잔금은 아직 미발송인데 돈은 들어온" 상황 */
+const 미발송잔금 = { ...잔금청구중(), balanceSentAt: "", balanceSentBy: "", balanceSentAmount: undefined,
+  balanceReviewStatus: "검토대기" };
+ok("미발송이면 주 버튼은 여전히 [청구발송]이다 (발송 먼저 안내는 유지)",
+  A.getStepActionFor(미발송잔금, "balance_request").action === "send");
+ok("★★그래도 입금 단계 판정은 잔금이다 — 입금확인 모달이 열릴 수 있다",
+  A.getPaymentStage(미발송잔금) === "balance");
+ok("★★원래 액션(입금확인)은 그대로 살아 있다 (보조 버튼이 쓰는 길)",
+  A.STEP_STAGE_MAP["balance_request"].action === "confirm" && A.STEP_STAGE_MAP["balance_request"].tier === "balance");
+ok("계약금·중도금도 같은 구조다 (공통 로직)",
+  A.STEP_STAGE_MAP["deposit_request"].action === "confirm" && A.STEP_STAGE_MAP["deposit_request"].tier === "deposit" &&
+  A.STEP_STAGE_MAP["interim_request"].action === "confirm" && A.STEP_STAGE_MAP["interim_request"].tier === "interim");
+ok("★미발송이면 계약금·중도금도 주 버튼은 [청구발송]이다",
+  A.getStepActionFor({ grandTotal: 1000000 }, "deposit_request").action === "send" &&
+  A.getStepActionFor({ depositPaid: true, depositPaidDate: "2026-12-01", depositPaidAmount: 300000, interimRequested: true, grandTotal: 1000000 }, "interim_request").action === "send");
+ok("★보낸 뒤에는 주 버튼이 바로 [입금확인]이다 (보조 버튼이 겹치지 않는다)",
+  A.getStepActionFor(잔금청구중(), "balance_request").action === "confirm");
+ok("고객 미승인은 입금 단계 판정을 막지 않는다",
+  A.getPaymentStage({ ...미발송잔금, balanceApprovedAt: "" }) === "balance");
+
+const SRC2 = readSourceNoComments();
+ok("★★목록에 입금확인 보조 버튼이 있다", /💰 \{입금확인도\.label \|\| ""\} 입금확인/.test(SRC2));
+ok("★★보조 버튼은 발송 여부를 따지지 않고 입금확인으로 간다",
+  /onStageAction\(iv, stepKey, true\)/.test(SRC2) &&
+  /const info = 입금확인먼저 \? \(STEP_STAGE_MAP\[current\] \|\| null\) : getStepActionFor\(iv, current\);/.test(SRC2));
+ok("★보조 버튼은 아직 안 보낸 청구 단계에서만 뜬다",
+  /const 입금확인도 = info\.action === "send" \? \(PAYMENT_STAGE_MAP\[info\.sendTier\] \|\| \{\}\) : null;/.test(SRC2));
+ok("★입금확인 모달을 여는 조건에 승인·발송 검사가 없다",
+  /const openPaymentConfirm = \(iv, stageKey\) => \{[\s\S]{0,260}?setPaymentConfirm\(\{ iv, stageKey \}\);/.test(SRC2) &&
+  !/openPaymentConfirm[\s\S]{0,260}?(ApprovedAt|SentAt)/.test(SRC2));
+ok("★입금 저장은 직원이 모달에서 누를 때만 일어난다 (자동 기록 없음)",
+  (SRC2.match(/confirmInvoicePayment\(/g) || []).length <= 3);
 
 console.log(`\n인보이스 차수 시험 — 통과 ${pass}건 / 실패 ${fails.length}건`);
 if (fails.length) { fails.forEach((f) => console.log("  ✗ " + f)); process.exit(1); }

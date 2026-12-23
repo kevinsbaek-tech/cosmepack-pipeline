@@ -8153,11 +8153,25 @@ function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicat
                             : info.action === "confirm" ? `${info.label.replace("청구", "")} ${amt} 입금을 확인 처리합니다`
                             : info.action === "request" ? `다음 대금 청구 안내문을 만들어 발송 처리합니다`
                             : `세금계산서·정산까지 끝난 건으로 최종 종결합니다`;
+                          /* 📌 아직 안 보낸 청구 단계에서도 [입금확인]은 늘 쓸 수 있어야 한다
+                             (2026-12-23 입금처리 지시서 3항). 예전에는 [청구발송] 버튼이 그 자리를
+                             **대신 차지해서**, 돈이 들어왔는데도 직원이 입금 처리를 할 길이 없었다.
+                             발송이 먼저라는 안내는 그대로 두되(주 버튼), 입금확인을 보조 버튼으로 함께 띄운다. */
+                          const 입금확인도 = info.action === "send" ? (PAYMENT_STAGE_MAP[info.sendTier] || {}) : null;
                           return (
-                            <button onClick={() => onStageAction(iv, stepKey)} title={tip}
-                              className={"w-full px-2 py-1.5 rounded-lg text-white text-[11px] font-bold whitespace-nowrap shadow-sm " + info.btn}>
-                              {info.actionLabel}
-                            </button>
+                            <>
+                              <button onClick={() => onStageAction(iv, stepKey)} title={tip}
+                                className={"w-full px-2 py-1.5 rounded-lg text-white text-[11px] font-bold whitespace-nowrap shadow-sm " + info.btn}>
+                                {info.actionLabel}
+                              </button>
+                              {입금확인도 && (
+                                <button onClick={() => onStageAction(iv, stepKey, true)}
+                                  title={`${입금확인도.label || ""} ${amt} 입금을 확인 처리합니다 — 청구서 발송 여부와 관계없이 처리할 수 있습니다`}
+                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-[11px] font-bold whitespace-nowrap hover:bg-slate-50">
+                                  💰 {입금확인도.label || ""} 입금확인
+                                </button>
+                              )}
+                            </>
                           );
                         })()}
                         {/* ③ 기존 아이콘 세트 */}
@@ -18648,12 +18662,15 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     changeInvoiceStepStage(iv, prevKey);
   };
 
-  const handleInvoiceStageAction = (iv, stepKey) => {
+  const handleInvoiceStageAction = (iv, stepKey, 입금확인먼저) => {
     if (!iv) return;
     const current = getStepStage(iv);
     if (current !== stepKey) { setToast("이미 처리되었거나 현재 단계가 아닙니다. 새로고침 후 다시 확인해주세요."); return; }
+    /* 📌 입금 확인은 발송·승인 상태와 상관없이 언제나 할 수 있어야 한다 (2026-12-23 입금처리 지시서 3항).
+       돈은 이미 들어왔는데 화면이 [검토대기]라는 이유로 입금 처리를 막으면 업무가 멈춘다.
+       목록의 [💰 …입금확인] 보조 버튼이 이 길로 들어온다 — 그때는 발송 여부를 따지지 않는다. */
     // 0원 차수는 청구발송 없이 바로 입금확인(0원)으로 보낸다 — getStepActionFor가 액션을 바꿔 준다
-    const info = getStepActionFor(iv, current);
+    const info = 입금확인먼저 ? (STEP_STAGE_MAP[current] || null) : getStepActionFor(iv, current);
     if (!info || !info.action) return;
     if (info.action === "confirm") { openPaymentConfirm(iv, info.tier); return; }
     if (info.action === "send") { setStageRequest({ iv, tier: info.sendTier }); return; } // 이미 그 단계 — 발송만 하면 된다
