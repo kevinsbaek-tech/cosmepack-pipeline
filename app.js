@@ -475,7 +475,7 @@
     return "https://firestore.googleapis.com";
   };
   const FS_DOCS_BASE = () => FS_HOST() + "/v1/projects/" + firebaseConfig.projectId + "/databases/(default)/documents";
-  const APP_BUILD = "c82ad638da55";
+  const APP_BUILD = "f085fffe5ebb";
   const APP_BUILD_PLACEHOLDER = ["__BUILD", "STAMP__"].join("_");
   const APP_VERSION_URL = "/version.json";
   const APP_VERSION_EVERY_MS = 5 * 6e4;
@@ -6585,7 +6585,8 @@
         if (!info || !info.action) return null;
         const amt = won(getStepAmount(iv, stepKey));
         const tip = info.zeroSkip ? `청구액이 0원이라 보낼 청구서가 없습니다. 0원으로 확인하고 다음 단계로 넘깁니다` : info.action === "confirm" ? `${info.label.replace("청구", "")} ${amt} 입금을 확인 처리합니다` : info.action === "request" ? `다음 대금 청구 안내문을 만들어 발송 처리합니다` : `세금계산서·정산까지 끝난 건으로 최종 종결합니다`;
-        return /* @__PURE__ */ React.createElement(
+        const 입금확인도 = info.action === "send" ? PAYMENT_STAGE_MAP[info.sendTier] || {} : null;
+        return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
           "button",
           {
             onClick: () => onStageAction(iv, stepKey),
@@ -6593,7 +6594,17 @@
             className: "w-full px-2 py-1.5 rounded-lg text-white text-[11px] font-bold whitespace-nowrap shadow-sm " + info.btn
           },
           info.actionLabel
-        );
+        ), 입금확인도 && /* @__PURE__ */ React.createElement(
+          "button",
+          {
+            onClick: () => onStageAction(iv, stepKey, true),
+            title: `${입금확인도.label || ""} ${amt} 입금을 확인 처리합니다 — 청구서 발송 여부와 관계없이 처리할 수 있습니다`,
+            className: "w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-[11px] font-bold whitespace-nowrap hover:bg-slate-50"
+          },
+          "💰 ",
+          입금확인도.label || "",
+          " 입금확인"
+        ));
       })(), /* @__PURE__ */ React.createElement("div", { className: "flex flex-wrap justify-center gap-1" }, /* @__PURE__ */ React.createElement("button", { onClick: () => onOpenInvoice(iv, "view"), title: "미리보기 — 상세 조회 및 PDF 인쇄", className: "w-7 h-7 shrink-0 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm" }, "👁️"), /* @__PURE__ */ React.createElement("button", { onClick: () => onOpenInvoice(iv, "edit"), title: "인보이스 수정", className: "w-7 h-7 shrink-0 rounded-lg border border-slate-200 text-slate-600 hover:bg-[#1E3A8A]/5 hover:text-[#1E3A8A] text-sm" }, "✏️"), (() => {
         const vs = versionsOf(docVersions || [], iv.id, null);
         const sent = vs.filter((v) => v.sentAt).length;
@@ -13127,14 +13138,14 @@ SKU: ${p.sku || "-"}
       }
       changeInvoiceStepStage(iv, prevKey);
     };
-    const handleInvoiceStageAction = (iv, stepKey) => {
+    const handleInvoiceStageAction = (iv, stepKey, 입금확인먼저) => {
       if (!iv) return;
       const current = getStepStage(iv);
       if (current !== stepKey) {
         setToast("이미 처리되었거나 현재 단계가 아닙니다. 새로고침 후 다시 확인해주세요.");
         return;
       }
-      const info = getStepActionFor(iv, current);
+      const info = 입금확인먼저 ? STEP_STAGE_MAP[current] || null : getStepActionFor(iv, current);
       if (!info || !info.action) return;
       if (info.action === "confirm") {
         openPaymentConfirm(iv, info.tier);
