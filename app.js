@@ -475,7 +475,7 @@
     return "https://firestore.googleapis.com";
   };
   const FS_DOCS_BASE = () => FS_HOST() + "/v1/projects/" + firebaseConfig.projectId + "/databases/(default)/documents";
-  const APP_BUILD = "1809e686ad7d";
+  const APP_BUILD = "c82ad638da55";
   const APP_BUILD_PLACEHOLDER = ["__BUILD", "STAMP__"].join("_");
   const APP_VERSION_URL = "/version.json";
   const APP_VERSION_EVERY_MS = 5 * 6e4;
@@ -4456,10 +4456,10 @@
   function pickConsentTier(iv) {
     if (!iv) return "";
     const 후보 = ["deposit", "interim", "balance"].filter((t) => getTierStatus(iv, t) === "발송완료");
-    const 지금 = getActiveTier(iv);
     if (후보.length === 1) return 후보[0];
-    if (후보.length > 1) return 후보.indexOf(지금) >= 0 ? 지금 : "";
-    return getTierStatus(iv, 지금) === "고객승인" ? 지금 : "";
+    if (후보.length > 1) return "";
+    const 지금 = getActiveTier(iv);
+    return getTierStatus(iv, 지금) === "고객승인" && getTierSentAt(iv, 지금) ? 지금 : "";
   }
   function buildTierSentPatch(tier, actor, now, channel, amount) {
     if (!tier) return null;
