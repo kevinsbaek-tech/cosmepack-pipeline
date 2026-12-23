@@ -4,6 +4,7 @@ const { execFileSync } = require("child_process");
 
 const TESTS = ["tests/test-syntax.js", "tests/test-shell.js", "tests/test-sent-pdf-wiring.js", "tests/test-sent-badge.js",
   "tests/test-portal-publish.js", "tests/test-client-merge.js", "tests/test-save-safety.js",
+  "tests/test-invoice-tier.js",
   "tests/test-snapshot.js", "tests/mutation-check.js"];
 const ROOT = path.join(__dirname, "..");
 

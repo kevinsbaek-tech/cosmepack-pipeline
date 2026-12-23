@@ -4829,7 +4829,11 @@ function getRequestState(p) {
   return { has: true, pending, text, at, handledAt, handledBy: (p && p.customerRequestHandledBy) || "" };
 }
 
-function getInvoiceBadge(iv) {
+/* ⚠️ 쓰지 않는다. 공용 필드만 보는 옛 배지로, 차수별 상태를 모른다.
+   인보이스 상태 배지는 어느 화면에서든 getActiveStatusBadge 하나만 쓴다
+   (2026-12-23 인보이스 지시서 §2③ — 목록·상세·전환현황이 같은 상태를 보여야 한다).
+   남겨 둔 이유: 옛 인보이스의 공용 필드 해석 규칙이 여기 적혀 있어 참고가 된다. */
+function getInvoiceBadge_미사용(iv) {
   if (!iv) return { label: "검토대기", cls: "bg-slate-100 text-slate-600" };
   const st = iv.reviewStatus || iv.status || "";
   const customerApproved = iv.consentStatus === "승인완료" || iv.consentStatus === "동의완료" || st === "고객승인완료" || st === "고객동의완료";
@@ -5183,8 +5187,26 @@ function getActiveTier(iv) {
   const info = STEP_STAGE_MAP[getStepStage(iv)] || {};
   return info.tier || "balance";
 }
+/* 📌 보낸 뒤에 그 차수의 청구 금액이 바뀌었는가 (2026-12-23 인보이스 지시서 §2①).
+   되돌렸다가 금액을 고쳐 다시 청구하면, 옛 발송·승인 기록이 그대로 남아 있어도
+   **그것은 지금 청구서의 기록이 아니다**. 기록 자체는 지우지 않고(이력 보존) 표시만
+   [검토대기]로 되돌려, 바뀐 청구서를 다시 보내도록 한다.
+   ⚠️ 이미 입금된 차수는 비교하지 않는다 — 실입금액이 청구액과 다를 수 있어 멀쩡한 건이 흔들린다.
+   ⚠️ 발송 당시 금액이 없는 옛 기록({차수}SentAmount 없음)은 그대로 인정한다. */
+function tierSendOutdated(iv, tier) {
+  if (!iv || !tier) return false;
+  if (iv[`${tier}Paid`] || getStagePaidDate(iv, tier)) return false;
+  const 보낼때 = iv[`${tier}SentAmount`];
+  if (보낼때 === undefined || 보낼때 === null || 보낼때 === "") return false;
+  const 보낸금액 = Number(보낼때);
+  if (!Number.isFinite(보낸금액)) return false;
+  const 지금금액 = Number((getStageAmounts(iv) || {})[tier]);
+  if (!Number.isFinite(지금금액)) return false;
+  return Math.abs(보낸금액 - 지금금액) > 1;
+}
 function getTierStatus(iv, tier) {
   if (!iv || !tier) return "검토대기";
+  if (tierSendOutdated(iv, tier)) return "검토대기";
   if (iv[`${tier}ApprovedAt`]) return "고객승인";
   if (iv[`${tier}SentAt`]) return "발송완료";
   const saved = iv[`${tier}ReviewStatus`];
@@ -5224,11 +5246,31 @@ function getActiveStatusBadge(iv) {
   const tierLabel = (PAYMENT_STAGE_MAP[tier] || {}).label || "";
   const at = label === "고객승인" ? getTierApprovedAt(iv, tier) : label === "발송완료" ? getTierSentAt(iv, tier) : "";
   const by = label === "고객승인" ? getTierApprovedBy(iv, tier) : label === "발송완료" ? getTierSentBy(iv, tier) : "";
-  return { label, tier, tierLabel, at, by, cls: TIER_STATUS_STYLE[label] || TIER_STATUS_STYLE["검토대기"] };
+  /* 고객 서명은 들어왔는데 어느 차수의 청구서인지 가려낼 수 없었던 건 — 담당자가 보고 처리해야 한다.
+     (고객 승인 페이지가 consentTierUnknown 을 남긴다. 그 차수가 승인으로 바뀌면 표시는 사라진다) */
+  const note = iv && iv.consentTierUnknown && label !== "고객승인"
+    ? "고객 서명이 들어왔지만 어느 청구서인지 가려낼 수 없었습니다. [📤 발송이력]에서 확인해 주세요."
+    : "";
+  return { label, tier, tierLabel, at, by, note, cls: TIER_STATUS_STYLE[label] || TIER_STATUS_STYLE["검토대기"] };
 }
 // 그 차수의 청구서를 아직 안 보냈는가 — 발송 버튼을 띄울지 판단한다
 function needsTierSend(iv, tier) {
   return !!tier && getTierStatus(iv, tier) === "검토대기";
+}
+
+/* 📌 고객이 서명한 청구서가 **어느 차수인지** (2026-12-23 인보이스 지시서 §2②).
+   예전에는 서명한 **그 시점의 진행 단계**로 정했다. 그래서 고객이 중도금 청구서 링크를 열어 둔
+   사이에 직원이 중도금 입금확인을 해 버리면, 보내지도 않은 잔금에 [고객승인]이 찍혔다.
+   이제는 **실제로 보낸 기록**에서 고른다. 링크에는 차수가 없으므로 보낸 차수로 역산한다.
+   ⚠️ 가려낼 수 없으면 빈 값을 돌려준다 — 짐작해서 아무 차수에나 적지 않는다(지시서 §2②). */
+function pickConsentTier(iv) {
+  if (!iv) return "";
+  // 보냈는데 아직 승인 안 된 차수 (getTierStatus 가 "발송완료"면 보냈고 미승인이라는 뜻)
+  const 후보 = ["deposit", "interim", "balance"].filter((t) => getTierStatus(iv, t) === "발송완료");
+  const 지금 = getActiveTier(iv);
+  if (후보.length === 1) return 후보[0];
+  if (후보.length > 1) return 후보.indexOf(지금) >= 0 ? 지금 : "";   // 둘 이상이면 지금 차수만 인정
+  return getTierStatus(iv, 지금) === "고객승인" ? 지금 : "";          // 같은 차수에 다시 서명한 경우
 }
 
 /* 📌 "그 차수의 청구서를 실제로 보냈다"는 기록을 만드는 **단 하나의 자리** (발송관리 지시서 §3).
@@ -5242,13 +5284,18 @@ function needsTierSend(iv, tier) {
       다른 차수에서 공용 sentAt을 적으면 계약금 폴백이 잘못 걸려 '보내지 않은 계약금'이
       발송완료로 보이므로 적지 않는다.
    ⚠️ 금액·수량·수금·입금·고객승인 필드는 절대 넣지 않는다. 발송 기록만 남긴다. */
-function buildTierSentPatch(tier, actor, now, channel) {
+function buildTierSentPatch(tier, actor, now, channel, amount) {
   if (!tier) return null;
   const ch = channel || "카카오톡";
   const who = actor || "알 수 없음";
+  /* 📌 보낼 때의 청구 금액을 함께 남긴다 (2026-12-23 인보이스 지시서 §2①).
+     나중에 금액이 바뀌면 tierSendOutdated 가 이 값으로 "지금 청구서는 아직 안 보냈다"를 가려낸다.
+     금액을 알 수 없으면 아예 적지 않는다 — 0 을 적으면 멀쩡한 건이 흔들린다. */
+  const 보낸금액 = Number(amount);
   return {
     [`${tier}ReviewStatus`]: "발송완료",
     [`${tier}SentAt`]: now, [`${tier}SentBy`]: who, [`${tier}SentChannel`]: ch,
+    ...(Number.isFinite(보낸금액) && 보낸금액 >= 0 ? { [`${tier}SentAmount`]: 보낸금액 } : {}),
     updatedAt: now, updatedBy: who,
     ...(tier === "deposit" ? { status: "발송완료", reviewStatus: "발송완료", sentBy: who, sentAt: now, sentChannel: ch } : {}),
   };
@@ -5327,11 +5374,12 @@ function buildStepStagePatch(iv, targetKey) {
       patch[`${t}Requested`] = shouldReq;
       if (!shouldReq) {
         patch[`${t}RequestedAt`] = ""; patch[`${t}RequestedBy`] = "";
-        /* 그 차수의 발송·승인 기록도 함께 지운다 — 되돌렸는데 [고객승인] 배지가 남아 있으면
-           보내지도 않은 청구가 승인된 것처럼 보인다. 계약금은 인보이스 발행 자체가 청구라 건드리지 않는다. */
-        patch[`${t}ReviewStatus`] = "검토대기";
-        patch[`${t}SentAt`] = ""; patch[`${t}SentBy`] = ""; patch[`${t}SentChannel`] = "";
-        patch[`${t}ApprovedAt`] = ""; patch[`${t}ApprovedBy`] = "";
+        /* 📌 발송·승인 기록은 **지우지 않는다** (2026-12-23 인보이스 지시서 §2①).
+           예전에는 여기서 {차수}SentAt·SentBy·ApprovedAt 까지 비웠다. 그래서 실제로 보낸
+           잔금청구서가 되돌리기 한 번에 [검토대기·미발송]으로 돌아갔다(이레코스메틱 2026112701).
+           이제는 그대로 둔다 — 같은 금액으로 그 차수에 다시 들어오면 기존 발송 기록이 그대로 보이고,
+           금액이 바뀌었으면 tierSendOutdated 가 표시만 [검토대기]로 되돌린다.
+           ⚠️ 입금 기록은 위에서 그대로 지운다. 남겨 두면 정산표가 그 금액을 계속 실입금으로 붙잡는다. */
       }
     }
   });
@@ -8030,8 +8078,13 @@ function InvoiceListView({ invoices, onBack, onOpenInvoice, onDelete, onDuplicat
                            차수가 바뀌면 그 차수의 진행 상태로 바뀌므로, 보내지도 않은 청구가 승인된 것처럼 보이지 않는다. */
                         const b = getActiveStatusBadge(iv);
                         const tip = `${b.tierLabel} 단계 · ${b.label}` + (b.at ? ` ${b.at}` : "") + (b.by ? ` (${b.by})` : "");
-                        return <span title={tip}
-                          className={"px-2.5 py-1 text-xs font-bold rounded-full whitespace-nowrap " + b.cls}>{b.label}</span>;
+                        return (
+                          <span className="inline-flex items-center gap-1">
+                            <span title={tip}
+                              className={"px-2.5 py-1 text-xs font-bold rounded-full whitespace-nowrap " + b.cls}>{b.label}</span>
+                            {b.note && <span title={b.note} className="text-amber-500 text-xs cursor-help">⚠️</span>}
+                          </span>
+                        );
                       })()}
                     </td>
                     {/* 🧭 작업 열 3단 구성 — ①현재 단계 뱃지 ②다음 단계 액션 버튼 ③기존 아이콘 세트 */}
@@ -8340,11 +8393,17 @@ function OrderStageListView({ orders, proposalList, invoiceList, onOpenProposal,
                     <td className="px-3 py-3 text-xs text-slate-600 text-center" style={{ wordBreak: "keep-all" }}>{productName}</td>
                     <td className="px-3 py-3 text-sm text-right font-semibold text-[#1E3A8A] whitespace-nowrap">{invoice ? won(invoice.totalAmount) : "-"}</td>
                     <td className="px-3 py-3 text-xs text-slate-700 whitespace-nowrap">{displayStaffName(convertedBy) || "-"}</td>
-                    <td className="px-3 py-3 text-xs text-slate-700 whitespace-nowrap">{invoice && invoice.sentBy ? displayStaffName(invoice.sentBy) : <span className="text-slate-300">미발송</span>}</td>
+                    {/* 📌 발송자·상태는 인보이스 목록과 **똑같은 기준**으로 읽는다 (2026-12-23 인보이스 지시서 §2③).
+                        예전에는 이 화면만 공용 필드(sentBy·reviewStatus)를 봐서, 중도금·잔금을 보낸 건이
+                        여기서는 [미발송]으로, 목록에서는 [발송완료]로 서로 다르게 보였다. */}
+                    <td className="px-3 py-3 text-xs text-slate-700 whitespace-nowrap">{(() => {
+                      const by = invoice ? getTierSentBy(invoice, getActiveTier(invoice)) : "";
+                      return by ? displayStaffName(by) : <span className="text-slate-300">미발송</span>;
+                    })()}</td>
                     <td className="px-3 py-3 text-center">
                       {invoice ? (() => {
-                        const b = getInvoiceBadge(invoice); // 인보이스 목록과 동일한 4단계 배지로 통일
-                        return <span title={b.at ? `${b.label} ${b.at}${b.by ? ` (${b.by})` : ""}` : ""}
+                        const b = getActiveStatusBadge(invoice); // 인보이스 목록과 같은 함수를 쓴다
+                        return <span title={`${b.tierLabel} 단계 · ${b.label}` + (b.at ? ` ${b.at}` : "") + (b.by ? ` (${b.by})` : "")}
                           className={"px-2.5 py-1 text-xs font-bold rounded-full whitespace-nowrap " + b.cls}>{b.label}</span>;
                       })() : (
                         <span className="px-2.5 py-1 text-xs font-bold rounded-full whitespace-nowrap bg-purple-50 text-purple-700">계약전환완료</span>
@@ -18486,7 +18545,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
     const actor = (roleUser && roleUser.displayName) || "알 수 없음";
     const now = nowDateTimeStr();
     const label = (PAYMENT_STAGE_MAP[tier] || {}).label || "";
-    const patch = buildTierSentPatch(tier, actor, now, channel);
+    const patch = buildTierSentPatch(tier, actor, now, channel, (getStageAmounts(iv) || {})[tier]);
     if (!patch) return false;
     setInvoiceList((prev) => prev.map((x) => (x.id === iv.id ? { ...x, ...patch } : x)));
     setInvoiceData((prev) => (prev && prev.id === iv.id ? { ...prev, ...patch } : prev));
@@ -18552,6 +18611,9 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       });
     }
     if (built.scheduleRestored) lines.push("▸ 분할 비율이 기본값(계약금 30% / 중도금 60% / 잔금 10%)으로 복원됩니다.");
+    /* 📌 되돌려도 발송·승인 이력은 남는다는 것을 분명히 알린다 (2026-12-23 인보이스 지시서 §2①).
+       예전 안내는 입금 기록 삭제만 알려서, 직원은 발송 기록까지 지워지는 줄 모르고 눌렀다. */
+    if (isBack) lines.push("▸ 발송·고객승인 이력은 그대로 보존됩니다. (청구 금액을 고치면 그 청구서는 다시 보내셔야 합니다)");
     if (!isBack) lines.push("▸ 앞 단계로 건너뛰면 입금일자·금액은 기록되지 않습니다. 실제 입금은 [입금확인] 버튼으로 처리해주세요.");
     lines.push("", "계속할까요?");
     if (!window.confirm(lines.join("\n"))) return;
@@ -21387,7 +21449,7 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
           const target = invoiceList.find((x) => String(x.id) === String(id))
             || ((invoiceData && String(invoiceData.id) === String(id)) ? invoiceData : null);
           const tier = target ? getActiveTier(target) : "";
-          const patch = buildTierSentPatch(tier, actorName, now, channel)
+          const patch = buildTierSentPatch(tier, actorName, now, channel, target ? (getStageAmounts(target) || {})[tier] : null)
             /* 차수를 알 수 없는 예외적인 건만 예전 방식(공용 필드)으로 남긴다 */
             || { status: "발송완료", reviewStatus: "발송완료", sentBy: actorName, sentAt: now, sentChannel: channel, updatedAt: now, updatedBy: actorName };
           const before = target ? { ...target } : null;
@@ -22902,7 +22964,7 @@ function CustomerConsentPage({ invoiceId }) {
         /* ⚠️ "이미 승인함" 판정은 **지금 청구 중인 차수 기준**이다.
            공용 consentStatus만 보면 계약금을 승인한 고객에게 중도금 청구서를 보냈을 때
            "이미 승인하셨습니다" 화면이 떠 중도금 서명을 받을 수 없었다. */
-        if (getTierStatus(rec, getActiveTier(rec)) === "고객승인") setDone(true);
+        if (!pickConsentTier(rec) && getTierStatus(rec, getActiveTier(rec)) === "고객승인") setDone(true);
         setLoading(false);
       } catch (e) {
         console.error(e);
@@ -22917,14 +22979,18 @@ function CustomerConsentPage({ invoiceId }) {
   const submit = async () => {
     if (!canSubmit) return;
     setSubmitting(true);
-    /* 어느 차수의 승인인지는 저장된 단계에서 역산한다 — 링크에 차수를 적지 않으므로
-       이미 고객에게 보낸 옛 링크로 들어와도 그 시점의 청구 차수로 정확히 기록된다. */
-    const tier = getActiveTier(invoice);
+    /* 어느 차수의 승인인지는 **실제로 보낸 기록**에서 고른다 (2026-12-23 인보이스 지시서 §2②).
+       예전에는 서명 시점의 진행 단계로 정해서, 고객이 링크를 열어 둔 사이에 직원이 입금확인을
+       해 버리면 보내지도 않은 다음 차수에 [고객승인]이 찍혔다.
+       ⚠️ 가려낼 수 없으면 차수 칸을 적지 않는다 — 공용 서명 기록만 남기고 담당자가 확인한다. */
+    const tier = pickConsentTier(invoice);
     const now = nowDateTimeStr();
     const patch = {
-      [`${tier}ApprovedAt`]: now,
-      [`${tier}ApprovedBy`]: signerName.trim(),
-      [`${tier}ReviewStatus`]: "고객승인",
+      ...(tier ? {
+        [`${tier}ApprovedAt`]: now,
+        [`${tier}ApprovedBy`]: signerName.trim(),
+        [`${tier}ReviewStatus`]: "고객승인",
+      } : { consentTierUnknown: true }),
       // 공용 필드도 함께 갱신 — 계약서 (갑) 서명란 합성과 옛 화면들이 이 값을 읽는다
       consentStatus: "승인완료",
       consentAt: now,

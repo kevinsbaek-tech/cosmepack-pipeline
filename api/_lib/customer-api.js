@@ -80,6 +80,9 @@ const WRITABLE = Object.freeze({
       consentSignerName: "text",
       consentSignature: "sign",
       reviewStatus: ["고객승인완료"],
+      /* 어느 차수의 청구서에 서명한 것인지 가려낼 수 없었다는 표시 (2026-12-23 인보이스 지시서 §2②).
+         ⚠️ true 만 받는다. 고객 화면이 차수를 짐작해 적는 일을 막고, 담당자가 보고 처리하게 한다. */
+      consentTierUnknown: "flag",
     },
     ...INVOICE_TIERS.map((t) => ({
       [t + "ApprovedAt"]: "when",
