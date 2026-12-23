@@ -442,7 +442,7 @@ const 주석뺀 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$
      그 밖의 칸과 공장·제품의 등록·수정은 전과 같이 직원이 그대로 한다. */
   ok("★★등록·수정은 직원이 그대로 할 수 있다",
     (규칙.match(/allow read, create, update: if isStaff\(\);/g) || []).length >= 2
-    && /match \/clients\/\{doc=\*\*\} \{[\s\S]{0,400}allow read, create: if isStaff\(\);/.test(규칙)
+    && /match \/clients\/\{doc=\*\*\} \{[\s\S]{0,400}allow create: if isStaff\(\) && clientCreateOk\(\);/.test(규칙)
     && /match \/clients\/\{doc=\*\*\} \{[\s\S]{0,600}allow update: if isStaff\(\)/.test(규칙));
   ok("★★포괄 규칙이 그 셋을 다시 열지 않는다",
     /col != 'clients'/.test(규칙) && /col != 'factories'/.test(규칙) && /col != 'products'/.test(규칙));

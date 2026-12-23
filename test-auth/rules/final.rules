@@ -216,8 +216,24 @@ service cloud.firestore {
           && fieldOf(request.resource.data, 'nameBefore') == fieldOf(resource.data, 'nameBefore')
           && fieldOf(request.resource.data, 'nameChangedAt') == fieldOf(resource.data, 'nameChangedAt');
     }
+    /* 새 업체를 **만들 때**도 보호 칸은 넣지 못한다 (2026-12-23 지시서 1항).
+       병합 여부와 옛 내부 번호는 서버가 매기고 서버만 바꾼다. 이 칸들을 넣어 새 업체를
+       만들 수 있으면, 다른 회사의 옛 번호를 가진 가짜 업체를 만들어 과거 번호 대응을
+       흔들 수 있다.
+       ⚠️ 정상적인 업체 등록은 그대로다 — 지금 등록 화면은 상호·대표자·주소·연락처·채널·
+          난이도·태그·메모·첨부만 보내고, 이 칸들은 보내지 않는다. */
+    function clientCreateOk() {
+      return !('mergedInto' in request.resource.data)
+          && !('mergedAt' in request.resource.data)
+          && !('mergedBy' in request.resource.data)
+          && !('legacyId' in request.resource.data)
+          && !('id' in request.resource.data)
+          && !('nameBefore' in request.resource.data)
+          && !('nameChangedAt' in request.resource.data);
+    }
     match /clients/{doc=**} {
-      allow read, create: if isStaff();
+      allow read: if isStaff();
+      allow create: if isStaff() && clientCreateOk();
       allow update: if isStaff() && clientNameKept() && clientCoreKept();
       allow delete: if false;
     }

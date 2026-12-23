@@ -123,6 +123,17 @@ function cutNamed(src, name) {
     return ["mergedInto", "mergedAt", "mergedBy", "legacyId", "'id'", "nameBefore", "nameChangedAt"]
       .every((k) => f[0].includes(k));
   })());
+  /* 새 업체를 만들 때도 보호 칸은 못 넣는다 (2026-12-23 지시서 1항) */
+  ok("★★새 업체 등록으로 병합·과거 번호 정보를 위조할 수 없다", (() => {
+    const f = /function clientCreateOk\(\)[\s\S]*?\n    \}/.exec(규칙코드);
+    if (!f) return false;
+    const 필수 = ["mergedInto", "mergedAt", "mergedBy", "legacyId", "'id'", "nameBefore", "nameChangedAt"];
+    return 필수.every((k) => f[0].includes("!('" + k.replace(/'/g, "") + "' in request.resource.data)"))
+      && /allow create: if isStaff\(\) && clientCreateOk\(\);/.test(블록("clients"));
+  })());
+  ok("★정상적인 업체 등록은 그대로다 (등록 화면이 보호 칸을 보내지 않는다)",
+    /delete payload\.id;\n\s*const saved = await fsAdd\(COLLECTIONS\.clients, payload\);/.test(화면)
+    && !/mergedInto:/.test(화면코드.slice(화면코드.indexOf("const addClientRecord"), 화면코드.indexOf("const addClientRecord") + 600)));
   ok("★신규 제안서는 이름까지 맞아야 만들어진다",
     /function createLinkOk\(\)[\s\S]{0,200}idIsDocId\(\) && linkedClientOk\(\)/.test(규칙코드)
     && /allow create: if isStaff\(\) && createLinkOk\(\);/.test(블록("proposals")));
