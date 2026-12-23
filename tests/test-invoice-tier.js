@@ -122,12 +122,15 @@ ok("★★그 서명은 실제로 보낸 중도금 승인으로 기록된다", A
 
 const 둘다보냄 = { ...중도금보냄, balanceRequested: true, balanceSentAt: "2026-12-07 10:00:00", interimPaid: true,
   interimPaidDate: "2026-12-06", interimPaidAmount: 600000 };
-ok("보낸 차수가 둘이면 지금 머물러 있는 차수로 본다", A.pickConsentTier(둘다보냄) === "balance");
+ok("★★보낸 차수가 둘이면 어느 쪽도 승인으로 정하지 않는다 (진행 단계로 짐작 금지)",
+  A.pickConsentTier(둘다보냄) === "" && A.getActiveTier(둘다보냄) === "balance");
 
 ok("★★보낸 기록이 없으면 차수를 짐작하지 않는다 (빈 값)",
   A.pickConsentTier({ depositPaid: false, grandTotal: 100000 }) === "");
 ok("이미 승인한 차수에 다시 서명하면 그 차수로 본다",
   A.pickConsentTier({ grandTotal: 100000, depositSentAt: "2026-12-01 10:00:00", depositApprovedAt: "2026-12-02 10:00:00" }) === "deposit");
+ok("★★보낸 기록이 없는 차수는 다시 서명해도 승인 차수로 정하지 않는다",
+  A.pickConsentTier({ grandTotal: 100000, depositReviewStatus: "고객승인" }) === "");
 
 /* ── 6. 발송 기록을 만드는 자리 (§2①) ───────────────────────────── */
 
