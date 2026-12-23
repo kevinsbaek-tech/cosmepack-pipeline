@@ -475,7 +475,7 @@
     return "https://firestore.googleapis.com";
   };
   const FS_DOCS_BASE = () => FS_HOST() + "/v1/projects/" + firebaseConfig.projectId + "/databases/(default)/documents";
-  const APP_BUILD = "a807bddf8bd3";
+  const APP_BUILD = "1809e686ad7d";
   const APP_BUILD_PLACEHOLDER = ["__BUILD", "STAMP__"].join("_");
   const APP_VERSION_URL = "/version.json";
   const APP_VERSION_EVERY_MS = 5 * 6e4;
@@ -4068,21 +4068,6 @@
     const pending = !handledAt || at && at > handledAt;
     return { has: true, pending, text, at, handledAt, handledBy: p && p.customerRequestHandledBy || "" };
   }
-  function getInvoiceBadge(iv) {
-    if (!iv) return { label: "검토대기", cls: "bg-slate-100 text-slate-600" };
-    const st = iv.reviewStatus || iv.status || "";
-    const customerApproved = iv.consentStatus === "승인완료" || iv.consentStatus === "동의완료" || st === "고객승인완료" || st === "고객동의완료";
-    if (customerApproved) {
-      return { label: "고객승인", cls: "bg-emerald-100 text-emerald-800", at: iv.consentAt, by: iv.consentSignerName };
-    }
-    if (st === "긴급승인" || iv.emergencyApprovedAt) {
-      return { label: "긴급승인", cls: "bg-purple-100 text-purple-800", at: iv.emergencyApprovedAt, by: iv.emergencyApprovedBy };
-    }
-    if (iv.sentBy || st === "발송완료") {
-      return { label: "발송완료", cls: "bg-blue-100 text-blue-800", at: iv.sentAt, by: iv.sentBy };
-    }
-    return { label: "검토대기", cls: "bg-slate-100 text-slate-600" };
-  }
   const PAYMENT_STAGES = [
     { key: "deposit", label: "계약금", emoji: "🟡", rateHint: "30%", cls: "bg-amber-100 text-amber-800", tabOn: "bg-amber-500 text-white", btn: "bg-amber-500 hover:bg-amber-600", paidField: "depositPaid", atField: "depositPaidAt", byField: "depositPaidBy", desc: "인보이스 발행 후 계약금 입금 대기 및 확인" },
     { key: "interim", label: "중도금", emoji: "🔵", rateHint: "60%", cls: "bg-blue-100 text-blue-800", tabOn: "bg-blue-600 text-white", btn: "bg-blue-600 hover:bg-blue-700", paidField: "interimPaid", atField: "interimPaidAt", byField: "interimPaidBy", desc: "공장 생산 중 및 출고(선적) 전 중도금 입금 관리" },
@@ -4411,8 +4396,20 @@
     const info = STEP_STAGE_MAP[getStepStage(iv)] || {};
     return info.tier || "balance";
   }
+  function tierSendOutdated(iv, tier) {
+    if (!iv || !tier) return false;
+    if (iv[`${tier}Paid`] || getStagePaidDate(iv, tier)) return false;
+    const 보낼때 = iv[`${tier}SentAmount`];
+    if (보낼때 === void 0 || 보낼때 === null || 보낼때 === "") return false;
+    const 보낸금액 = Number(보낼때);
+    if (!Number.isFinite(보낸금액)) return false;
+    const 지금금액 = Number((getStageAmounts(iv) || {})[tier]);
+    if (!Number.isFinite(지금금액)) return false;
+    return Math.abs(보낸금액 - 지금금액) > 1;
+  }
   function getTierStatus(iv, tier) {
     if (!iv || !tier) return "검토대기";
+    if (tierSendOutdated(iv, tier)) return "검토대기";
     if (iv[`${tier}ApprovedAt`]) return "고객승인";
     if (iv[`${tier}SentAt`]) return "발송완료";
     const saved = iv[`${tier}ReviewStatus`];
@@ -4450,20 +4447,31 @@
     const tierLabel = (PAYMENT_STAGE_MAP[tier] || {}).label || "";
     const at = label === "고객승인" ? getTierApprovedAt(iv, tier) : label === "발송완료" ? getTierSentAt(iv, tier) : "";
     const by = label === "고객승인" ? getTierApprovedBy(iv, tier) : label === "발송완료" ? getTierSentBy(iv, tier) : "";
-    return { label, tier, tierLabel, at, by, cls: TIER_STATUS_STYLE[label] || TIER_STATUS_STYLE["검토대기"] };
+    const note = iv && iv.consentTierUnknown && label !== "고객승인" ? "고객 서명이 들어왔지만 어느 청구서인지 가려낼 수 없었습니다. [📤 발송이력]에서 확인해 주세요." : "";
+    return { label, tier, tierLabel, at, by, note, cls: TIER_STATUS_STYLE[label] || TIER_STATUS_STYLE["검토대기"] };
   }
   function needsTierSend(iv, tier) {
     return !!tier && getTierStatus(iv, tier) === "검토대기";
   }
-  function buildTierSentPatch(tier, actor, now, channel) {
+  function pickConsentTier(iv) {
+    if (!iv) return "";
+    const 후보 = ["deposit", "interim", "balance"].filter((t) => getTierStatus(iv, t) === "발송완료");
+    const 지금 = getActiveTier(iv);
+    if (후보.length === 1) return 후보[0];
+    if (후보.length > 1) return 후보.indexOf(지금) >= 0 ? 지금 : "";
+    return getTierStatus(iv, 지금) === "고객승인" ? 지금 : "";
+  }
+  function buildTierSentPatch(tier, actor, now, channel, amount) {
     if (!tier) return null;
     const ch = channel || "카카오톡";
     const who = actor || "알 수 없음";
+    const 보낸금액 = Number(amount);
     return {
       [`${tier}ReviewStatus`]: "발송완료",
       [`${tier}SentAt`]: now,
       [`${tier}SentBy`]: who,
       [`${tier}SentChannel`]: ch,
+      ...Number.isFinite(보낸금액) && 보낸금액 >= 0 ? { [`${tier}SentAmount`]: 보낸금액 } : {},
       updatedAt: now,
       updatedBy: who,
       ...tier === "deposit" ? { status: "발송완료", reviewStatus: "발송완료", sentBy: who, sentAt: now, sentChannel: ch } : {}
@@ -4523,12 +4531,6 @@
         if (!shouldReq) {
           patch[`${t}RequestedAt`] = "";
           patch[`${t}RequestedBy`] = "";
-          patch[`${t}ReviewStatus`] = "검토대기";
-          patch[`${t}SentAt`] = "";
-          patch[`${t}SentBy`] = "";
-          patch[`${t}SentChannel`] = "";
-          patch[`${t}ApprovedAt`] = "";
-          patch[`${t}ApprovedBy`] = "";
         }
       }
     });
@@ -6530,14 +6532,14 @@
       })()), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-center" }, (() => {
         const b = getActiveStatusBadge(iv);
         const tip = `${b.tierLabel} 단계 · ${b.label}` + (b.at ? ` ${b.at}` : "") + (b.by ? ` (${b.by})` : "");
-        return /* @__PURE__ */ React.createElement(
+        return /* @__PURE__ */ React.createElement("span", { className: "inline-flex items-center gap-1" }, /* @__PURE__ */ React.createElement(
           "span",
           {
             title: tip,
             className: "px-2.5 py-1 text-xs font-bold rounded-full whitespace-nowrap " + b.cls
           },
           b.label
-        );
+        ), b.note && /* @__PURE__ */ React.createElement("span", { title: b.note, className: "text-amber-500 text-xs cursor-help" }, "⚠️"));
       })()), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3", onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { className: "flex flex-col items-center gap-1.5" }, (() => {
         const stepKey = getStepStage(iv);
         const info = STEP_STAGE_MAP[stepKey] || {};
@@ -6718,12 +6720,15 @@
     }, [search]);
     const renderOrderTable = (list) => /* @__PURE__ */ React.createElement("div", { className: "bg-white border border-slate-300 rounded-xl overflow-hidden shadow-sm overflow-x-auto" }, /* @__PURE__ */ React.createElement("table", { className: "w-full table-fixed", style: { tableLayout: "fixed", width: "100%" } }, /* @__PURE__ */ React.createElement("colgroup", null, /* @__PURE__ */ React.createElement("col", { style: { width: "13%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "10%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "15%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "22%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "12%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "9%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "9%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "10%" } }), /* @__PURE__ */ React.createElement("col", { style: { width: "110px" } })), /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", { className: "bg-slate-50 text-xs font-semibold", style: { color: "#1E293B" } }, /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "인보이스/발주번호"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "발행일시"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "고객사명"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-3 font-medium" }, "대표 제품명"), /* @__PURE__ */ React.createElement("th", { className: "text-right px-3 py-3 font-medium" }, "총 금액"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "작성자"), /* @__PURE__ */ React.createElement("th", { className: "text-left px-3 py-3 font-medium" }, "발송자"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-3 font-medium" }, "상태"), /* @__PURE__ */ React.createElement("th", { className: "text-center px-3 py-3 font-medium" }, "작업"))), /* @__PURE__ */ React.createElement("tbody", null, list.map(({ key, clientName, productName, convertedAt, convertedBy, proposal, invoice }) => {
       const reviewStatus = invoice ? getReviewStatus(invoice) : null;
-      return /* @__PURE__ */ React.createElement("tr", { key, className: "border-t border-slate-100 hover:bg-slate-50/50" }, /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-xs whitespace-nowrap" }, invoice ? /* @__PURE__ */ React.createElement("span", { className: "text-[#1D4ED8] font-medium" }, invoice.code) : /* @__PURE__ */ React.createElement("span", { className: "text-slate-300" }, "미발행")), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-xs text-slate-500 whitespace-nowrap" }, formatCreatedAt(invoice && (invoice.sentAt || invoice.createdAt) || convertedAt)), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-xs font-medium text-slate-800", style: { wordBreak: "keep-all" } }, clientName), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-xs text-slate-600 text-center", style: { wordBreak: "keep-all" } }, productName), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-sm text-right font-semibold text-[#1E3A8A] whitespace-nowrap" }, invoice ? won(invoice.totalAmount) : "-"), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-xs text-slate-700 whitespace-nowrap" }, displayStaffName(convertedBy) || "-"), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-xs text-slate-700 whitespace-nowrap" }, invoice && invoice.sentBy ? displayStaffName(invoice.sentBy) : /* @__PURE__ */ React.createElement("span", { className: "text-slate-300" }, "미발송")), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-center" }, invoice ? (() => {
-        const b = getInvoiceBadge(invoice);
+      return /* @__PURE__ */ React.createElement("tr", { key, className: "border-t border-slate-100 hover:bg-slate-50/50" }, /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-xs whitespace-nowrap" }, invoice ? /* @__PURE__ */ React.createElement("span", { className: "text-[#1D4ED8] font-medium" }, invoice.code) : /* @__PURE__ */ React.createElement("span", { className: "text-slate-300" }, "미발행")), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-xs text-slate-500 whitespace-nowrap" }, formatCreatedAt(invoice && (invoice.sentAt || invoice.createdAt) || convertedAt)), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-xs font-medium text-slate-800", style: { wordBreak: "keep-all" } }, clientName), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-xs text-slate-600 text-center", style: { wordBreak: "keep-all" } }, productName), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-sm text-right font-semibold text-[#1E3A8A] whitespace-nowrap" }, invoice ? won(invoice.totalAmount) : "-"), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-xs text-slate-700 whitespace-nowrap" }, displayStaffName(convertedBy) || "-"), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-xs text-slate-700 whitespace-nowrap" }, (() => {
+        const by = invoice ? getTierSentBy(invoice, getActiveTier(invoice)) : "";
+        return by ? displayStaffName(by) : /* @__PURE__ */ React.createElement("span", { className: "text-slate-300" }, "미발송");
+      })()), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-center" }, invoice ? (() => {
+        const b = getActiveStatusBadge(invoice);
         return /* @__PURE__ */ React.createElement(
           "span",
           {
-            title: b.at ? `${b.label} ${b.at}${b.by ? ` (${b.by})` : ""}` : "",
+            title: `${b.tierLabel} 단계 · ${b.label}` + (b.at ? ` ${b.at}` : "") + (b.by ? ` (${b.by})` : ""),
             className: "px-2.5 py-1 text-xs font-bold rounded-full whitespace-nowrap " + b.cls
           },
           b.label
@@ -13018,7 +13023,7 @@ SKU: ${p.sku || "-"}
       const actor = roleUser && roleUser.displayName || "알 수 없음";
       const now = nowDateTimeStr();
       const label = (PAYMENT_STAGE_MAP[tier] || {}).label || "";
-      const patch = buildTierSentPatch(tier, actor, now, channel);
+      const patch = buildTierSentPatch(tier, actor, now, channel, (getStageAmounts(iv) || {})[tier]);
       if (!patch) return false;
       setInvoiceList((prev) => prev.map((x) => x.id === iv.id ? { ...x, ...patch } : x));
       setInvoiceData((prev) => prev && prev.id === iv.id ? { ...prev, ...patch } : prev);
@@ -13086,6 +13091,7 @@ SKU: ${p.sku || "-"}
         });
       }
       if (built.scheduleRestored) lines.push("▸ 분할 비율이 기본값(계약금 30% / 중도금 60% / 잔금 10%)으로 복원됩니다.");
+      if (isBack) lines.push("▸ 발송·고객승인 이력은 그대로 보존됩니다. (청구 금액을 고치면 그 청구서는 다시 보내셔야 합니다)");
       if (!isBack) lines.push("▸ 앞 단계로 건너뛰면 입금일자·금액은 기록되지 않습니다. 실제 입금은 [입금확인] 버튼으로 처리해주세요.");
       lines.push("", "계속할까요?");
       if (!window.confirm(lines.join("\n"))) return;
@@ -16015,7 +16021,7 @@ ${sample}${plans.length > 5 ? `
           const now = nowDateTimeStr();
           const target = invoiceList.find((x) => String(x.id) === String(id)) || (invoiceData && String(invoiceData.id) === String(id) ? invoiceData : null);
           const tier = target ? getActiveTier(target) : "";
-          const patch = buildTierSentPatch(tier, actorName, now, channel) || { status: "발송완료", reviewStatus: "발송완료", sentBy: actorName, sentAt: now, sentChannel: channel, updatedAt: now, updatedBy: actorName };
+          const patch = buildTierSentPatch(tier, actorName, now, channel, target ? (getStageAmounts(target) || {})[tier] : null) || { status: "발송완료", reviewStatus: "발송완료", sentBy: actorName, sentAt: now, sentChannel: channel, updatedAt: now, updatedBy: actorName };
           const before = target ? { ...target } : null;
           setInvoiceList((prev) => prev.map((iv) => iv.id === id ? { ...iv, ...patch } : iv));
           setInvoiceData((prev) => prev && prev.id === id ? { ...prev, ...patch } : prev);
@@ -17179,7 +17185,7 @@ ${sample}${plans.length > 5 ? `
           const rec = got;
           setInvoice(rec);
           setSignerName(rec.clientCeo || "");
-          if (getTierStatus(rec, getActiveTier(rec)) === "고객승인") setDone(true);
+          if (!pickConsentTier(rec) && getTierStatus(rec, getActiveTier(rec)) === "고객승인") setDone(true);
           setLoading(false);
         } catch (e) {
           console.error(e);
@@ -17197,12 +17203,14 @@ ${sample}${plans.length > 5 ? `
     const submit = async () => {
       if (!canSubmit) return;
       setSubmitting(true);
-      const tier = getActiveTier(invoice);
+      const tier = pickConsentTier(invoice);
       const now = nowDateTimeStr();
       const patch = {
-        [`${tier}ApprovedAt`]: now,
-        [`${tier}ApprovedBy`]: signerName.trim(),
-        [`${tier}ReviewStatus`]: "고객승인",
+        ...tier ? {
+          [`${tier}ApprovedAt`]: now,
+          [`${tier}ApprovedBy`]: signerName.trim(),
+          [`${tier}ReviewStatus`]: "고객승인"
+        } : { consentTierUnknown: true },
         // 공용 필드도 함께 갱신 — 계약서 (갑) 서명란 합성과 옛 화면들이 이 값을 읽는다
         consentStatus: "승인완료",
         consentAt: now,
