@@ -23422,13 +23422,21 @@ function SampleApprovalPage({ sampleId, kind }) {
 /* 제안서 고객 열람링크 발송 모달 — 인보이스/계약서 발송 모달과 동일 형식 */
 function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersion, onMarkSent, onPortalDone, checkConfirm }) {
   const link = `${window.location.origin}/agree?type=proposal&id=${proposal.id}`;
-  /* 📌 발송본 — 확정 전에는 원본 링크, 확정하면 그 버전으로 고정된 링크를 쓴다(지시서 §3·§5) */
-  const [sentVer, setSentVer] = useState(null);
+  /* 📌 발송본 — 확정해야 발송용 링크가 나온다 (2026-12-29 지시서 §1).
+   *
+   *  ⚠️ 창을 다시 열어도 **이미 확정해 둔 발송본을 그대로 되살린다.**
+   *     되살리지 않으면, 어제 확정해 보낸 제안서를 오늘 다시 열었을 때 링크를 꺼낼 수 없어
+   *     직원이 확정을 한 번 더 누르게 된다(PDF 가 쓸데없이 다시 만들어진다).
+   *  ⚠️ 되살리는 기준은 인보이스 발송 화면과 같다(resolveActiveVersion) —
+   *     내용이 바뀌었거나 이후 수정본이 나온 발송본은 되살리지 않는다. 그때는 새로 확정해야 한다. */
+  const [sentVer, setSentVer] = useState(
+    () => resolveActiveVersion(versions || [], proposal.id, "", buildDocSnapshot(proposal, { isProposal: true })));
   const [sentPdf, setSentPdf] = useState(null);   // 서버에 보관한 발송용 PDF (경로·지문)
   const [sendErr, setSendErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState("");
-  const [recorded, setRecorded] = useState(false);
+  const [recorded, setRecorded] = useState(
+    () => { const v = resolveActiveVersion(versions || [], proposal.id, "", buildDocSnapshot(proposal, { isProposal: true })); return !!(v && String(v.sentAt || "").trim()); });
   /* ④ 파트너센터 공개 여부 — 직원이 **직접 고른다.** 아무 선택 없이 공개되지 않는다 (지시서 §29).
      ⚠️ 고른 것만으로는 아무 일도 일어나지 않는다. 발송완료를 기록한 **뒤에** 서버가 처리한다 (§58). */
   const [portalChoice, setPortalChoice] = useState("");       // "" = 아직 안 고름 · "공개" · "미공개"

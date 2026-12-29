@@ -475,7 +475,7 @@
     return "https://firestore.googleapis.com";
   };
   const FS_DOCS_BASE = () => FS_HOST() + "/v1/projects/" + firebaseConfig.projectId + "/databases/(default)/documents";
-  const APP_BUILD = "82ffd4c9b1b6";
+  const APP_BUILD = "119a9bfc8616";
   const APP_BUILD_PLACEHOLDER = ["__BUILD", "STAMP__"].join("_");
   const APP_VERSION_URL = "/version.json";
   const APP_VERSION_EVERY_MS = 5 * 6e4;
@@ -17462,12 +17462,19 @@ ${sample}${plans.length > 5 ? `
   }
   function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersion, onMarkSent, onPortalDone, checkConfirm }) {
     const link = `${window.location.origin}/agree?type=proposal&id=${proposal.id}`;
-    const [sentVer, setSentVer] = useState(null);
+    const [sentVer, setSentVer] = useState(
+      () => resolveActiveVersion(versions || [], proposal.id, "", buildDocSnapshot(proposal, { isProposal: true }))
+    );
     const [sentPdf, setSentPdf] = useState(null);
     const [sendErr, setSendErr] = useState("");
     const [busy, setBusy] = useState(false);
     const [reason, setReason] = useState("");
-    const [recorded, setRecorded] = useState(false);
+    const [recorded, setRecorded] = useState(
+      () => {
+        const v = resolveActiveVersion(versions || [], proposal.id, "", buildDocSnapshot(proposal, { isProposal: true }));
+        return !!(v && String(v.sentAt || "").trim());
+      }
+    );
     const [portalChoice, setPortalChoice] = useState("");
     const [portalResult, setPortalResult] = useState("");
     const myVersions = versionsOf(versions || [], proposal.id, "");

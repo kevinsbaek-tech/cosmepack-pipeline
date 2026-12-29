@@ -51,6 +51,16 @@ ok("판정은 확정할 때 쓰는 것과 같은 코드다 (checkConfirm 을 받
 ok("★막기만 한다 — 업체를 짐작해 채워 넣지 않는다",
   !/확정막힘[\s\S]{0,400}(setClient|clientId\s*=|fsUpdate)/.test(모달));
 
+/* ── 창을 다시 열어도 확정본이 되살아난다 (2026-12-29 운영 확인에서 드러난 구멍) ── */
+ok("★★이미 확정해 둔 발송본을 창을 열 때 되살린다",
+  /useState\(\s*\(\) => resolveActiveVersion\(versions \|\| \[\], proposal\.id, "", buildDocSnapshot\(proposal, \{ isProposal: true \}\)\)\)/.test(모달));
+ok("★되살리는 기준은 인보이스 발송 화면과 같다 (내용이 바뀌었으면 되살리지 않는다)",
+  /resolveActiveVersion/.test(모달) && /function resolveActiveVersion\(versions, docId, tier, currentSnapshot\)/.test(SRC));
+ok("★이미 발송완료까지 된 건은 '기록됨'으로 열어 같은 발송을 두 번 적지 않는다",
+  /const \[recorded, setRecorded\] = useState\(\s*\(\) => \{ const v = resolveActiveVersion/.test(모달));
+ok("되살렸다고 해서 자료를 고치지 않는다 (읽어서 화면에만 쓴다)",
+  !/resolveActiveVersion[\s\S]{0,200}(fsUpdate|fsAdd)/.test(모달));
+
 /* ═══════════ 2. 확정 단추가 막히는 실제 경로 ═══════════ */
 
 const { checkClientBeforeConfirm: chk } = load({ functions: ["checkClientBeforeConfirm", "isTempClientId", "clientDocId"] });
