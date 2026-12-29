@@ -7299,6 +7299,25 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
   }, [docVersions]);
   const 발송본확정된제안서 = 제안서연동상태.확정;
 
+  /* 📌 발송기록 누락 — 고객 열람·확인 기록은 있는데 **우리 쪽 발송 기록이 하나도 없는** 제안서.
+   *
+   *  ⚠️ 이 목록은 화면 표시에만 쓴다. 자료를 고치지 않는다 (2026-12-29 지시서 §2).
+   *  ⚠️ 발송 기록으로 치는 것 세 가지 — 제안서의 발송일시 · 확정+발송+PDF 보관(확정) ·
+   *     발송완료인데 PDF 만 빠진 것(보관실패). 하나라도 있으면 누락이 아니다.
+   *  ⚠️ 고객이 열지 않은 건(예: 아직 안 보낸 제안서)에는 붙이지 않는다 — 미발송이 정상이다. */
+  const 발송기록누락 = useMemo(() => {
+    const out = new Set();
+    for (const p of (Array.isArray(proposals) ? proposals : [])) {
+      const id = String(p.id);
+      const 고객흔적 = Number(p.viewCount) > 0 || String(p.customerCheckedAt || "").trim() !== "";
+      if (!고객흔적) continue;
+      const 발송기록 = String(p.sentAt || "").trim() !== ""
+        || 제안서연동상태.확정.has(id) || 제안서연동상태.보관실패.has(id);
+      if (!발송기록) out.add(id);
+    }
+    return out;
+  }, [proposals, 제안서연동상태]);
+
   /* 파트너센터 공개 상태 — 발송본별 공개 기록 하나만 본다 (지시서 §96·§109) */
   const 파트너센터상태 = useMemo(
     () => buildPortalStates(docVersions, portalPublishes, portalPublishLoaded !== false),
@@ -7518,6 +7537,18 @@ function ProposalListView({ proposals, onBack, onNewProposal, onOpenPdf, onView,
               title="발송본은 확정됐지만 아직 발송완료로 기록되지 않았습니다. 고객에게 보내신 뒤 발송완료를 눌러 주세요."
               className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full whitespace-nowrap bg-amber-100 text-amber-700"
             >발송완료 필요</span>
+          )}
+          {/* 발송기록 누락 — 고객이 열람(또는 확인)했는데 우리 쪽 발송 기록이 하나도 없는 건.
+              ⚠️ 고객 확인·승인 상태는 그대로 두고 **표시만** 더한다 (2026-12-29 지시서 §2).
+              ⚠️ 열람했다는 이유로 발송자·발송일시·PDF 를 만들어 넣지 않는다 — 여기서는 아무것도 저장하지 않는다. */}
+          {발송기록누락.has(String(p.id)) && (
+            <span
+              title={"고객이 열람(또는 확인)한 기록은 있는데 발송 기록이 없습니다.\n\n"
+                + "확정 전 원본 링크로 보냈을 때 이렇게 됩니다. 실제로 보내신 건이라면\n"
+                + "발송 화면에서 ① 발송본 확정 → 발송완료 기록을 해 주세요.\n"
+                + "(이 배지는 표시일 뿐이며, 고객 확인·승인 기록은 그대로입니다)"}
+              className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full whitespace-nowrap bg-rose-100 text-rose-700 border border-rose-200"
+            >발송기록 누락</span>
           )}
           </div>
         </td>
@@ -9019,7 +9050,7 @@ function InvoiceApprovalSendModal({ invoice, onClose, onSent, titleText, sendLab
   );
 }
 
-function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreateSample, onCreateInvoice, onSave, onEmergencyApprove, onChangeStage, invoiceCodes, mode, docVersions, onCreateVersion, onMarkSent }) {
+function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreateSample, onCreateInvoice, onSave, onEmergencyApprove, onChangeStage, invoiceCodes, mode, docVersions, onCreateVersion, onMarkSent, checkConfirm }) {
   const isInvoice = mode === "invoice";
   /* 미리보기 표의 인라인 수정 가능 여부.
      예전엔 인보이스 모드면 무조건 잠갔으나(좌측 폼에서만 편집), 이제 제안서와 동일하게
@@ -9376,6 +9407,7 @@ function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreat
                 (5차 지시서 §81). 직원이 같은 내용을 두 번 저장할 필요가 없다 (§87). */
           proposal={{ ...data, items, greeting, terms, supplier, validUntil, clientName, code }}
           versions={docVersions} onCreateVersion={onCreateVersion} onMarkSent={onMarkSent}
+          checkConfirm={checkConfirm}
           onSent={() => { if (onSendComplete && data.id) onSendComplete(data.id, "카카오톡"); }} // 발송완료 상태로 갱신
           /* 공개 기록은 서버가 고친다 — 처리 뒤 목록을 다시 받아 화면을 맞춘다 */
           onPortalDone={() => fsRefreshCollection(COLLECTIONS.portalPublishes)}
@@ -21427,6 +21459,8 @@ function App({ currentUser, onLogout, roleUser, accounts, onSaveAccount, onDelet
       <PdfPreview
         open={!!pdfData} data={pdfData} onClose={() => setPdfData(null)} supplierLogo={supplierLogo}
         docVersions={docVersions} onCreateVersion={createSentVersion} onMarkSent={markVersionSent}
+        /* 확정이 막히는 이유를 발송 화면에서 **누르기 전에** 알려 주기 위한 것 — 판정 코드는 확정 때 쓰는 것과 같다 */
+        checkConfirm={(doc) => checkClientBeforeConfirm(doc, clientsList)}
         onSendComplete={async (id, channel) => {
           const actorName = (roleUser && roleUser.displayName) || "알 수 없음";
           const patch = { status: "발송완료", reviewStatus: "발송완료", sentBy: actorName, sentAt: nowDateTimeStr(), sentChannel: channel, updatedAt: nowDateTimeStr(), updatedBy: actorName };
@@ -23386,7 +23420,7 @@ function SampleApprovalPage({ sampleId, kind }) {
 }
 
 /* 제안서 고객 열람링크 발송 모달 — 인보이스/계약서 발송 모달과 동일 형식 */
-function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersion, onMarkSent, onPortalDone }) {
+function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersion, onMarkSent, onPortalDone, checkConfirm }) {
   const link = `${window.location.origin}/agree?type=proposal&id=${proposal.id}`;
   /* 📌 발송본 — 확정 전에는 원본 링크, 확정하면 그 버전으로 고정된 링크를 쓴다(지시서 §3·§5) */
   const [sentVer, setSentVer] = useState(null);
@@ -23450,7 +23484,7 @@ function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersio
     `• 제안 금액 : ₩${Math.round(totalAmount).toLocaleString()} (VAT 별도)\n` +
     `• 열람 기한 : 발행일로부터 30일\n` +
     `─────────────────\n\n` +
-    `🔗 제안서 열람 및 검토하기:\n${link}\n\n` +
+    `🔗 제안서 열람 및 검토하기:\n${activeLink}\n\n` +
     `※ 내용 검토 후 링크 화면에서 바로 확인/요청사항을 남겨주시거나, 본 카카오톡 채널로 편하게 문의해 주시기 바랍니다.\n\n` +
     `(주)비케이브로 코스메팩 드림`
   );
@@ -23463,6 +23497,12 @@ function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersio
       window.prompt("아래 내용을 복사해 주세요.", text);
     }
   };
+
+  /* 확정 단추를 눌러도 막히는 경우(고객사 미지정 등)를 **누르기 전에** 알려 준다.
+     ⚠️ 알려 주기만 한다. 업체를 짐작해 채워 넣지 않는다. */
+  const 확정막힘 = (!sentVer && typeof checkConfirm === "function")
+    ? (() => { const r = checkConfirm(proposal); return r && r.ok === false ? r : null; })()
+    : null;
 
   return (
     <div className="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-4" onClick={onClose}>
@@ -23504,23 +23544,41 @@ function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersio
             )}
           </div>
 
-          <Field label="열람 링크">
-            <div className="flex gap-2">
-              <input readOnly value={link} className={inputCls + " flex-1"} onFocus={(e) => e.target.select()} />
-              <button onClick={() => copy(link, "link")} className="px-3 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-semibold whitespace-nowrap">{copied === "link" ? "✅ 복사됨" : "링크 복사"}</button>
+          {/* ② 발송용 링크 — **발송본을 확정한 뒤에만** 꺼낼 수 있다 (2026-12-29 지시서 §1).
+              ⚠️ 예전에는 확정 전에도 원본 링크를 복사할 수 있어, 확정·발송 기록 없이 고객에게
+                 보내는 일이 생겼다(488·487·486·484). 그래서 확정 전에는 링크도 문구도 내주지 않는다.
+              ⚠️ 이미 고객에게 보낸 옛 링크는 그대로 열린다 — 주소 체계를 바꾸지 않는다. */}
+          {!sentVer ? (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-[11px] leading-relaxed text-amber-900">
+              <b>① 발송본을 확정하면 발송용 링크와 안내 문구가 나옵니다.</b>
+              <span className="block mt-1">확정해야 발송 당시 내용이 얼고 PDF 원본이 보관되며, 발송 기록이 남습니다.</span>
+              {확정막힘 && (
+                <span className="block mt-2 rounded border border-rose-300 bg-rose-50 px-2 py-1.5 text-rose-800 whitespace-pre-line">
+                  <b>지금은 확정할 수 없습니다.</b>{"\n"}{확정막힘.message}
+                </span>
+              )}
             </div>
-          </Field>
+          ) : (
+            <React.Fragment>
+              <Field label={`발송용 링크 (발송본 v${sentVer.version} 고정)`}>
+                <div className="flex gap-2">
+                  <input readOnly value={activeLink} className={inputCls + " flex-1"} onFocus={(e) => e.target.select()} />
+                  <button onClick={() => copy(activeLink, "link")} className="px-3 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-semibold whitespace-nowrap">{copied === "link" ? "✅ 복사됨" : "링크 복사"}</button>
+                </div>
+              </Field>
 
-          <Field label="안내 문구 (카톡·문자 붙여넣기용)">
-            <textarea readOnly rows={14} value={message} className="w-full text-xs p-2.5 border border-slate-200 rounded-lg resize-y bg-slate-50" onFocus={(e) => e.target.select()} />
-          </Field>
+              <Field label="안내 문구 (카톡·문자 붙여넣기용)">
+                <textarea readOnly rows={14} value={message} className="w-full text-xs p-2.5 border border-slate-200 rounded-lg resize-y bg-slate-50" onFocus={(e) => e.target.select()} />
+              </Field>
 
-          {/* ③ 문구 복사 — 복사만으로는 발송 성공으로 기록하지 않는다(지시서 §7).
-              실제로 카톡에 붙여넣어 보냈는지는 사람만 알 수 있으므로 ④에서 따로 눌러 기록한다. */}
-          <button onClick={() => copy(message, "msg")}
-            className="w-full px-3 py-2.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold border border-slate-200">
-            {copied === "msg" ? "✅ 복사되었습니다" : "③ 💬 안내 문구 복사"}
-          </button>
+              {/* ③ 문구 복사 — 복사만으로는 발송 성공으로 기록하지 않는다(지시서 §7).
+                  실제로 카톡에 붙여넣어 보냈는지는 사람만 알 수 있으므로 ④에서 따로 눌러 기록한다. */}
+              <button onClick={() => copy(message, "msg")}
+                className="w-full px-3 py-2.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold border border-slate-200">
+                {copied === "msg" ? "✅ 복사되었습니다" : "③ 💬 안내 문구 복사"}
+              </button>
+            </React.Fragment>
+          )}
 
           {/* ④ 파트너센터 공개 여부 — 직원이 고른다 (2026-12-21 공개 구조 개편 지시서 §47).
               ⚠️ 여기서 고르는 것만으로는 아무 일도 없다. ⑤ 발송완료를 기록한 **뒤에** 서버가 처리한다.

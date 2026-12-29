@@ -475,7 +475,7 @@
     return "https://firestore.googleapis.com";
   };
   const FS_DOCS_BASE = () => FS_HOST() + "/v1/projects/" + firebaseConfig.projectId + "/databases/(default)/documents";
-  const APP_BUILD = "f085fffe5ebb";
+  const APP_BUILD = "82ffd4c9b1b6";
   const APP_BUILD_PLACEHOLDER = ["__BUILD", "STAMP__"].join("_");
   const APP_VERSION_URL = "/version.json";
   const APP_VERSION_EVERY_MS = 5 * 6e4;
@@ -6001,6 +6001,17 @@
       return { 확정, 발송필요, 보관실패 };
     }, [docVersions]);
     const 발송본확정된제안서 = 제안서연동상태.확정;
+    const 발송기록누락 = useMemo(() => {
+      const out = /* @__PURE__ */ new Set();
+      for (const p of Array.isArray(proposals) ? proposals : []) {
+        const id = String(p.id);
+        const 고객흔적 = Number(p.viewCount) > 0 || String(p.customerCheckedAt || "").trim() !== "";
+        if (!고객흔적) continue;
+        const 발송기록 = String(p.sentAt || "").trim() !== "" || 제안서연동상태.확정.has(id) || 제안서연동상태.보관실패.has(id);
+        if (!발송기록) out.add(id);
+      }
+      return out;
+    }, [proposals, 제안서연동상태]);
     const 파트너센터상태 = useMemo(
       () => buildPortalStates(docVersions, portalPublishes, portalPublishLoaded !== false),
       [docVersions, portalPublishes, portalPublishLoaded]
@@ -6201,6 +6212,13 @@
           className: "px-1.5 py-0.5 text-[10px] font-semibold rounded-full whitespace-nowrap bg-amber-100 text-amber-700"
         },
         "발송완료 필요"
+      ), 발송기록누락.has(String(p.id)) && /* @__PURE__ */ React.createElement(
+        "span",
+        {
+          title: "고객이 열람(또는 확인)한 기록은 있는데 발송 기록이 없습니다.\n\n확정 전 원본 링크로 보냈을 때 이렇게 됩니다. 실제로 보내신 건이라면\n발송 화면에서 ① 발송본 확정 → 발송완료 기록을 해 주세요.\n(이 배지는 표시일 뿐이며, 고객 확인·승인 기록은 그대로입니다)",
+          className: "px-1.5 py-0.5 text-[10px] font-semibold rounded-full whitespace-nowrap bg-rose-100 text-rose-700 border border-rose-200"
+        },
+        "발송기록 누락"
       ))), /* @__PURE__ */ React.createElement("td", { className: "px-3 py-3 text-center" }, (() => {
         const st = 파트너센터상태.get(String(p.id));
         if (!st) return /* @__PURE__ */ React.createElement("span", { className: "text-[11px] text-slate-300" }, "—");
@@ -7165,7 +7183,7 @@ ${body}
       recorded ? "✓ 발송완료로 기록되었습니다" : busy ? "기록 중…" : "③ 실제 발송했습니다 — 발송완료 기록"
     ), sendErr && /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-red-600 font-semibold" }, "⚠️ ", sendErr), !sentVer && /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-amber-600" }, "⚠️ 발송본을 확정하지 않으면 ", /* @__PURE__ */ React.createElement("b", null, "발송 당시 내용이 보존되지 않습니다."), " ①을 먼저 눌러주세요."), /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-slate-400" }, footnote || /* @__PURE__ */ React.createElement(React.Fragment, null, "복사한 문구를 카카오톡·문자에 붙여넣어 보내주세요. 고객이 승인을 마치면 이 인보이스가 자동으로 ", /* @__PURE__ */ React.createElement("b", null, "고객승인"), "으로 바뀝니다.")))));
   }
-  function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreateSample, onCreateInvoice, onSave, onEmergencyApprove, onChangeStage, invoiceCodes, mode, docVersions, onCreateVersion, onMarkSent }) {
+  function PdfPreview({ open, onClose, data, supplierLogo, onSendComplete, onCreateSample, onCreateInvoice, onSave, onEmergencyApprove, onChangeStage, invoiceCodes, mode, docVersions, onCreateVersion, onMarkSent, checkConfirm }) {
     const isInvoice = mode === "invoice";
     const pvReadOnly = !!(data && data.readOnly);
     const [showSendModal, setShowSendModal] = useState(false);
@@ -7431,6 +7449,7 @@ ${body}
         versions: docVersions,
         onCreateVersion,
         onMarkSent,
+        checkConfirm,
         onSent: () => {
           if (onSendComplete && data.id) onSendComplete(data.id, "카카오톡");
         },
@@ -15986,6 +16005,7 @@ ${sample}${plans.length > 5 ? `
         docVersions,
         onCreateVersion: createSentVersion,
         onMarkSent: markVersionSent,
+        checkConfirm: (doc) => checkClientBeforeConfirm(doc, clientsList),
         onSendComplete: async (id, channel) => {
           const actorName = roleUser && roleUser.displayName || "알 수 없음";
           const patch = { status: "발송완료", reviewStatus: "발송완료", sentBy: actorName, sentAt: nowDateTimeStr(), sentChannel: channel, updatedAt: nowDateTimeStr(), updatedBy: actorName };
@@ -17440,7 +17460,7 @@ ${sample}${plans.length > 5 ? `
       submitting ? "승인 처리 중..." : `🚀 ${typeTitle} 최종 승인 완료`
     ), !canSubmit && !submitting && /* @__PURE__ */ React.createElement("p", { className: "text-[11px] text-slate-400 mt-2 text-center" }, "승인 체크 · 성함 입력 · 서명이 모두 완료되면 승인할 수 있습니다.")))), /* @__PURE__ */ React.createElement(CustomerFooter, null));
   }
-  function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersion, onMarkSent, onPortalDone }) {
+  function ProposalSendModal({ proposal, onClose, onSent, versions, onCreateVersion, onMarkSent, onPortalDone, checkConfirm }) {
     const link = `${window.location.origin}/agree?type=proposal&id=${proposal.id}`;
     const [sentVer, setSentVer] = useState(null);
     const [sentPdf, setSentPdf] = useState(null);
@@ -17505,7 +17525,7 @@ ${sample}${plans.length > 5 ? `
 ─────────────────
 
 🔗 제안서 열람 및 검토하기:
-${link}
+${activeLink}
 
 ※ 내용 검토 후 링크 화면에서 바로 확인/요청사항을 남겨주시거나, 본 카카오톡 채널로 편하게 문의해 주시기 바랍니다.
 
@@ -17522,6 +17542,10 @@ ${link}
         window.prompt("아래 내용을 복사해 주세요.", text);
       }
     };
+    const 확정막힘 = !sentVer && typeof checkConfirm === "function" ? (() => {
+      const r = checkConfirm(proposal);
+      return r && r.ok === false ? r : null;
+    })() : null;
     return /* @__PURE__ */ React.createElement("div", { className: "fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-4", onClick: onClose }, /* @__PURE__ */ React.createElement("div", { className: "bg-white rounded-xl w-full max-w-lg overflow-hidden flex flex-col", style: { maxHeight: "88vh" }, onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { className: "px-6 py-4 border-b border-slate-200 flex items-center justify-between" }, /* @__PURE__ */ React.createElement("h2", { className: "text-base font-bold text-slate-800" }, "📲 제안서 링크 발송"), /* @__PURE__ */ React.createElement("button", { onClick: onClose, className: "text-slate-400 hover:text-slate-600 text-xl leading-none" }, "✕")), /* @__PURE__ */ React.createElement("div", { className: "p-6 space-y-3 overflow-y-auto flex-1" }, /* @__PURE__ */ React.createElement("div", { className: "rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs space-y-1" }, /* @__PURE__ */ React.createElement("div", { className: "flex justify-between" }, /* @__PURE__ */ React.createElement("span", { className: "text-slate-500" }, "수신 고객사"), /* @__PURE__ */ React.createElement("span", { className: "font-semibold text-slate-800" }, proposal.clientName || "-")), /* @__PURE__ */ React.createElement("div", { className: "flex justify-between" }, /* @__PURE__ */ React.createElement("span", { className: "text-slate-500" }, "제안 품목"), /* @__PURE__ */ React.createElement("span", { className: "text-right" }, productLabel)), /* @__PURE__ */ React.createElement("div", { className: "flex justify-between border-t border-slate-200 pt-1 mt-1" }, /* @__PURE__ */ React.createElement("span", { className: "font-semibold text-slate-700" }, "제안 금액"), /* @__PURE__ */ React.createElement("span", { className: "font-bold text-[#1E3A8A]" }, won(Math.round(totalAmount)), " ", /* @__PURE__ */ React.createElement("span", { className: "font-normal text-slate-400" }, "(부가세 별도)")))), /* @__PURE__ */ React.createElement("div", { className: "rounded-lg border border-slate-200 p-3 space-y-2" }, hasPrev && /* @__PURE__ */ React.createElement(
       "input",
       {
@@ -17538,14 +17562,14 @@ ${link}
         className: "w-full px-3 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-bold disabled:opacity-50"
       },
       busy ? "확정 중…" : hasPrev ? `① 발송본 v${myVersions[0].version + 1} 확정하기` : "① 발송본 v1 확정하기"
-    ) : /* @__PURE__ */ React.createElement("div", { className: "text-[11px] text-emerald-700 font-semibold" }, "✓ 발송본 v", sentVer.version, " 확정완료 · 지문 ", sentVer.snapshotHash, sentPdf && /* @__PURE__ */ React.createElement("span", { className: "block text-slate-500 font-normal mt-0.5" }, "발송용 PDF 보관됨 · ", sentPdf.fileName, " · 내려받기 완료"), /* @__PURE__ */ React.createElement("span", { className: "block text-slate-500 font-normal mt-0.5" }, "이 버전은 이후 원본을 고쳐도 바뀌지 않습니다."))), /* @__PURE__ */ React.createElement(Field, { label: "열람 링크" }, /* @__PURE__ */ React.createElement("div", { className: "flex gap-2" }, /* @__PURE__ */ React.createElement("input", { readOnly: true, value: link, className: inputCls + " flex-1", onFocus: (e) => e.target.select() }), /* @__PURE__ */ React.createElement("button", { onClick: () => copy(link, "link"), className: "px-3 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-semibold whitespace-nowrap" }, copied === "link" ? "✅ 복사됨" : "링크 복사"))), /* @__PURE__ */ React.createElement(Field, { label: "안내 문구 (카톡·문자 붙여넣기용)" }, /* @__PURE__ */ React.createElement("textarea", { readOnly: true, rows: 14, value: message, className: "w-full text-xs p-2.5 border border-slate-200 rounded-lg resize-y bg-slate-50", onFocus: (e) => e.target.select() })), /* @__PURE__ */ React.createElement(
+    ) : /* @__PURE__ */ React.createElement("div", { className: "text-[11px] text-emerald-700 font-semibold" }, "✓ 발송본 v", sentVer.version, " 확정완료 · 지문 ", sentVer.snapshotHash, sentPdf && /* @__PURE__ */ React.createElement("span", { className: "block text-slate-500 font-normal mt-0.5" }, "발송용 PDF 보관됨 · ", sentPdf.fileName, " · 내려받기 완료"), /* @__PURE__ */ React.createElement("span", { className: "block text-slate-500 font-normal mt-0.5" }, "이 버전은 이후 원본을 고쳐도 바뀌지 않습니다."))), !sentVer ? /* @__PURE__ */ React.createElement("div", { className: "rounded-lg border border-amber-300 bg-amber-50 p-3 text-[11px] leading-relaxed text-amber-900" }, /* @__PURE__ */ React.createElement("b", null, "① 발송본을 확정하면 발송용 링크와 안내 문구가 나옵니다."), /* @__PURE__ */ React.createElement("span", { className: "block mt-1" }, "확정해야 발송 당시 내용이 얼고 PDF 원본이 보관되며, 발송 기록이 남습니다."), 확정막힘 && /* @__PURE__ */ React.createElement("span", { className: "block mt-2 rounded border border-rose-300 bg-rose-50 px-2 py-1.5 text-rose-800 whitespace-pre-line" }, /* @__PURE__ */ React.createElement("b", null, "지금은 확정할 수 없습니다."), "\n", 확정막힘.message)) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Field, { label: `발송용 링크 (발송본 v${sentVer.version} 고정)` }, /* @__PURE__ */ React.createElement("div", { className: "flex gap-2" }, /* @__PURE__ */ React.createElement("input", { readOnly: true, value: activeLink, className: inputCls + " flex-1", onFocus: (e) => e.target.select() }), /* @__PURE__ */ React.createElement("button", { onClick: () => copy(activeLink, "link"), className: "px-3 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-semibold whitespace-nowrap" }, copied === "link" ? "✅ 복사됨" : "링크 복사"))), /* @__PURE__ */ React.createElement(Field, { label: "안내 문구 (카톡·문자 붙여넣기용)" }, /* @__PURE__ */ React.createElement("textarea", { readOnly: true, rows: 14, value: message, className: "w-full text-xs p-2.5 border border-slate-200 rounded-lg resize-y bg-slate-50", onFocus: (e) => e.target.select() })), /* @__PURE__ */ React.createElement(
       "button",
       {
         onClick: () => copy(message, "msg"),
         className: "w-full px-3 py-2.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold border border-slate-200"
       },
       copied === "msg" ? "✅ 복사되었습니다" : "③ 💬 안내 문구 복사"
-    ), /* @__PURE__ */ React.createElement("div", { className: "rounded-lg border p-3 " + (portalChoice === "" ? "border-amber-300 bg-amber-50/60" : "border-slate-200 bg-slate-50") }, /* @__PURE__ */ React.createElement("div", { className: "text-[11px] font-bold text-slate-700 mb-1.5" }, "④ 파트너센터 공개 여부"), /* @__PURE__ */ React.createElement("div", { className: "flex gap-2" }, ["공개", "미공개"].map((v) => /* @__PURE__ */ React.createElement(
+    )), /* @__PURE__ */ React.createElement("div", { className: "rounded-lg border p-3 " + (portalChoice === "" ? "border-amber-300 bg-amber-50/60" : "border-slate-200 bg-slate-50") }, /* @__PURE__ */ React.createElement("div", { className: "text-[11px] font-bold text-slate-700 mb-1.5" }, "④ 파트너센터 공개 여부"), /* @__PURE__ */ React.createElement("div", { className: "flex gap-2" }, ["공개", "미공개"].map((v) => /* @__PURE__ */ React.createElement(
       "button",
       {
         key: v,
